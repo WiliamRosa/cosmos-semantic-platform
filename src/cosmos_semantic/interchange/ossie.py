@@ -112,7 +112,8 @@ def import_ossie(path: str | Path) -> ImportResult:
     if "project" in root:
         warnings += _omitted_warnings(root.get("omitted") or {})
         return ImportResult(Project.model_validate(root["project"]), warnings)
-    if any(e.get("vendor_name") == VENDOR for e in doc.get("custom_extensions") or []):
+    from_cosmos = any(e.get("vendor_name") == VENDOR for e in doc.get("custom_extensions") or [])
+    if from_cosmos:
         warnings.append(
             f"custom_extensions: the {VENDOR} extension at the root has no project; the model "
             "is read from the native part of the document"
@@ -136,6 +137,11 @@ def import_ossie(path: str | Path) -> ImportResult:
             model["description"] = ds["description"]
         exprs: dict[str, str] = {}
         policies = _cosmos_data(ds, f"{where}.custom_extensions")
+        from_cosmos = from_cosmos or any(
+            e.get("vendor_name") == VENDOR
+            for member in (ds, *(ds.get("fields") or []))
+            for e in member.get("custom_extensions") or []
+        )
         if policies.get("row_filters"):
             model["row_filters"] = policies["row_filters"]
             copies += [f"{mname}.{f['name']}" for f in policies["row_filters"]]
@@ -225,6 +231,7 @@ def import_ossie(path: str | Path) -> ImportResult:
             "ai_context synonyms, business rules no row filter reads, teams, systems and "
             "processes) are missing"
         )
+    warnings += _timezone_warnings(zones.get("timezone"), from_cosmos)
     extensions = {
         ext.get("vendor_name", "unknown"): ext.get("data")
         for ext in doc.get("custom_extensions") or []
@@ -303,6 +310,23 @@ def _merge_timezone(merged: dict[str, str], copy: dict[str, Any], where: str) ->
             f"{where}: the {VENDOR} copies declare conflicting time zones "
             f"({merged['timezone']!r} and {zone!r}); fix the document"
         )
+
+
+def _timezone_warnings(zone: str | None, from_cosmos: bool) -> list[str]:
+    """Says where the fallback import took the business time zone from: "today", month-to-date
+    and the rule version in effect depend on it, so a silent UTC can change evening numbers."""
+    if zone:
+        return [
+            f"timezone: {zone!r} was restored from the {VENDOR} extensions on datasets, not from "
+            f"the root {VENDOR} extension, which is missing"
+        ]
+    if not from_cosmos:
+        return []  # a document written by another tool: Cosmos never declared a time zone
+    return [
+        f"timezone: no {VENDOR} extension on a dataset declares the business time zone, so the "
+        'model uses UTC ("today", month-to-date and the rule version in effect are computed in '
+        "UTC); if the model had a time zone, export it again from Cosmos to keep it"
+    ]
 
 
 def _omitted_warnings(omitted: dict[str, Any]) -> list[str]:

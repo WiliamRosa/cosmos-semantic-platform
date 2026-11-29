@@ -445,7 +445,11 @@ def test_ossie_export_native_part_keeps_policies(graph, tmp_path, source, reques
     path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
     native, warnings = imported("ossie", path)
     assert _policies(native.project) == _policies(graph.project)
-    assert len(warnings) == 1
+    assert len(warnings) == 2
+    assert warnings[1] == (
+        "timezone: 'America/New_York' was restored from the COSMOS_SEMANTIC extensions on "
+        "datasets, not from the root COSMOS_SEMANTIC extension, which is missing"
+    )
     assert warnings[0].startswith(
         "the row filters and sensitivity of customers.by_region, customers.email, "
         "customers.tax_id, customers.health_plan were read from the COSMOS_SEMANTIC copies"
@@ -545,8 +549,9 @@ def test_ossie_import_fallback_reports_user_metrics(graph, tmp_path):
     assert "my_status_revenue" not in natives
     result = _import_doc(_native_doc(project), tmp_path)
     assert "my_status_revenue" not in {m.name for m in result.project.metrics}
-    assert "metrics whose filter reads $user" in result.warnings[-1]
-    assert "are missing" in result.warnings[-1]
+    assert "metrics whose filter reads $user" in result.warnings[-2]
+    assert "are missing" in result.warnings[-2]
+    assert result.warnings[-1].startswith("timezone: 'America/New_York' was restored")
 
 
 def test_ossie_export_row_filter_reading_a_rule(graph, tmp_path):
@@ -785,6 +790,80 @@ def test_ossie_fallback_keeps_the_time_zone_without_row_filters(
     assert result("utc") != result("original")  # the orders of that day move in
 
 
+UTC_WARNING = (
+    "timezone: no COSMOS_SEMANTIC extension on a dataset declares the business time zone, so "
+    'the model uses UTC ("today", month-to-date and the rule version in effect are computed in '
+    "UTC); if the model had a time zone, export it again from Cosmos to keep it"
+)
+
+
+def test_ossie_fallback_warns_where_the_time_zone_came_from(graph, tmp_path):
+    """Without the root extension, the import says that the time zone was restored from the
+    dataset copies, or that the model falls back to UTC because no copy is left."""
+    restored = (
+        "timezone: 'America/New_York' was restored from the COSMOS_SEMANTIC extensions on "
+        "datasets, not from the root COSMOS_SEMANTIC extension, which is missing"
+    )
+    doc = _native_doc(graph.project)
+    result = _import_doc(doc, tmp_path)
+    assert result.project.timezone == "America/New_York"
+    assert restored in result.warnings
+    assert UTC_WARNING not in result.warnings
+    # A tool that also drops the time zone from every copy: the model uses UTC, and says so.
+    for ds in doc["datasets"]:
+        for ext in ds.get("custom_extensions") or []:
+            if ext["vendor_name"] == VENDOR:
+                copy = json.loads(ext["data"])
+                copy.pop("timezone")
+                ext["data"] = json.dumps(copy)
+    result = _import_doc(doc, tmp_path)
+    assert result.project.timezone is None
+    assert UTC_WARNING in result.warnings
+    assert restored not in result.warnings
+    # A field copy (sensitivity) left alone still shows the document came from Cosmos.
+    fields_only = json.loads(json.dumps(doc))
+    for ds in fields_only["datasets"]:
+        ds["custom_extensions"] = [
+            e for e in ds.get("custom_extensions") or [] if e["vendor_name"] != VENDOR
+        ]
+    assert any(
+        e["vendor_name"] == VENDOR
+        for ds in fields_only["datasets"]
+        for f in ds.get("fields") or []
+        for e in f.get("custom_extensions") or []
+    )
+    assert UTC_WARNING in _import_doc(fields_only, tmp_path).warnings
+    # The root extension without a project is enough to know the document came from Cosmos.
+    for ds in doc["datasets"]:
+        ds["custom_extensions"] = [
+            e for e in ds.get("custom_extensions") or [] if e["vendor_name"] != VENDOR
+        ]
+        for fld in ds.get("fields") or []:
+            fld.pop("custom_extensions", None)
+    assert UTC_WARNING not in _import_doc(doc, tmp_path).warnings  # no Cosmos trace left
+    doc["custom_extensions"].append({"vendor_name": VENDOR, "data": json.dumps({"x": 1})})
+    assert UTC_WARNING in _import_doc(doc, tmp_path).warnings
+
+
+def test_ossie_import_with_the_root_extension_has_no_time_zone_warning(graph, tmp_path):
+    """The root extension is authoritative: the import with it is unchanged, and a document
+    with no Cosmos extension at all (another tool's) gets no time zone warning."""
+    doc = yaml.safe_load(export_ossie(graph.project).text)
+    result = _import_doc(doc, tmp_path)
+    assert result.project.timezone == "America/New_York"
+    assert not any(w.startswith("timezone:") for w in result.warnings)
+    doc["custom_extensions"] = [e for e in doc["custom_extensions"] if e["vendor_name"] != VENDOR]
+    for ds in doc["datasets"]:
+        ds["custom_extensions"] = [
+            e for e in ds.get("custom_extensions") or [] if e["vendor_name"] != VENDOR
+        ]
+        for fld in ds.get("fields") or []:
+            fld.pop("custom_extensions", None)
+    foreign = _import_doc(doc, tmp_path)
+    assert foreign.project.timezone is None
+    assert not any(w.startswith("timezone:") for w in foreign.warnings)
+
+
 def test_ossie_fallback_refuses_conflicting_time_zones_without_row_filters(graph, tmp_path):
     """Two dataset copies that disagree on the time zone are refused, row filters or not."""
     data = graph.project.model_dump(mode="json")
@@ -903,7 +982,11 @@ def test_ossie_export_native_part_same_numbers(graph, tmp_path, source, request)
     path = tmp_path / "native.yaml"
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     native, warnings = imported("ossie", path)
-    assert warnings == []
+    # Only the note on where the time zone came from: every metric it expresses comes back.
+    assert warnings == [
+        "timezone: 'America/New_York' was restored from the COSMOS_SEMANTIC extensions on "
+        "datasets, not from the root COSMOS_SEMANTIC extension, which is missing"
+    ]
     names = [m["name"] for d in doc["datasets"] for m in d.get("metrics", [])]
     assert len(names) == 24
     for name in names:
