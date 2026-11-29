@@ -102,6 +102,13 @@ format or the API; such changes are listed under **Changed**.
   `time_dimension` or named shifts, several shifts, other units, shifts of zero, shifts of a
   shifted or cumulative measure and mixed days and months. The re-imported example answers the
   offset reference queries A35 to A38 and A49 to A51 with the hand-written SQL's numbers.
+- The Ossie import says where the business time zone came from when a tool has dropped the
+  root `COSMOS_SEMANTIC` extension (#65): a warning names the zone restored from the dataset
+  extensions, or says that the model uses UTC because no dataset extension declares one, so
+  "today", month-to-date and the rule version in effect no longer change silently after a
+  round trip. A document with the root extension imports as before, and a document with no
+  Cosmos extension at all (written by another tool) gets no time zone warning. The model and
+  its numbers are unchanged.
 
 ### Changed
 
