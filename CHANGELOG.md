@@ -109,6 +109,13 @@ format or the API; such changes are listed under **Changed**.
   round trip. A document with the root extension imports as before, and a document with no
   Cosmos extension at all (written by another tool) gets no time zone warning. The model and
   its numbers are unchanged.
+- `cosmos export cube` warns once for each running total it writes as a Cube `to_date`
+  window, naming the metric and the query conditions under which Cube returns the planner's
+  numbers (one time dimension at a grain that nests in the period; Cube also returns buckets
+  without rows and leaves out rows with a null time), with a pointer to "Running totals" in
+  `docs/interoperability.md` (#71). A new test pins the documented agree and differ cases
+  against hand-written SQL with Cube's `to_date` semantics. The exported YAML is unchanged; the
+  example's export now has 18 warnings instead of 16.
 
 ### Changed
 

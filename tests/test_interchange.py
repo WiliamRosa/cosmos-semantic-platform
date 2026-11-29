@@ -1193,7 +1193,7 @@ def test_cube_export_fails_closed(graph, tmp_path):
     clean = export_cube(Project.model_validate(data))
     shifted = ("revenue_prev_month", "revenue_yoy_growth", "order_count_7_days_earlier")
     assert {w.split(":")[0] for w in clean.warnings} == {
-        f"metrics.{m}" for m in (*SPANS_CUBES, *shifted)
+        f"metrics.{m}" for m in (*SPANS_CUBES, *shifted, *TO_DATE)
     }
 
 
@@ -1364,8 +1364,16 @@ def test_cube_export_round_trip(graph, tmp_path):
     joined = "\n".join(exported.warnings)
     assert "row_filters" not in joined and "sensitivity" not in joined
     assert "metrics.max_order_value_year_to_date: it is cumulative over a measure" in joined
-    for name in (*TO_DATE, *TRAILING):
+    for name in TRAILING:
         assert f"metrics.{name}:" not in joined
+    # Each `to_date` window points at the query conditions under which Cube's numbers match.
+    for name, grain in zip(TO_DATE, ("year", "month"), strict=True):
+        assert (
+            f"metrics.{name}: exported as a Cube `to_date` window, which gives the same numbers "
+            "only for queries with one time dimension at a grain that nests in the "
+            f"`{grain}` period"
+        ) in joined
+    assert sum('See "Running totals" under "Exporting Cube"' in w for w in exported.warnings) == 2
     for name in SPANS_CUBES:
         assert f"metrics.{name}: it spans cubes" in joined
     for key in ("business_rules", "glossary", "teams", "systems", "processes"):
@@ -1382,7 +1390,7 @@ def test_cube_export_round_trip(graph, tmp_path):
     ) in joined
     assert "at the grains Cosmos accepts (month, quarter, year) the shifted rows" in joined
     assert "by `7 days` with a multi-stage" in joined
-    assert len(exported.warnings) == 16
+    assert len(exported.warnings) == 18
 
 
 @pytest.mark.parametrize("source", SOURCES)
@@ -1856,6 +1864,116 @@ def test_cube_export_to_date_same_numbers(graph, tmp_path, source, request):
                 same(native, rows(other, connector, query))
                 compared += 1
     assert refused and compared
+
+
+# Cube's `to_date` window, written by hand (DuckDB): for each bucket of the query's date range,
+# the rows from the start of the period that holds the bucket's first instant to the end of the
+# bucket. Cube returns every bucket, including those without rows (they carry the total so
+# far), reads rows before the date range back to the start of the period, and leaves out rows
+# with a null time.
+CUBE_TO_DATE_SQL = """
+WITH buckets AS (
+  SELECT DISTINCT date_trunc('{grain}', t.d) AS bucket
+  FROM generate_series(TIMESTAMP '{start}', TIMESTAMP '{end}', INTERVAL 1 DAY) AS t(d)
+)
+SELECT b.bucket, SUM(o.amount) AS value
+FROM buckets b
+LEFT JOIN public.orders o
+  ON o.ordered_at >= date_trunc('{period}', b.bucket)
+ AND o.ordered_at < b.bucket + INTERVAL 1 {grain}
+GROUP BY b.bucket
+"""
+
+
+def _cube_to_date(connector, grain, period, start, end) -> dict[dt.date, float | None]:
+    sql = CUBE_TO_DATE_SQL.format(grain=grain, period=period, start=start, end=end)
+    return {
+        r["bucket"].date(): None if r["value"] is None else round(float(r["value"]), 4)
+        for r in connector.execute(sql).to_pylist()
+    }
+
+
+def test_cube_to_date_agrees_and_differs_as_documented(graph, tables, duckdb_connector):
+    """Pins the documented agree/differ cases of a Cube `to_date` window ("Running totals"
+    under "Exporting Cube" in docs/interoperability.md) against hand-written SQL with Cube's
+    semantics: the buckets both return agree, at day and month grain, with a date range that
+    starts inside a month (both read back to the start of the month, DEC-48); Cube's extra
+    buckets are the days without orders; month-to-date by week differs in Cube, and Cosmos
+    refuses it."""
+    full = compile_project(_cube_to_date_metrics(graph.project))
+    last = max(d for d in tables["orders"].column("ordered_at").to_pylist() if d).date()
+    start = (last - dt.timedelta(days=120)).replace(day=10)  # inside a month
+    filters = [
+        f"{{orders.ordered_at}} >= DATE '{start}'",
+        f"{{orders.ordered_at}} < DATE '{last + dt.timedelta(days=1)}'",
+    ]
+
+    def native(grain):
+        request = QueryRequest(
+            metrics=["month_to_date_revenue"],
+            dimensions=[f"orders.ordered_at__{grain}"],
+            filters=filters,
+        )
+        sql = Planner(full, "duckdb").plan(request).sql
+        out = {}
+        for r in duckdb_connector.execute(sql).to_pylist():
+            bucket, value = r.values()
+            if isinstance(bucket, dt.datetime):
+                bucket = bucket.date()
+            out[bucket] = round(float(value), 4)
+        return out
+
+    days = {d.date() for d in tables["orders"].column("ordered_at").to_pylist() if d}
+    for grain in ("day", "month"):
+        cosmos = native(grain)
+        cube = _cube_to_date(duckdb_connector, grain, "month", start, last)
+        assert cosmos and set(cosmos) <= set(cube)
+        for bucket, value in cosmos.items():
+            assert math.isclose(cube[bucket], value, rel_tol=1e-9), (grain, bucket)
+        # The first bucket totals from the first day of its month on both sides, not from
+        # `start`: the date range chooses the buckets, not the rows they read.
+        first = min(cosmos)
+        since = first.replace(day=1)
+        upto = first + (dt.timedelta(days=1) if grain == "day" else dt.timedelta(days=32))
+        upto = upto if grain == "day" else upto.replace(day=1)
+        whole = duckdb_connector.execute(
+            "SELECT SUM(amount) AS v FROM public.orders "
+            f"WHERE ordered_at >= TIMESTAMP '{since}' AND ordered_at < TIMESTAMP '{upto}'"
+        ).to_pylist()[0]["v"]
+        assert math.isclose(cosmos[first], float(whole), rel_tol=1e-9)
+        if grain == "day":
+            extra = set(cube) - set(cosmos)
+            assert extra, "the date range should hold days without orders"
+            assert not extra & days  # Cube's extra buckets are the days without orders
+            for bucket in extra:  # they carry the month's total so far, from the facts
+                total = duckdb_connector.execute(
+                    "SELECT SUM(amount) AS v FROM public.orders "
+                    f"WHERE ordered_at >= TIMESTAMP '{bucket.replace(day=1)}' "
+                    f"AND ordered_at < TIMESTAMP '{bucket + dt.timedelta(days=1)}'"
+                ).to_pylist()[0]["v"]
+                if total is None:
+                    assert cube[bucket] is None, bucket
+                else:
+                    assert math.isclose(cube[bucket], float(total), rel_tol=1e-9), bucket
+    # Month-to-date by week: Cube totals from the start of the month that holds the week's
+    # Monday, so a week that starts in one month and ends in the next also counts the earlier
+    # month. Cosmos refuses the request (DEC-28) instead of giving that number.
+    with pytest.raises(QueryError, match="cannot be grouped by"):
+        native("week")
+    cube = _cube_to_date(duckdb_connector, "week", "month", start, last)
+    straddling = [w for w in cube if (w + dt.timedelta(days=6)).month != w.month]
+    assert straddling
+    differs = 0
+    for week in straddling:
+        end = week + dt.timedelta(days=7)
+        month_start = end.replace(day=1) if end.day > 1 else week.replace(day=1)
+        rows_ = duckdb_connector.execute(
+            "SELECT SUM(amount) AS v FROM public.orders "
+            f"WHERE ordered_at >= TIMESTAMP '{month_start}' AND ordered_at < TIMESTAMP '{end}'"
+        ).to_pylist()
+        to_date = round(float(rows_[0]["v"] or 0), 4)
+        differs += not math.isclose(cube[week] or 0, to_date, rel_tol=1e-9)
+    assert differs
 
 
 # Rolling windows the Cube export writes as `trailing` windows (DEC-30): every aggregation a
@@ -2633,7 +2751,7 @@ def test_cube_export_states_each_reason(graph):
     assert reasons["metrics.completed_rate"].startswith("it has a filter")
     # The running totals themselves are exported; the metrics over them are not, because the
     # planner does not compute a cumulative metric inside another one.
-    assert "metrics.revenue_year_to_date" not in reasons
+    assert reasons["metrics.revenue_year_to_date"].startswith("exported as a Cube `to_date` window")
     for name in ("ytd_gap", "ytd_share"):
         assert reasons[f"metrics.{name}"].startswith(
             "it uses the cumulative metric `revenue_year_to_date`, and Cosmos does not compute"
@@ -2691,7 +2809,7 @@ def test_cli_export_cube(tmp_path):
     out = tmp_path / "model" / "cubes.yml"
     result = runner.invoke(app, ["export", "cube", "-m", str(EXAMPLE), "-o", str(out), *flags])
     assert result.exit_code == 0, result.output
-    assert "16 warnings" in result.stdout
+    assert "18 warnings" in result.stdout
     assert _without_shift_notes(import_model("cube", out).warnings) == []
 
 
