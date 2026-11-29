@@ -102,6 +102,13 @@ format or the API; such changes are listed under **Changed**.
   `time_dimension` or named shifts, several shifts, other units, shifts of zero, shifts of a
   shifted or cumulative measure and mixed days and months. The re-imported example answers the
   offset reference queries A35 to A38 and A49 to A51 with the hand-written SQL's numbers.
+- `cosmos export cube` warns once for each running total it writes as a Cube `to_date`
+  window, naming the metric and the query conditions under which Cube returns the planner's
+  numbers (one time dimension at a grain that nests in the period; Cube also returns buckets
+  without rows and leaves out rows with a null time), with a pointer to "Running totals" in
+  `docs/interoperability.md` (#71). A new test pins the documented agree and differ cases
+  against hand-written SQL with Cube's `to_date` semantics. The exported YAML is unchanged; the
+  example's export now has 18 warnings instead of 16.
 
 ### Changed
 

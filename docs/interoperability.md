@@ -230,6 +230,8 @@ For each time bucket of the query, Cube's `to_date` window aggregates the rows f
 - Rows with a null time: Cosmos returns them as a null bucket with its own total; Cube's time series leaves them out.
 - Weeks against months, quarters and years: Cube starts the window at the start of the period that holds the bucket's first day, so month-to-date by week also counts, in Cube, the days of the month before its first Monday in that month's week buckets, and week-to-date by month also counts the days of the previous month back to the Monday. Query week-to-date at day or week grain, and month, quarter or year-to-date at day, month, quarter or year grain, for the same numbers; the planner refuses the other combinations (a grain coarser than the period, DEC-21, and a week under a month, quarter or year, DEC-28), while Cube answers them.
 
+`cosmos export cube` warns once for each running total it writes as a `to_date` window, naming the metric and pointing here. `test_cube_to_date_agrees_and_differs_as_documented` pins these cases against hand-written SQL with Cube's semantics: the buckets both sides return agree at day and month grain, also with a date range that starts inside a month; Cube's extra buckets are the days without rows; and month-to-date by week differs in Cube, where Cosmos refuses it.
+
 **Rolling windows in days.** `revenue_rolling_7_days` in the example is written as
 
 ```yaml

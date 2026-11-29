@@ -1367,6 +1367,13 @@ class _CubeWriter:
             )
         item = self._measure(measure, name=metric.name)
         item["rolling_window"] = {"type": "to_date", "granularity": metric.grain_to_date}
+        self.warnings.append(
+            f"metrics.{metric.name}: exported as a Cube `to_date` window, which gives the same "
+            "numbers only for queries with one time dimension at a grain that nests in the "
+            f"`{metric.grain_to_date}` period; Cube also returns buckets without rows and leaves "
+            'out rows with a null time. See "Running totals" under "Exporting Cube" in '
+            "docs/interoperability.md"
+        )
         return node.name, item, {node.name}
 
     def _number(self, name: str, sql: str, *, staged: Any, shift: str | None = None) -> dict:
