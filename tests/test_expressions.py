@@ -4,9 +4,16 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
+from cosmos_semantic.connectors import ensure_read_only
 from cosmos_semantic.errors import ModelError, QueryError
-from cosmos_semantic.expressions import parse_template, qualify, structured_template, substitute
-from cosmos_semantic.planner import Planner, Principal
+from cosmos_semantic.expressions import (
+    MAX_EXPRESSION_LENGTH,
+    parse_template,
+    qualify,
+    structured_template,
+    substitute,
+)
+from cosmos_semantic.planner import Planner, Principal, QueryRequest
 
 RESOLVED = {"a": "x + y", "flag": "discount > 0", "either": "p OR q", "col": "amount"}
 
@@ -168,3 +175,68 @@ def test_invalid_expressions_are_the_callers_error(dialect, text):
         parse_template(text, dialect, error=QueryError)
     with pytest.raises(ModelError, match="invalid expression"):
         qualify(text.replace("{a}", "x"), "m", dialect)
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+@pytest.mark.parametrize(
+    "text",
+    ["(" * 3000 + "{a} = 1" + ")" * 3000, "NOT " * 5000 + "{a}"],
+    ids=["parentheses", "not"],
+)
+def test_deeply_nested_expressions_are_the_callers_error(dialect, text):
+    """An expression nested deeper than SQLGlot's recursive parser can go raised a raw
+    `RecursionError` (an HTTP 500); it is the caller's error, and the message does not echo
+    the whole input."""
+    with pytest.raises(QueryError, match="nested too deeply") as caught:
+        parse_template(text, dialect, error=QueryError)
+    assert len(str(caught.value)) < 300
+    with pytest.raises(ModelError, match="nested too deeply"):
+        qualify(text.replace("{a}", "x"), "m", dialect)
+
+
+def test_a_request_filter_nested_too_deeply_is_refused(graph):
+    """Through the planner, where the stack is already deeper, a few dozen parentheses were
+    enough to exhaust it."""
+    request = QueryRequest(
+        metrics=["revenue"],
+        dimensions=["orders.status"],
+        filters=["(" * 200 + "{orders.status} = 'paid'" + ")" * 200],
+    )
+    with pytest.raises(QueryError, match="nested too deeply"):
+        Planner(graph, "duckdb").plan(request)
+
+
+def test_ensure_read_only_refuses_sql_nested_too_deeply():
+    """Request filters about 41 to 45 levels deep parsed, then the read-only check re-parsed
+    the planner's SQL, which nests them further, and raised a raw `RecursionError`."""
+    sql = "SELECT 1 AS x WHERE " + "(" * 3000 + "1 = 1" + ")" * 3000
+    with pytest.raises(QueryError, match="nested too deeply"):
+        ensure_read_only(sql, "duckdb")
+
+
+@pytest.mark.parametrize("depth", [41, 43, 45, 200])
+def test_a_deep_request_filter_is_the_callers_error_when_it_runs(graph, duckdb_connector, depth):
+    planner = Planner(graph, "duckdb")
+    request = QueryRequest(
+        metrics=["revenue"],
+        dimensions=["orders.status"],
+        filters=["(" * depth + "{orders.status} = 'paid'" + ")" * depth],
+    )
+    try:
+        sql = planner.plan(request).sql
+    except QueryError as exc:
+        assert "nested too deeply" in str(exc)
+        return
+    try:
+        duckdb_connector.execute(sql)
+    except QueryError as exc:
+        assert "nested too deeply" in str(exc)
+
+
+def test_an_expression_longer_than_the_cap_is_refused():
+    long_flat = "{a} = 1" + " OR {a} = 1" * (MAX_EXPRESSION_LENGTH // 10)
+    with pytest.raises(QueryError, match="longer than") as caught:
+        parse_template(long_flat, "duckdb", error=QueryError)
+    assert len(str(caught.value)) < 300
+    # A long but legitimate expression below the cap still parses.
+    parse_template("{a} = 1" + " OR {a} = 1" * 1000, "duckdb", error=QueryError)
