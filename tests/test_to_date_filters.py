@@ -60,9 +60,19 @@ def test_requests_without_a_date_filter_on_a_running_total_keep_their_sql_hash(g
 
 
 TODAY = dt.date.today()
-X = TODAY - dt.timedelta(days=60)
-Y = TODAY - dt.timedelta(days=20)
-Z = TODAY - dt.timedelta(days=75)
+
+
+def _inside_month(day: dt.date) -> dt.date:
+    """``day``, moved to the 8th when it falls in the first week of its month, so the month
+    has days with orders before it (the demo data has orders every few days). Taken as is,
+    `TODAY - 60 days` was the 1st of a month on some days, and the tests that need days before
+    `X` failed on those days only."""
+    return day.replace(day=8) if day.day < 8 else day
+
+
+X = _inside_month(TODAY - dt.timedelta(days=60))
+Y = _inside_month(TODAY - dt.timedelta(days=20))
+Z = _inside_month(TODAY - dt.timedelta(days=75))
 FIRST = (TODAY - dt.timedelta(days=90)).replace(day=1)
 WEEK = TODAY - dt.timedelta(days=100 + (TODAY - dt.timedelta(days=100)).weekday())
 
