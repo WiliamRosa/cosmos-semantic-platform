@@ -101,12 +101,14 @@ def test_replay_detects_changed_data(graph, connector, tables, tmp_path):
     name = f"replay_orders_{uuid.uuid4().hex[:8]}"
     project = graph.project.model_copy(deep=True)
     next(m for m in project.semantic_models if m.name == "orders").table = f"public.{name}"
-    demo_data.load(connector, {name: tables["orders"]})
 
     def run(sql: str) -> None:
         connector.run_script(remap_sql(sql, connector.dialect, connector.config.schema_map))
 
+    passed = False
     try:
+        # Inside the `try`, so a load that fails partway still drops what it created.
+        demo_data.load(connector, {name: tables["orders"]})
         service = make_service(compile_project(project), connector, tmp_path)
         request = QueryRequest(metrics=["revenue"], dimensions=["orders.status"])
         query_id = service.query(request, SUDESTE)["evidence"]["query_id"]
@@ -121,8 +123,15 @@ def test_replay_detects_changed_data(graph, connector, tables, tmp_path):
         assert report["matches"]["sql_hash"] and not report["matches"]["result_hash"]
         run(f"UPDATE public.{name} SET amount = amount - 1 WHERE order_id = 1")
         assert service.replay(query_id)["verdict"] == "identical"
+        passed = True
     finally:
-        run(f"DROP TABLE public.{name}")
+        try:
+            run(f"DROP TABLE public.{name}")
+        except Exception:
+            # After a failure or a skip, the table may not exist; the original outcome is the
+            # one to report, not the cleanup's error.
+            if passed:
+                raise
 
 
 def test_replay_detects_changed_model(graph, connector, tmp_path):
