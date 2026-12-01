@@ -200,6 +200,16 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- A deeply nested expression is refused with a clear error instead of crashing (the security
+  follow-up from #122). SQLGlot's parser is recursive, so a request filter with a few dozen
+  nested parentheses raised a raw `RecursionError`, an HTTP 500 over REST. It is now the
+  caller's error (`invalid expression ...: nested too deeply`, HTTP 400), and a model
+  expression the same way is a model error. A filter just shallow enough to parse, whose SQL
+  the read-only check then could not parse again, is refused the same way before anything
+  runs. Expressions longer than 50,000 characters are
+  refused too, and these errors no longer echo the whole input. Every expression that parsed
+  before still parses and gives the same SQL.
+
 - BigQuery `TIMESTAMP` time columns (DEC-57). A `TIMESTAMP` is an instant in UTC, and
   BigQuery refuses to compare it with a `DATE` or `DATETIME` ("No matching signature for
   operator"), so a filter, rolling window or offset on such a column failed; the demo loads

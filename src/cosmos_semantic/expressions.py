@@ -32,6 +32,10 @@ STANDARD_SQL = "postgres"
 # Square brackets are not standard SQL in an expression: PostgreSQL reads `[status]` as an
 # array, SQL Server as a quoted identifier. An expression with them is read in the dialect.
 _NOT_STANDARD = (exp.Array, exp.Bracket)
+# The longest expression the engine reads. SQLGlot's parser is recursive, so an expression
+# nested too deeply (a few dozen parentheses) exhausts Python's stack; the length cap bounds
+# the parser's work on any input, and both are refused with ``error``, never a raw exception.
+MAX_EXPRESSION_LENGTH = 50_000
 
 
 @dataclass
@@ -69,24 +73,39 @@ def read_expression(
     An expression standard SQL cannot read (a T-SQL ``[column]``, a MySQL backtick, a string
     escaped with a backslash) is read in ``dialect``, as before DEC-53, so a model written in
     its source's own dialect keeps working. Any SQLGlot error, the tokenizer's included,
-    becomes ``error``; a query is refused."""
+    becomes ``error``; a query is refused, and so is an expression longer than
+    ``MAX_EXPRESSION_LENGTH`` or nested deeper than the parser can recurse."""
     text = sql if text is None else text
+    if len(sql) > MAX_EXPRESSION_LENGTH:
+        raise error(
+            f"invalid expression `{_shorten(text)}`: longer than {MAX_EXPRESSION_LENGTH:,} "
+            "characters"
+        )
     tree: exp.Expression | None = None
     failure: SqlglotError | None = None
     try:
         tree = sqlglot.parse_one(sql, read=STANDARD_SQL)
     except SqlglotError as exc:
         failure = exc
+    except RecursionError:
+        raise error(f"invalid expression `{_shorten(text)}`: nested too deeply") from None
     if dialect != STANDARD_SQL and (tree is None or any(tree.find_all(*_NOT_STANDARD))):
         try:
             tree = sqlglot.parse_one(sql, read=dialect)
         except SqlglotError as exc:
             failure = failure or exc
+        except RecursionError:
+            raise error(f"invalid expression `{_shorten(text)}`: nested too deeply") from None
     if tree is None:
         raise error(f"invalid expression `{text}`: {failure}") from failure
     if isinstance(tree, exp.Query):
         raise error(f"invalid expression `{text}`: queries are not allowed")
     return tree
+
+
+def _shorten(text: str, limit: int = 200) -> str:
+    """``text`` for an error message: an expression refused for its size is not echoed whole."""
+    return text if len(text) <= limit else f"{text[:limit]}..."
 
 
 def ref_index(node: exp.Expression) -> int | None:
