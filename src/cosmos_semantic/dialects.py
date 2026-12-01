@@ -8,7 +8,9 @@ source cannot run before the tree is printed in that source's dialect:
   ISO week, starting on Monday). Every grain returns a timestamp, as on the other sources.
 - **Oracle:** no ``IS [NOT] DISTINCT FROM`` (``DECODE`` treats two NULLs as equal), no
   ``DATE_ADD`` (interval functions instead) and no ``GROUP BY`` by position unless a session
-  parameter is set (the positions are expanded instead).
+  parameter is set (the positions are expanded instead). A one-to-many bridge carries
+  ``ROWNUM > 0`` so the optimizer cannot merge it into the aggregate that reads it (``fence``,
+  DEC-67).
 - **BigQuery:** ``WEEK`` truncates to Sunday, so weeks use ``ISOWEEK`` (Monday), as on the
   other sources. A time without a time zone is a ``DATETIME`` there (SQLGlot writes it for
   ``TIMESTAMP``), and ``TIMESTAMP_TRUNC`` and ``DATE_ADD`` accept it.
@@ -93,6 +95,23 @@ def civil_time(value: exp.Expression, dialect: str) -> exp.Expression:
     if dialect != "bigquery":
         return value
     return exp.Datetime(this=value, expression=exp.Literal.string("UTC"))
+
+
+def fence(select: exp.Select, dialect: str) -> exp.Select:
+    """Keeps Oracle from merging ``select``, an inline view, into the query that reads it.
+
+    Oracle may merge a one-to-many bridge (an inline view grouped by an expression such as
+    ``CAST(TRUNC(paid_at, 'DD') AS TIMESTAMP)``) into the aggregate that groups by its column,
+    or push the join predicate into it, and then reject the query it built with ORA-00979
+    (DEC-67); whether it does depends on the optimizer's costs, not on the SQL. A view whose
+    ``WHERE`` reads ``ROWNUM`` can be neither merged nor given pushed predicates, and
+    ``ROWNUM > 0`` holds for every row, so the bridge keeps its rows and its ``GROUP BY``. A
+    predicate, unlike a ``NO_MERGE`` hint, also holds where hints are ignored
+    (``OPTIMIZER_IGNORE_HINTS``, the default on Autonomous Data Warehouse). Every other
+    dialect gets ``select`` unchanged, so its SQL (and ``sql_hash``) does not change."""
+    if dialect != "oracle":
+        return select
+    return select.where(exp.GT(this=exp.Var(this="ROWNUM"), expression=exp.Literal.number(0)))
 
 
 def add_days(value: exp.Expression, days: int) -> exp.Expression:

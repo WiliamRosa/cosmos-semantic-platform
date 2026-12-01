@@ -1833,3 +1833,67 @@ cases:
       metrics: [revenue_rolling_3_months]
       dimensions: [orders.ordered_at__day]
     expect_error: QueryError
+
+  # -- One-to-many attribution by a time dimension (DEC-67) ----------------------------------
+  # Order revenue by the day of payment: each order counts once on every day it has a payment,
+  # never once per payment, and an order without a payment forms the null day. The filter and
+  # the row filter are on customers, on the orders' side; the window sums those daily values
+  # over the 7 days ending on each day. On Oracle the planner keeps its bridge from being merged
+  # into the aggregate (ORA-00979 otherwise); this SQL attributes with ROW_NUMBER instead, one
+  # payment per order and day, so it does not share the planner's shape.
+  - id: A81
+    category: one-to-many
+    phase: 3
+    title: Trailing 7-day and net revenue by day of payment, with a customer filter and the row filter
+    request:
+      metrics: [revenue_rolling_7_days, net_revenue]
+      dimensions: [payments.paid_at__day]
+      filters: ["{customers.segment} IS NOT NULL"]
+    user: { region: Northeast }
+    sql: |
+      WITH kept AS (
+        SELECT o.order_id, o.amount, o.discount
+        FROM public.orders o JOIN public.customers c ON c.customer_id = o.customer_id
+        WHERE c.segment IS NOT NULL AND c.region = 'Northeast'
+      ), pd AS (
+        SELECT order_id, paid_at,
+               ROW_NUMBER() OVER (
+                 PARTITION BY order_id, DATE_TRUNC('day', paid_at) ORDER BY payment_id
+               ) AS n
+        FROM public.payments
+      ), d AS (
+        SELECT DATE_TRUNC('day', pd.paid_at) AS dd,
+               SUM(kept.amount) AS revenue, SUM(kept.discount) AS discounts
+        FROM kept LEFT JOIN pd ON pd.order_id = kept.order_id AND pd.n = 1
+        GROUP BY DATE_TRUNC('day', pd.paid_at)
+      )
+      SELECT cur.dd AS payments__paid_at__day,
+             SUM(prev.revenue) AS revenue_rolling_7_days,
+             cur.revenue - cur.discounts AS net_revenue
+      FROM d cur
+      LEFT JOIN d prev ON prev.dd >= cur.dd - INTERVAL '6' DAY AND prev.dd <= cur.dd
+      GROUP BY cur.dd, cur.revenue, cur.discounts
+    sql_by_dialect:
+      tsql: |
+        WITH kept AS (
+          SELECT o.order_id, o.amount, o.discount
+          FROM public.orders o JOIN public.customers c ON c.customer_id = o.customer_id
+          WHERE c.segment IS NOT NULL AND c.region = 'Northeast'
+        ), pd AS (
+          SELECT order_id, paid_at,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY order_id, DATETRUNC(day, paid_at) ORDER BY payment_id
+                 ) AS n
+          FROM public.payments
+        ), d AS (
+          SELECT DATETRUNC(day, pd.paid_at) AS dd,
+                 SUM(kept.amount) AS revenue, SUM(kept.discount) AS discounts
+          FROM kept LEFT JOIN pd ON pd.order_id = kept.order_id AND pd.n = 1
+          GROUP BY DATETRUNC(day, pd.paid_at)
+        )
+        SELECT cur.dd AS payments__paid_at__day,
+               SUM(prev.revenue) AS revenue_rolling_7_days,
+               cur.revenue - cur.discounts AS net_revenue
+        FROM d cur
+        LEFT JOIN d prev ON prev.dd >= DATEADD(day, -6, cur.dd) AND prev.dd <= cur.dd
+        GROUP BY cur.dd, cur.revenue, cur.discounts

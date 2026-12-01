@@ -1018,6 +1018,8 @@ class Planner:
             extra=[("cosmos_bridge_key", base, key_expr)],
             label=f"{label} bridge via {via}",
         )
+        # Oracle must not merge the bridge into the aggregate that reads it (DEC-67).
+        bridge_select = dialects.fence(bridge_select, self.dialect)
         self._trace.one_to_many.append(
             {
                 "base": base,

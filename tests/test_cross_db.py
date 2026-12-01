@@ -647,3 +647,68 @@ def test_refusals_are_the_same_everywhere(graph, connectors):
             except CosmosError as exc:
                 errors.add(type(exc).__name__)
         assert len(errors) == 1 and "accepted" not in errors, (request, errors)
+
+
+# Requests grouped by a time dimension of a bridged model (DEC-67): draw #89 of DEC-61's run
+# failed on Oracle with ORA-00979, Oracle having merged the bridge into the aggregate that groups
+# by its column. The planner now keeps Oracle from merging it; these requests run on every
+# source whatever the random draws hold.
+BRIDGED_TIME_REQUESTS = [
+    (
+        QueryRequest(
+            metrics=["revenue_rolling_7_days", "net_revenue"],
+            dimensions=["payments.paid_at__day"],
+            filters=["{customers.segment} IS NOT NULL"],
+        ),
+        Principal(user={"region": "Northeast"}),
+    ),
+    *[
+        (
+            QueryRequest(
+                metrics=["revenue", "net_revenue"],
+                dimensions=[f"payments.paid_at__{grain}"],
+                filters=["{customers.segment} IS NOT NULL"],
+            ),
+            Principal(user={"region": region}),
+        )
+        for grain, region in [
+            ("day", "Northeast"),
+            ("week", "Midwest"),
+            ("month", "South"),
+            ("quarter", "West"),
+            ("year", "Mountain"),
+        ]
+    ],
+    (
+        QueryRequest(
+            metrics=["revenue_rolling_7_days", "order_count"],
+            dimensions=["payments.paid_at__day", "orders.status"],
+            filters=["{payments.installments} >= 3", "{customers.segment} IS NOT NULL"],
+        ),
+        Principal(user={"region": "South"}),
+    ),
+]
+
+
+def test_bridged_time_dimensions_give_the_same_numbers_everywhere(graph, connectors):
+    failures = []
+    for request, principal in BRIDGED_TIME_REQUESTS:
+        results = {}
+        for name, connector in connectors.items():
+            compiled = Planner(graph, connector.dialect, connector.config.schema_map).plan(
+                request, principal
+            )
+            columns = [c.name for c in compiled.columns]
+            try:
+                results[name] = _rows(connector.execute(compiled.sql, max_rows=50_000), columns)
+            except CosmosError as exc:
+                results[name] = f"error: {exc}"
+        first_name, first = next(iter(results.items()))
+        assert not isinstance(first, str) and first, (request, first)
+        for name, rows in results.items():
+            if isinstance(rows, str) or not _equal(first, rows):
+                failures.append(
+                    f"{request.model_dump(exclude_defaults=True)} {principal.user}: "
+                    f"{first_name}={str(first)[:200]} | {name}={str(rows)[:200]}"
+                )
+    assert not failures, "\n".join(failures)
