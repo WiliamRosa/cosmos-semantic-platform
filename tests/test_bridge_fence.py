@@ -1,9 +1,12 @@
-"""Oracle keeps a one-to-many bridge as written (DEC-67); the other dialects' SQL is unchanged.
+"""Oracle evaluates a one-to-many bridge and the aggregate that reads it as written (DEC-67);
+the other dialects' SQL is unchanged.
 
-Oracle may merge a bridge (an inline view grouped by an expression such as
-``CAST(TRUNC(paid_at, 'DD') AS TIMESTAMP)``) into the aggregate that groups by its column, and
-then reject what it built with ORA-00979. The planner adds ``ROWNUM > 0`` to the bridge's
-``WHERE`` on Oracle, which no view merging or predicate pushing gets past. These tests need no
+Oracle 23ai rejected order revenue by `payments.paid_at__day` with a rolling window and a
+customer filter with ORA-00979 on the bridge's column, although each block of that SQL runs on
+its own. The planner adds ``ROWNUM > 0`` to the ``WHERE`` of the bridge and of the aggregate
+that joins it, on Oracle only: a block that reads ``ROWNUM`` is neither merged nor given pushed
+predicates, so each runs as written. A fence on the bridge alone did not fix it in CI. These
+tests need no
 database: they check the Oracle SQL's shape and pin the SQL every other dialect gets for
 bridged requests, as recorded on main before DEC-67. Reference case A81 and
 ``test_cross_db.py`` check the numbers on every database available.
@@ -124,6 +127,16 @@ def _bridges(sql: str) -> list[exp.Select]:
     return [s.this for s in tree.find_all(exp.Subquery) if s.alias == "bridge"]
 
 
+def _readers(sql: str) -> list[exp.Select]:
+    """The selects that join a bridge."""
+    tree = sqlglot.parse_one(sql, read="oracle")
+    return [
+        s
+        for s in tree.find_all(exp.Select)
+        if any(j.this.alias == "bridge" for j in s.args.get("joins") or [])
+    ]
+
+
 def _fenced(select: exp.Select) -> bool:
     where = select.args.get("where")
     return where is not None and any(
@@ -138,18 +151,24 @@ def test_the_dec67_request_keeps_its_bridge_on_oracle(graph):
     assert _fenced(bridge)
     day = "CAST(TRUNC(payments.paid_at, 'DD') AS TIMESTAMP)"
     assert [g.sql("oracle") for g in bridge.args["group"].expressions] == [day, "orders.order_id"]
-    # Only the bridge is fenced; the aggregate that reads it still groups by its column.
-    assert sql.count("ROWNUM") == 1
-    assert "GROUP BY\n    bridge.payments__paid_at__day\n" in sql
+    # The aggregate that reads the bridge is fenced too, and still groups by its column.
+    (aggregate,) = _readers(sql)
+    assert _fenced(aggregate)
+    assert [g.sql("oracle") for g in aggregate.args["group"].expressions] == [
+        "bridge.payments__paid_at__day"
+    ]
+    assert sql.count("ROWNUM") == 2
 
 
 @pytest.mark.parametrize("key", sorted(BRIDGED))
 def test_every_oracle_bridge_is_fenced_and_keeps_its_filters(graph, key):
     request, principal = BRIDGED[key]
     sql = Planner(graph, "oracle").plan(request, principal).sql
-    bridges = _bridges(sql)
+    bridges, readers = _bridges(sql), _readers(sql)
     assert bridges and all(_fenced(b) for b in bridges)
-    assert sql.count("ROWNUM > 0") == len(bridges)
+    assert len(readers) == len(bridges) and all(_fenced(r) for r in readers)
+    # Nothing else is fenced: the windows, the spine and the final select are left alone.
+    assert sql.count("ROWNUM > 0") == 2 * len(bridges)
     if key == "home_orders_by_status":
         # The bridge's own filter stays, ANDed with the fence.
         (bridge,) = bridges

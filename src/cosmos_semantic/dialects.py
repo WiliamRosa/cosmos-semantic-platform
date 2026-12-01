@@ -9,8 +9,8 @@ source cannot run before the tree is printed in that source's dialect:
 - **Oracle:** no ``IS [NOT] DISTINCT FROM`` (``DECODE`` treats two NULLs as equal), no
   ``DATE_ADD`` (interval functions instead) and no ``GROUP BY`` by position unless a session
   parameter is set (the positions are expanded instead). A one-to-many bridge carries
-  ``ROWNUM > 0`` so the optimizer cannot merge it into the aggregate that reads it (``fence``,
-  DEC-67).
+  ``ROWNUM > 0``, and so does the aggregate that joins it, so the optimizer evaluates both as
+  written (``fence``, DEC-67).
 - **BigQuery:** ``WEEK`` truncates to Sunday, so weeks use ``ISOWEEK`` (Monday), as on the
   other sources. A time without a time zone is a ``DATETIME`` there (SQLGlot writes it for
   ``TIMESTAMP``), and ``TIMESTAMP_TRUNC`` and ``DATE_ADD`` accept it.
@@ -98,14 +98,15 @@ def civil_time(value: exp.Expression, dialect: str) -> exp.Expression:
 
 
 def fence(select: exp.Select, dialect: str) -> exp.Select:
-    """Keeps Oracle from merging ``select``, an inline view, into the query that reads it.
+    """Has Oracle evaluate ``select`` as written, as a block of its own.
 
-    Oracle may merge a one-to-many bridge (an inline view grouped by an expression such as
-    ``CAST(TRUNC(paid_at, 'DD') AS TIMESTAMP)``) into the aggregate that groups by its column,
-    or push the join predicate into it, and then reject the query it built with ORA-00979
-    (DEC-67); whether it does depends on the optimizer's costs, not on the SQL. A view whose
-    ``WHERE`` reads ``ROWNUM`` can be neither merged nor given pushed predicates, and
-    ``ROWNUM > 0`` holds for every row, so the bridge keeps its rows and its ``GROUP BY``. A
+    Oracle 23ai rejected a request grouped by a time dimension reached through a one-to-many
+    bridge (order revenue by ``payments.paid_at__day`` with a rolling window and a customer
+    filter) with ORA-00979 on the bridge's column, although the aggregate that groups by it
+    runs on its own: a rewrite across the query blocks broke it (DEC-67). The planner fences
+    the bridge and the aggregate that joins it. A block whose ``WHERE`` reads ``ROWNUM`` can be
+    neither merged into the query that reads it nor given pushed predicates, and
+    ``ROWNUM > 0`` holds for every row, so each keeps its rows and its ``GROUP BY``. A
     predicate, unlike a ``NO_MERGE`` hint, also holds where hints are ignored
     (``OPTIMIZER_IGNORE_HINTS``, the default on Autonomous Data Warehouse). Every other
     dialect gets ``select`` unchanged, so its SQL (and ``sql_hash``) does not change."""

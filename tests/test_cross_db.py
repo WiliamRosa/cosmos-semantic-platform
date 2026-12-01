@@ -650,9 +650,9 @@ def test_refusals_are_the_same_everywhere(graph, connectors):
 
 
 # Requests grouped by a time dimension of a bridged model (DEC-67): draw #89 of DEC-61's run
-# failed on Oracle with ORA-00979, Oracle having merged the bridge into the aggregate that groups
-# by its column. The planner now keeps Oracle from merging it; these requests run on every
-# source whatever the random draws hold.
+# failed on Oracle with ORA-00979 on the bridge's column. The planner now has Oracle evaluate the
+# bridge and the aggregate that joins it as written; these requests run on every source
+# whatever the random draws hold.
 BRIDGED_TIME_REQUESTS = [
     (
         QueryRequest(
