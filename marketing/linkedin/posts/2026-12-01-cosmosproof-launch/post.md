@@ -39,6 +39,8 @@ More: https://cosmosdata.ai/proof/
 
 ## Publish
 
+**Published:** 2026-12-01 on the Cosmos Data&AI page, with `card.png`: https://www.linkedin.com/feed/update/urn:li:activity:7533504011761606656/
+
 - **When:** after the page is renamed to Cosmos Data&AI (see `../../page.md`).
 - **Attach:** `card.png` (1080×1350). Re-render `card.html` with `python marketing/linkedin/render.py marketing/linkedin/posts/2026-12-01-cosmosproof-launch`.
 - After publishing, change this section to start with **Published:**.
