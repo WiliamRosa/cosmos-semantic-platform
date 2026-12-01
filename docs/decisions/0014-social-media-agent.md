@@ -5,7 +5,7 @@
 
 ## Context
 
-Cosmos Semantic now has a LinkedIn Company Page, [linkedin.com/company/cosmos-semantic](https://www.linkedin.com/company/cosmos-semantic/), administered by the maintainer. The product changes every day (ADR 0013), but the people who could use it only hear about it when the maintainer finds time to write a post. The maintainer wants a page that reads like a company's: what is new this week, demos of the product, and posts that sell it, all in English.
+Cosmos Semantic now has a LinkedIn Company Page, [linkedin.com/company/cosmos-data-ai](https://www.linkedin.com/company/cosmos-data-ai/), administered by the maintainer. The product changes every day (ADR 0013), but the people who could use it only hear about it when the maintainer finds time to write a post. The maintainer wants a page that reads like a company's: what is new this week, demos of the product, and posts that sell it, all in English.
 
 Three constraints shape the design:
 

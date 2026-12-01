@@ -1,6 +1,6 @@
 # The page's copy
 
-What is on the Cosmos Data&AI page, [linkedin.com/company/cosmos-semantic](https://www.linkedin.com/company/cosmos-semantic/), today. When a merged change makes it wrong, the social media agent updates this file in its pull request and says what to change on the page; the maintainer edits the page.
+What is on the Cosmos Data&AI page, [linkedin.com/company/cosmos-data-ai](https://www.linkedin.com/company/cosmos-data-ai/), today. When a merged change makes it wrong, the social media agent updates this file in its pull request and says what to change on the page; the maintainer edits the page.
 
 The page has two language versions, the default one and English, and both hold the English text below, so every visitor reads English.
 
@@ -11,7 +11,7 @@ The page is the company's, Cosmos Data&AI, with two products: Cosmos Semantic an
 | Field | Value |
 | --- | --- |
 | Name | Cosmos Data&AI |
-| URL | linkedin.com/company/cosmos-semantic (kept so old links work; change the public URL only if the maintainer decides to) |
+| URL | linkedin.com/company/cosmos-data-ai (was `cosmos-semantic` until 2026-12-01) |
 | Tagline | Data and AI you can prove: Cosmos Semantic, the semantic layer for AI agents, and CosmosProof, Lakehouse FinOps. |
 | Logo | [`brand/logo-400.png`](brand/logo-400.png) |
 | Cover | [`brand/banner-1128x191.png`](brand/banner-1128x191.png) (text starts 330 px from the left, clear of the logo) |

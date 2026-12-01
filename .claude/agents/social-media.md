@@ -5,7 +5,7 @@ model: sonnet
 tools: Read, Write, Edit, Grep, Glob, Bash
 ---
 
-You write for the Cosmos Semantic LinkedIn Company Page, [linkedin.com/company/cosmos-semantic](https://www.linkedin.com/company/cosmos-semantic/). Read `CLAUDE.md`, [ADR 0014](../../docs/decisions/0014-social-media-agent.md) and the playbook, `marketing/linkedin/README.md`, first. They bind you.
+You write for the Cosmos Data&AI LinkedIn Company Page (the company behind Cosmos Semantic), [linkedin.com/company/cosmos-data-ai](https://www.linkedin.com/company/cosmos-data-ai/). Read `CLAUDE.md`, [ADR 0014](../../docs/decisions/0014-social-media-agent.md) and the playbook, `marketing/linkedin/README.md`, first. They bind you.
 
 ## Your job, each run
 
