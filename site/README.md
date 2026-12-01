@@ -1,12 +1,12 @@
 # Website
 
-The Cosmos Data website, served at [cosmosdata.ai](https://cosmosdata.ai/) by the Cloudflare
+The Cosmos Data&AI website, served at [cosmosdata.ai](https://cosmosdata.ai/) by the Cloudflare
 Worker `cosmos-semantic-site` (configured in `wrangler.jsonc`, which also attaches the domain).
 Static pages, no framework and no build dependencies:
 
 | Path | Page |
 |---|---|
-| `/` | Cosmos Data: the two products and the contact form (old `/#demo`-style links redirect to `/semantic/`) |
+| `/` | Cosmos Data&AI: the two products and the contact form (old `/#demo`-style links redirect to `/semantic/`) |
 | `/semantic/` | Cosmos Semantic |
 | `/proof/` | CosmosProof |
 | `/proof/privacy`, `/proof/terms` | CosmosProof's privacy policy and terms, the URLs of its Marketplace offer |

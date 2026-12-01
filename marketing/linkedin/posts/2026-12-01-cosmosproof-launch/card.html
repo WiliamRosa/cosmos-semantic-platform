@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Cosmos Data&amp;AI · CosmosProof launch</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b1220;--bg2:#0f1a2e;--ink:#f8fafc;--muted:#94a3b8;--sky:#38bdf8;--green:#34d399;--amber:#fbbf24;--rose:#fb7185}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#222;font-family:Inter,system-ui,sans-serif;color:var(--ink)}
+#card{width:1080px;height:1350px;position:relative;overflow:hidden;padding:80px 84px 0;
+ background:radial-gradient(900px 620px at 110% -10%,rgba(56,189,248,.20),transparent 60%),radial-gradient(700px 500px at -20% 105%,rgba(52,211,153,.12),transparent 60%),linear-gradient(180deg,var(--bg),var(--bg2))}
+.grid{position:absolute;inset:0;background-image:linear-gradient(rgba(148,163,184,.06) 1px,transparent 1px),linear-gradient(90deg,rgba(148,163,184,.06) 1px,transparent 1px);background-size:36px 36px;pointer-events:none}
+.top{position:relative;display:flex;justify-content:space-between;align-items:center}
+.kicker{display:flex;align-items:center;gap:14px;font-size:22px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--sky)}
+.kicker img{width:40px;height:40px}
+.free{font-size:21px;font-weight:600;color:#052e1f;background:var(--green);padding:10px 20px;border-radius:999px}
+.logo{position:relative;margin-top:56px;height:84px}
+h1{position:relative;margin-top:34px;font-size:64px;line-height:1.06;font-weight:800;letter-spacing:-.03em}
+h1 em{font-style:normal;color:var(--sky)}
+.sub{position:relative;margin-top:22px;font-size:28px;line-height:1.4;color:#cbd5e1;max-width:880px}
+.readings{position:relative;margin-top:40px;display:flex;gap:16px}
+.r{flex:1;border:1px solid rgba(148,163,184,.22);background:rgba(15,23,42,.6);border-radius:18px;padding:20px 22px}
+.r b{display:block;font-size:26px;font-weight:800}
+.r span{display:block;margin-top:6px;font-size:19px;line-height:1.35;color:var(--muted)}
+.r.c b{color:var(--sky)} .r.k b{color:var(--amber)} .r.p b{color:var(--rose)}
+.shot{position:absolute;left:84px;right:84px;top:772px;bottom:104px;border-radius:22px;overflow:hidden;
+ border:1px solid rgba(56,189,248,.35);box-shadow:0 -20px 80px rgba(56,189,248,.18)}
+.shot img{width:100%;display:block}
+.footer{position:absolute;left:0;right:0;bottom:0;height:96px;display:flex;justify-content:space-between;align-items:center;padding:0 84px;
+ font-size:22px;color:var(--ink);background:transparent}
+.footer span:last-child{color:var(--muted)}
+</style></head><body>
+<div id="card"><div class="grid"></div>
+<div class="top">
+ <div class="kicker"><img src="../../../brand/cosmos-semantic-icon.svg" alt="">New from Cosmos Data&amp;AI</div>
+ <div class="free">Free on the Azure Marketplace</div>
+</div>
+<img class="logo" src="../../../../site/media/cosmosproof/cosmosproof-horizontal-dark.svg" alt="CosmosProof">
+<h1>Stop paying for data nobody reads, <em>and prove it.</em></h1>
+<p class="sub">Lakehouse FinOps for Azure Databricks. Every finding comes with its evidence, a confidence level and a proof hash.</p>
+<div class="readings">
+ <div class="r c"><b>Cost</b><span>Tables, files and jobs nobody reads</span></div>
+ <div class="r k"><b>Risk</b><span>Credentials and connections with no use</span></div>
+ <div class="r p"><b>PII</b><span>Personal data kept with no purpose</span></div>
+</div>
+<div class="shot"><img src="../../../../site/media/cosmosproof/03-overview-dark.png" alt=""></div>
+<div class="footer"><span>cosmosdata.ai/proof</span><span>Read-only · runs in your own tenant</span></div>
+</div></body></html>

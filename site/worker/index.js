@@ -112,7 +112,7 @@ function buildMessage(env, form, request) {
 
   const domain = env.CONTACT_FROM.split("@")[1];
   const headers = [
-    `From: "Cosmos Data website" <${env.CONTACT_FROM}>`,
+    `From: "Cosmos Data&AI website" <${env.CONTACT_FROM}>`,
     `To: <${env.CONTACT_TO}>`,
     `Reply-To: ${encodeWord(oneLine(form.name))} <${oneLine(form.email)}>`,
     `Subject: ${encodeWord(`Contact${form.product ? ` (${form.product})` : ""}: ${oneLine(form.name)}${form.company ? ` (${oneLine(form.company)})` : ""}`)}`,

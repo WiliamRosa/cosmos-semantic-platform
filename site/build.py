@@ -1,4 +1,4 @@
-"""Build the Cosmos Data website (cosmosdata.ai) into site/dist.
+"""Build the Cosmos Data&AI website (cosmosdata.ai) into site/dist.
 
 The pages live in site/src: the company home (/), Cosmos Semantic (/semantic/) and CosmosProof
 (/proof/). Cosmos Semantic media and logos are copied from where the repository already keeps them
