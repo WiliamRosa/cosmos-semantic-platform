@@ -21,7 +21,11 @@ CosmosProof gives you that proof. It crosses Unity Catalog lineage with ADLS Gen
 
 Every finding shows what was checked, what could not be seen and a confidence level, sealed with a proof hash. It is read-only, runs as a managed identity in your own subscription, and nothing is sent to us. The app runs inside your Databricks workspace, with your single sign-on.
 
-CosmosProof is free on the Azure Marketplace: search for CosmosProof. Cosmos Semantic is there too.
+CosmosProof is free on the Azure Marketplace:
+https://marketplace.microsoft.com/en-us/product/cosmosdata.cosmosproof
+
+Cosmos Semantic is there too:
+https://marketplace.microsoft.com/en-us/product/cosmosdata.cosmos-semantic
 
 More: https://cosmosdata.ai/proof/
 
@@ -30,10 +34,12 @@ More: https://cosmosdata.ai/proof/
 ## Sources
 
 - What CosmosProof does, the three readings, read-only and in-tenant, evidence/confidence/proof hash, the app: CosmosProof `deploy/azure/marketplace/listing.md` and the site page `site/src/proof/index.html`.
-- Free plan on the Azure Marketplace: maintainer, 2026-12-01 (one `free` plan, CosmosProof PR #27).
+- Free plan on the Azure Marketplace: the public listings above (publisher Cosmos Data, plan Free), checked 2026-12-01.
 - Wording rules: Lakehouse FinOps (never "LakeOps"), PII (not a specific law), source-available (never "open source") for CosmosProof.
 
 ## Publish
+
+**Published:** 2026-12-01 on the Cosmos Data&AI page, with `card.png`: https://www.linkedin.com/feed/update/urn:li:activity:7533504011761606656/
 
 - **When:** after the page is renamed to Cosmos Data&AI (see `../../page.md`).
 - **Attach:** `card.png` (1080×1350). Re-render `card.html` with `python marketing/linkedin/render.py marketing/linkedin/posts/2026-12-01-cosmosproof-launch`.
