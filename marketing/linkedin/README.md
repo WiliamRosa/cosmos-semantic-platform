@@ -1,6 +1,6 @@
 # LinkedIn playbook
 
-The playbook for the [Cosmos Semantic LinkedIn page](https://www.linkedin.com/company/cosmos-semantic/). The social media agent ([ADR 0014](../../docs/decisions/0014-social-media-agent.md), [`.claude/agents/social-media.md`](../../.claude/agents/social-media.md)) follows it, and so does anyone who writes a post by hand.
+The playbook for the [Cosmos Data&AI LinkedIn page](https://www.linkedin.com/company/cosmos-data-ai/). The social media agent ([ADR 0014](../../docs/decisions/0014-social-media-agent.md), [`.claude/agents/social-media.md`](../../.claude/agents/social-media.md)) follows it, and so does anyone who writes a post by hand.
 
 ## How a post gets out
 
