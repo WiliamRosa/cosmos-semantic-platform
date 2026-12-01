@@ -13,6 +13,15 @@ This release adds rolling windows in months and over distinct counts, reconcilia
 
 ### Added
 
+- `cosmos import cube` reads back the metadata `cosmos export cube` writes (DEC-74): a cube's
+  `data_source` and `meta.owner` become the model's `data_source` and `owner`, and a
+  measure's `title`, `description` and `meta.owner` become its metric's `label`,
+  `description` and `owner`. A Cosmos → Cube → Cosmos round trip now keeps labels, owners and
+  data sources. A plain measure with a `title` or an owner comes in as a simple metric over a
+  `<name>__base` measure, so they are kept; the numbers do not change, but the SQL and
+  `sql_hash` of such a re-imported model do. Cube's `data_source: default` is read as no data
+  source (the default connection). Filtered and `number` measures also keep their
+  `description`, which the import used to drop.
 - Rolling windows in months (DEC-59): `window: 3 months` (trailing 3 months) or
   `window: 12 months` (last 12 months) over a `sum`, `count`, `min` or `max` measure, queried
   with the time dimension at month grain. Each month combines the N calendar months ending on

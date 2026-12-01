@@ -157,6 +157,13 @@ def import_cube(
         model: dict[str, Any] = {"name": name, "table": table}
         if cube.get("description"):
             model["description"] = cube["description"]
+        owner = _owner(cube)
+        if owner:
+            model["owner"] = owner
+        # Cube's `default` data source is the one used when none is named, as
+        # Cosmos's default connection is, so it is not written as a name.
+        if isinstance(cube.get("data_source"), str) and cube["data_source"] != "default":
+            model["data_source"] = cube["data_source"]
         col_to_dim[name] = {}
         for dim in cube.get("dimensions") or []:
             dname, sql = dim["name"], _strip_cube(dim.get("sql", dim["name"]))
@@ -451,8 +458,29 @@ def _skip_invalid_offsets(
     return kept
 
 
+def _owner(item: dict[str, Any]) -> str | None:
+    """The owner the export writes in a cube's or a measure's ``meta``."""
+    owner = (item.get("meta") or {}).get("owner")
+    return owner if isinstance(owner, str) and owner else None
+
+
+def _metric_fields(measure: dict[str, Any]) -> dict[str, Any]:
+    """The label, description and owner of the metric a measure becomes, as the export writes
+    them: ``title``, ``description`` and ``meta.owner``."""
+    fields: dict[str, Any] = {}
+    if isinstance(measure.get("title"), str) and measure["title"]:
+        fields["label"] = measure["title"]
+    if measure.get("description"):
+        fields["description"] = measure["description"]
+    owner = _owner(measure)
+    if owner:
+        fields["owner"] = owner
+    return fields
+
+
 def _measure(cube, model, measure, dims, metrics, warnings, notes) -> bool:
-    """Adds the measure (and its metric) to the model; False when it is skipped."""
+    """Adds the measure (and its metric) to the model; False when it is skipped. A measure
+    with a ``title`` or an owner in ``meta`` is a metric, so its label and owner are kept."""
     name, kind = measure["name"], measure.get("type", "count")
     where = f"cubes.{cube}.measures.{name}"
     sql = measure.get("sql")
@@ -476,6 +504,7 @@ def _measure(cube, model, measure, dims, metrics, warnings, notes) -> bool:
             return False
         expr = _MEMBER_REF.sub(lambda m: "{" + (m.group(2) or m.group(1)) + "}", str(sql))
         metric = {"name": name, "type": "derived", "expr": _strip_cube(expr)}
+        metric.update(_metric_fields(measure))
         if offset:
             # A time shift moves every member the measure reads (DEC-51).
             used = dict.fromkeys(REF_RE.findall(metric["expr"]))
@@ -543,7 +572,9 @@ def _measure(cube, model, measure, dims, metrics, warnings, notes) -> bool:
     if kind == "count_distinct_approx":
         warnings.append(f"{where}: count_distinct_approx imported as an exact count")
     filters = [f["sql"] for f in measure.get("filters") or [] if f.get("sql")]
-    base_name = f"{name}__base" if filters or window else name
+    fields = _metric_fields(measure)
+    labelled = "label" in fields or "owner" in fields
+    base_name = f"{name}__base" if filters or window or labelled else name
     item: dict[str, Any] = {"name": base_name, "agg": _AGG[kind]}
     if sql is not None and str(sql).strip() not in ("*", "1"):
         item["expr"] = _strip_cube(sql)
@@ -568,12 +599,14 @@ def _measure(cube, model, measure, dims, metrics, warnings, notes) -> bool:
             )
         if filters:
             warnings.append(f"{where}: filters on a cumulative measure were dropped")
-        if measure.get("description"):
-            metric["description"] = measure["description"]
+        metric.update(fields)
         metrics.append(metric)
-    elif filters:
-        flt = " AND ".join(f"({_cube_filter(f, dims)})" for f in filters)
-        metrics.append({"name": name, "type": "simple", "measure": base_name, "filter": flt})
+    elif filters or labelled:
+        metric = {"name": name, "type": "simple", "measure": base_name}
+        if filters:
+            metric["filter"] = " AND ".join(f"({_cube_filter(f, dims)})" for f in filters)
+        metric.update(fields)
+        metrics.append(metric)
     return True
 
 
