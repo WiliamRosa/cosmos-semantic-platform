@@ -160,7 +160,9 @@ def import_cube(
         owner = _owner(cube)
         if owner:
             model["owner"] = owner
-        if isinstance(cube.get("data_source"), str):
+        # Cube's `default` data source is the one used when none is named, as
+        # Cosmos's default connection is, so it is not written as a name.
+        if isinstance(cube.get("data_source"), str) and cube["data_source"] != "default":
             model["data_source"] = cube["data_source"]
         col_to_dim[name] = {}
         for dim in cube.get("dimensions") or []:

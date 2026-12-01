@@ -57,7 +57,7 @@ Cube is the most adopted open source semantic layer, so importing from it is the
 
 | In Cube | In Cosmos | Conversion |
 | --- | --- | --- |
-| `cubes` with `sql_table` or `sql` | Semantic model | Direct; `description`, `data_source` and `meta.owner` become the model's `description`, `data_source` and `owner` |
+| `cubes` with `sql_table` or `sql` | Semantic model | Direct; `description`, `data_source` and `meta.owner` become the model's `description`, `data_source` and `owner`. `data_source: default`, Cube's name for the source used when none is named, is read as no data source |
 | Dimension with `primary_key: true` | Primary entity | Direct |
 | `joins` with simple equality (`{CUBE}.customer_id = {customers}.id`) | Foreign entity | Direct; complex conditions produce a warning |
 | Measures `count`, `count_distinct`, `sum`, `avg`, `min`, `max` | Measure of the same type | Direct; a measure with `filters`, a `title` or an owner in `meta` becomes a simple metric over a `<name>__base` measure, with `title` as its `label`, its `description`, and `meta.owner` as its `owner` |

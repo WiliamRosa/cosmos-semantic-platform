@@ -4026,3 +4026,14 @@ def test_cli_export_dbt(tmp_path):
     assert (
         len(import_model("dbt", out, schema="public").warnings) == len(ROLLING) + 3
     )  # and the three offsets
+
+
+def test_cube_import_reads_default_data_source_as_none(tmp_path):
+    """Cube's `data_source: default` is the source used when none is named, as Cosmos's
+    default connection is: it is not read as a data source called `default`. Any other name is
+    kept (DEC-74)."""
+    named = {**_POLICY_CUBE, "name": "u", "sql_table": "public.u", "data_source": "warehouse"}
+    path = _policy_file(tmp_path, "sources", {**_POLICY_CUBE, "data_source": "default"}, named)
+    models = {m.name: m for m in import_model("cube", path).project.semantic_models}
+    assert models["t"].data_source is None
+    assert models["u"].data_source == "warehouse"
