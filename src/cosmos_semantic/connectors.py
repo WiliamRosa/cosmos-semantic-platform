@@ -19,7 +19,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 from sqlglot import exp
 
-from cosmos_semantic.errors import ConnectorError, ModelError
+from cosmos_semantic.errors import ConnectorError, ModelError, QueryError
 
 log = logging.getLogger(__name__)
 
@@ -125,6 +125,11 @@ def ensure_read_only(sql: str, dialect: str) -> None:
         statements = sqlglot.parse(sql, read=dialect)
     except sqlglot.errors.ParseError as exc:
         raise ConnectorError(f"invalid SQL: {exc}") from exc
+    except RecursionError:
+        # The planner's SQL nests a request filter inside its CTEs, so a filter the expression
+        # parser just accepted can still be too deep to parse again here. It is the request's
+        # error, and nothing runs.
+        raise QueryError("the query is nested too deeply to check; simplify its filters") from None
     if len(statements) != 1 or not isinstance(statements[0], exp.Query):
         raise ConnectorError("only a single SELECT query is allowed")
     for node in statements[0].walk():
