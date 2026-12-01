@@ -7,6 +7,10 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-01
+
+This release adds rolling windows in months and over distinct counts, reconciliation through MCP and REST, TPC-H reference cases on every container database, and a Databricks metric view export. Date filters now choose the output rows of running totals and offsets without cutting the earlier period they read, expressions are read as standard SQL on every data source, and BigQuery gains safety guards and `TIMESTAMP` support.
+
 ### Added
 
 - Rolling windows in months (DEC-59): `window: 3 months` (trailing 3 months) or
@@ -979,7 +983,8 @@ and on the lowest dependency versions this release allows.
   `GET /v1/glossary`.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
-[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/releases/tag/v0.3.0
