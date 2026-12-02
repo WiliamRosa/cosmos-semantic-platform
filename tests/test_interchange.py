@@ -1507,7 +1507,7 @@ def test_cube_round_trip_keeps_labels_owners_and_data_source(graph, tmp_path, du
         Project.model_validate(_without_policies(back.project.model_dump(mode="json")))
     )
     cases = _cube_cases(project, policies=False, lost=CUBE_LOST)
-    assert len(cases) == 47
+    assert len(cases) == 52
     for case in cases:
         result = run_case(case, other, duckdb_connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
