@@ -214,7 +214,7 @@ unused_table · confidence <span class="c-p">high</span> · owner data-eng-legad
           </div>
         </div>
         <ol class="steps steps-compact">
-          <li><span class="step-n">1</span><h3>Deploy the Managed Application</h3><p>Choose the subscriptions or management group, the window and the schedule. It creates the identity, the daily job and the reports storage.</p></li>
+          <li><span class="step-n">1</span><h3>Deploy the Managed Application</h3><p>First register the resource providers <code>Microsoft.App</code>, <code>Microsoft.OperationalInsights</code>, <code>Microsoft.ManagedIdentity</code> and <code>Microsoft.Storage</code> in the subscription (<a href="https://github.com/WiliamRosa/cosmosproof/blob/main/deploy/azure/marketplace/README.md#before-you-deploy" rel="noopener">how</a>). Then choose the subscriptions or management group, the window and the schedule. It creates the identity, the daily job and the reports storage.</p></li>
           <li><span class="step-n">2</span><h3>Grant read access</h3><p>Reader on the scope, and the read-only grants that <code>cosmosproof grants</code> prints.</p></li>
           <li><span class="step-n">3</span><h3>Install the app</h3><p>A workspace administrator installs it; people open it with single sign-on and choose what to analyze.</p></li>
         </ol>

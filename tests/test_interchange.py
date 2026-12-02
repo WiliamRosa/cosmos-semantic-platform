@@ -1427,6 +1427,100 @@ def test_cube_export_same_numbers(graph, tmp_path, source, request):
         assert result.status == "pass", f"{case.id}: {result.detail}"
 
 
+CUBE_LABELS = {
+    "completed_revenue": "Completed revenue",
+    "average_order_value": "Average order value",
+    "net_revenue": "Net revenue",
+    "revenue_year_to_date": "Revenue, year to date",
+    "revenue_rolling_7_days": "Revenue, last 7 days",
+    "revenue_prev_month": "Revenue, previous month",
+    "gross_revenue": "Gross revenue",
+}
+
+
+def _labelled(project: Project) -> Project:
+    """The example with a data source (one for all, since the planner refuses metrics of two
+    in one query), metric labels and a simple metric without a filter,
+    which the Cube export writes as a plain measure with a `title`."""
+    data = project.model_dump(mode="json")
+    for model in data["semantic_models"]:
+        model["data_source"] = "warehouse"
+    data["metrics"].append(
+        {
+            "name": "gross_revenue",
+            "type": "simple",
+            "measure": "revenue",
+            "owner": "controllership",
+            "description": "Gross revenue of every order",
+        }
+    )
+    for metric in data["metrics"]:
+        if metric["name"] in CUBE_LABELS:
+            metric["label"] = CUBE_LABELS[metric["name"]]
+    return Project.model_validate(data)
+
+
+def test_cube_round_trip_keeps_labels_owners_and_data_source(graph, tmp_path, duckdb_connector):
+    """DEC-74: `cosmos import cube` reads back the `title`, `description`, `meta.owner` and
+    `data_source` the export writes, and the round-tripped model answers the same numbers."""
+    project = _labelled(graph.project)
+    exported, back = _cube_round_trip(project, tmp_path, allow_metric_loss=True)
+    cubes = {c["name"]: c for c in yaml.safe_load(exported.text)["cubes"]}
+    gross = next(m for m in cubes["orders"]["measures"] if m["name"] == "gross_revenue")
+    assert gross == {
+        "name": "gross_revenue",
+        "type": "sum",
+        "sql": "{CUBE}.amount",
+        "title": "Gross revenue",
+        "description": "Gross revenue of every order",
+        "meta": {"owner": "controllership"},
+    }
+    # Models keep their owner and data source.
+    native = {m.name: m for m in project.semantic_models}
+    for model in back.project.semantic_models:
+        assert (model.owner, model.data_source) == (
+            native[model.name].owner,
+            native[model.name].data_source,
+        ), model.name
+    assert {m.name: m.owner for m in back.project.semantic_models}["customers"] == (
+        "digital-commerce"
+    )
+    # Every exported metric keeps its label, description and owner.
+    before = {m.name: m for m in project.metrics}
+    after = {m.name: m for m in back.project.metrics}
+    assert set(before) - set(after) == set(CUBE_LOST)
+    for name, metric in after.items():
+        assert (metric.label, metric.description, metric.owner) == (
+            before[name].label,
+            before[name].description,
+            before[name].owner,
+        ), name
+    assert {n: after[n].label for n in CUBE_LABELS} == CUBE_LABELS
+    # The plain measure with a title is a simple metric over a `__base` measure.
+    assert (after["gross_revenue"].type, after["gross_revenue"].measure) == (
+        "simple",
+        "gross_revenue__base",
+    )
+    assert after["gross_revenue"].filter is None
+    # The metadata changes no number: the reference queries and the new metric agree.
+    other = compile_project(
+        Project.model_validate(_without_policies(back.project.model_dump(mode="json")))
+    )
+    cases = _cube_cases(project, policies=False, lost=CUBE_LOST)
+    assert len(cases) == 47
+    for case in cases:
+        result = run_case(case, other, duckdb_connector)
+        assert result.status == "pass", f"{case.id}: {result.detail}"
+    native_graph = compile_project(
+        Project.model_validate(_without_policies(project.model_dump(mode="json")))
+    )
+    for request in (
+        QueryRequest(metrics=["gross_revenue", "revenue"], dimensions=["orders.status"]),
+        QueryRequest(metrics=["gross_revenue"], dimensions=["customers.region"]),
+    ):
+        same(rows(native_graph, duckdb_connector, request), rows(other, duckdb_connector, request))
+
+
 # Row filters with an exact Cube access_policy equivalent: AND and OR groups, IN, $user on
 # either side, and ordering on a number dimension against a number or $user.
 CUBE_POLICY_FILTERS = {
@@ -3932,3 +4026,14 @@ def test_cli_export_dbt(tmp_path):
     assert (
         len(import_model("dbt", out, schema="public").warnings) == len(ROLLING) + 3
     )  # and the three offsets
+
+
+def test_cube_import_reads_default_data_source_as_none(tmp_path):
+    """Cube's `data_source: default` is the source used when none is named, as Cosmos's
+    default connection is: it is not read as a data source called `default`. Any other name is
+    kept (DEC-74)."""
+    named = {**_POLICY_CUBE, "name": "u", "sql_table": "public.u", "data_source": "warehouse"}
+    path = _policy_file(tmp_path, "sources", {**_POLICY_CUBE, "data_source": "default"}, named)
+    models = {m.name: m for m in import_model("cube", path).project.semantic_models}
+    assert models["t"].data_source is None
+    assert models["u"].data_source == "warehouse"
