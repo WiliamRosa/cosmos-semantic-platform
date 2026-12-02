@@ -59,7 +59,7 @@ rules, row filters, personal data and connecting an AI agent over MCP. Extras: `
 - every audited answer, with a button to reproduce it;
 - usage and cost per agent.
 
-`cosmos check` records rule tests and reconciliations against legacy reports, so the console shows health over time.
+`cosmos check` records rule tests and reconciliations against legacy reports, so the console shows health over time. With `--github`, `cosmos validate` and `cosmos check` report each problem as an annotation on its line of a pull request; see [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md).
 
 ## Development
 
@@ -227,6 +227,7 @@ Editors validate and autocomplete model files through the JSON Schema in [schema
 | --- | --- |
 | [Quickstart](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md) | From `pip install` to a governed metric, business rules, policies and an AI agent over MCP |
 | [Console](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/console.md) | The read-only web console: views, `cosmos check`, access and development |
+| [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md) | Checking a model in its repository's CI: `cosmos validate --json`, `--github` annotations and a workflow to copy |
 | [Product vision](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/product-vision.md) | Problem, audience, positioning, free and paid editions |
 | [Architecture](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/architecture.md) | Components, query planner, cross-database guarantees, security, deployment |
 | [Semantic model](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/semantic-model.md) | The authoring format, the generated SQL and the exports |
