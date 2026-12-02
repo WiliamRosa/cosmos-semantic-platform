@@ -9,6 +9,31 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- "Why did this number change?" (DEC-63): the MCP tool `explain_change` and
+  `POST /v1/explain-change` take a metric, two periods (`before` and `after`, ISO days, both
+  included) and one or more dimensions, and return the change split by each dimension's
+  values, ranked by absolute contribution, at most `limit` values per dimension (20 by
+  default, 100 at most) with the rest summed into `other`. The numbers are four ordinary
+  queries with the same filters, the caller's row filters, one pinned `as_of`, audit records
+  and evidence: per period, the metric grouped by the dimensions and the metric alone, which
+  gives the period's value exactly as `query` returns it. The response's evidence carries the
+  four `query_id`s and the check `contributions_sum_to_total`, which compares each split with
+  the change of those totals (exactly for integers, within 1e-9 relative for floats). A
+  mismatch fails the check and adds a caveat, for example when the split joins a model
+  with a row filter that the total does not read. Each answer is audited once with the event
+  `explain_change`. A value present in one period only counts as zero in the other. First
+  slice: simple metrics over `sum` and `count` measures (and such measures),
+  whose contributions add up exactly to the total change; ratios, averages, distinct counts,
+  minimums, maximums, derived and cumulative metrics are refused with the reason, and so is a
+  split through a one-to-many join.
+- `cosmos validate --json` and `--github`, `cosmos check --github` (DEC-76), to gate a model in
+  a model repository's own CI. `--json` prints the issues with their severity, member, message
+  and, when a model file declares the member, the YAML file and line. `--github` prints each
+  error and warning as a GitHub Actions annotation (`::error file=…,line=…,title=…::message`),
+  so a broken reference or a failing rule test shows on its line of the pull request; for
+  `cosmos check`, a failing rule test points at its rule and a failing reconciliation case at
+  the case. The text output and the exit codes do not change. [docs/ci.md](docs/ci.md) gives
+  a copy-paste workflow.
 - `cosmos import cube` reads back the metadata `cosmos export cube` writes (DEC-74): a cube's
   `data_source` and `meta.owner` become the model's `data_source` and `owner`, and a
   measure's `title`, `description` and `meta.owner` become its metric's `label`,

@@ -28,7 +28,7 @@ from cosmos_semantic.errors import (
 )
 from cosmos_semantic.evidence import engine_version
 from cosmos_semantic.planner import FILTERS_DESCRIPTION, Filter, Principal, QueryRequest
-from cosmos_semantic.service import SemanticService
+from cosmos_semantic.service import ChangeRequest, SemanticService
 
 _STATUS = {
     AuthError: 401,
@@ -238,6 +238,16 @@ def create_app(
     @app.post("/v1/query", summary="Run a metrics request on the data source")
     def query(request: QueryRequest, user: User) -> dict[str, Any]:
         return service.query(request, user)
+
+    @app.post(
+        "/v1/explain-change",
+        summary=(
+            "Why a number changed: a metric in two periods, the change split by each "
+            "dimension's values and ranked by contribution"
+        ),
+    )
+    def explain_change(body: ChangeRequest, user: User) -> dict[str, Any]:
+        return service.explain_change(body, user)
 
     @app.get("/v1/reconcile", summary="The declared reconciliation cases (id and title)")
     def reconcile_cases(_user: User) -> dict[str, Any]:
