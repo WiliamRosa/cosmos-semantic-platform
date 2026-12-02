@@ -23,10 +23,12 @@ import re
 import threading
 import time
 import uuid
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+from pydantic import BaseModel, ConfigDict, Field
 
 from cosmos_semantic.catalog import Catalog
 from cosmos_semantic.engine import Engine
@@ -40,6 +42,7 @@ from cosmos_semantic.errors import (
 )
 from cosmos_semantic.evidence import (
     EvidenceBuilder,
+    change_evidence,
     merge_row_filters,
     new_query_id,
     result_hash,
@@ -47,7 +50,14 @@ from cosmos_semantic.evidence import (
 )
 from cosmos_semantic.expressions import describe_filter
 from cosmos_semantic.health import Health
-from cosmos_semantic.planner import CompiledQuery, Filter, Principal, QueryRequest
+from cosmos_semantic.planner import (
+    FILTERS_DESCRIPTION,
+    CompiledQuery,
+    Filter,
+    Principal,
+    QueryRequest,
+)
+from cosmos_semantic.spec import RatioMetric, SimpleMetric
 
 audit_log = logging.getLogger("cosmos.audit")
 log = logging.getLogger(__name__)
@@ -64,6 +74,62 @@ MAX_RECONCILE_DIFF_ROWS = 200
 RECONCILE_MIN_INTERVAL = 60.0
 # A case id as the audit log records it; anything else is recorded as `<invalid>`.
 CASE_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+# Values per dimension `explain_change` returns (DEC-63): the default and the hard maximum.
+# The rest are summed into `other`, so the split still adds up to the change.
+DEFAULT_CHANGE_VALUES = 20
+MAX_CHANGE_VALUES = 100
+# Most dimensions one `explain_change` splits by, and most combinations of their values
+# (rows) read per period; past it the request is refused, never silently cut.
+MAX_CHANGE_DIMENSIONS = 5
+CHANGE_FETCH_CEILING = 10_000
+# Aggregations whose values add up across the values of a dimension, so a change splits
+# exactly into contributions.
+ADDITIVE_AGGS = ("sum", "count")
+
+
+class Period(BaseModel):
+    """A range of days, both included, in the model's time zone."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start: dt.date = Field(description="First day of the period (ISO date), included.")
+    end: dt.date = Field(description="Last day of the period (ISO date), included.")
+
+
+class ChangeRequest(BaseModel):
+    """The body of `POST /v1/explain-change` and the arguments of the `explain_change` tool."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    metric: str = Field(
+        description="A simple metric over a `sum` or `count` measure, or such a measure."
+    )
+    before: Period = Field(description="The period compared against.")
+    after: Period = Field(description="The period whose change is explained.")
+    dimensions: list[str] = Field(
+        description=(
+            "Dimensions to split the change by (`model.dimension`); each gets its own split, "
+            f"which adds up to the total change. At most {MAX_CHANGE_DIMENSIONS}."
+        )
+    )
+    time_dimension: str | None = Field(
+        None,
+        description=(
+            "The time dimension the periods apply to; default: the only time dimension of the "
+            "metric's model."
+        ),
+    )
+    filters: list[str | Filter] = Field([], description=FILTERS_DESCRIPTION)
+    limit: int | None = Field(
+        None,
+        description=(
+            f"Values returned per dimension, largest contribution first (default "
+            f"{DEFAULT_CHANGE_VALUES}, at most {MAX_CHANGE_VALUES}); the rest are summed "
+            "into `other`."
+        ),
+    )
+    as_of: dt.date | None = None
+    rules_as_of: dt.date | None = None
 
 
 def jsonable(value: Any) -> Any:
@@ -98,6 +164,156 @@ def _diff_row(row: dict[str, Any]) -> dict[str, Any]:
     return {
         k: [jsonable(v) for v in value] if k == "key" else jsonable(value)
         for k, value in row.items()
+    }
+
+
+_AGG_REFUSALS = {
+    "avg": "an average does not add up across the values of a dimension",
+    "count_distinct": (
+        "a distinct count does not add up across the values of a dimension: the same item "
+        "can count in several of them"
+    ),
+    "min": "a minimum does not add up across the values of a dimension",
+    "max": "a maximum does not add up across the values of a dimension",
+}
+
+
+def _change_refusal(graph: Any, name: str) -> str | None:
+    """Why the change of ``name`` cannot be split into contributions that add up exactly to
+    it (DEC-63); None when it can: a simple metric over a `sum` or `count` measure, or such a
+    measure."""
+    if name in graph.measure_owner:
+        measure = name
+    elif name in graph.metrics:
+        metric = graph.metrics[name]
+        if isinstance(metric, RatioMetric):
+            return (
+                "a ratio's change does not split into contributions that add up; explain its "
+                f"numerator (`{metric.numerator}`) and denominator (`{metric.denominator}`)"
+            )
+        if not isinstance(metric, SimpleMetric):
+            return (
+                f"it is a {metric.type} metric; only simple metrics over `sum` and `count` "
+                "measures are explained"
+            )
+        measure = metric.measure
+    else:
+        raise QueryError(f"metric `{name}` does not exist")
+    _owner, spec = graph.measure(measure)
+    if spec.agg in ADDITIVE_AGGS:
+        return None
+    return _AGG_REFUSALS.get(spec.agg, f"`{spec.agg}` is not additive")
+
+
+def _exact(value: Any) -> Fraction:
+    """A number as an exact fraction (a float's exact binary value)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise QueryError("the metric returned a value that is not a finite number")
+    return Fraction(value)
+
+
+def _contributions(
+    change: ChangeRequest, plan: dict[str, Any], results: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """Each dimension's split of the change, from the rows of the two period queries, in
+    exact arithmetic, so the contributions add up to the total change to the last digit."""
+    dims = [c for c in results["before"]["columns"] if c["kind"] == "dimension"]
+    metric_col = next(c["name"] for c in results["before"]["columns"] if c["kind"] == "metric")
+    integral = True
+    # Per period: combination of dimension values -> exact metric value.
+    grids: dict[str, dict[tuple[Any, ...], Fraction]] = {}
+    for side, result in results.items():
+        grid: dict[tuple[Any, ...], Fraction] = {}
+        for row in result["rows"]:
+            raw = row[metric_col]
+            if raw is None:  # no value (a metric filter left the group out): not present
+                continue
+            integral = integral and isinstance(raw, int)
+            key = tuple(row[d["name"]] for d in dims)
+            grid[key] = grid.get(key, Fraction(0)) + _exact(raw)
+        grids[side] = grid
+
+    def out(value: Fraction) -> int | float:
+        return int(value) if integral and value.denominator == 1 else float(value)
+
+    def share(part: Fraction, whole: Fraction) -> float | None:
+        return float(part / whole) if whole else None
+
+    total = {side: sum(grids[side].values(), Fraction(0)) for side in grids}
+    total_change = total["after"] - total["before"]
+    limit = plan["limit"]
+    breakdowns = []
+    for i, dim in enumerate(dims):
+        split: dict[str, dict[Any, Fraction]] = {"before": {}, "after": {}}
+        for side, grid in grids.items():
+            for key, value in grid.items():
+                split[side][key[i]] = split[side].get(key[i], Fraction(0)) + value
+        values = set(split["before"]) | set(split["after"])
+        items = []
+        for value in values:
+            before = split["before"].get(value, Fraction(0))
+            after = split["after"].get(value, Fraction(0))
+            items.append((value, before, after, after - before))
+        # Largest absolute contribution first; ties by value (nulls last), the same everywhere.
+        items.sort(key=lambda t: (-abs(t[3]), t[0] is None, str(t[0])))
+        kept, rest = items[:limit], items[limit:]
+        other = None
+        if rest:
+            before = sum((t[1] for t in rest), Fraction(0))
+            after = sum((t[2] for t in rest), Fraction(0))
+            other = {
+                "values": len(rest),
+                "before": out(before),
+                "after": out(after),
+                "change": out(after - before),
+                "share_of_change": share(after - before, total_change),
+            }
+        breakdowns.append(
+            {
+                "dimension": dim["member"],
+                "values": [
+                    {
+                        "value": jsonable(value),
+                        "before": out(before),
+                        "after": out(after),
+                        "change": out(delta),
+                        "share_of_change": share(delta, total_change),
+                        "present_in": [
+                            side for side in ("before", "after") if value in split[side]
+                        ],
+                    }
+                    for value, before, after, delta in kept
+                ],
+                "other": other,
+                "value_count": len(items),
+                # Exact sums, for the evidence check; not returned.
+                "_changes": [t[3] for t in items],
+            }
+        )
+    evidence = change_evidence(
+        results["before"]["evidence"],
+        results["after"]["evidence"],
+        total_change=total_change,
+        splits={b["dimension"]: b.pop("_changes") for b in breakdowns},
+    )
+    return {
+        "metric": change.metric,
+        "time_dimension": plan["time_dimension"],
+        "before": {
+            "start": change.before.start.isoformat(),
+            "end": change.before.end.isoformat(),
+            "value": out(total["before"]),
+        },
+        "after": {
+            "start": change.after.start.isoformat(),
+            "end": change.after.end.isoformat(),
+            "value": out(total["after"]),
+        },
+        "change": out(total_change),
+        "relative_change": share(total_change, total["before"]),
+        "limit": limit,
+        "breakdowns": breakdowns,
+        "evidence": evidence,
     }
 
 
@@ -300,6 +516,120 @@ class SemanticService:
             "truncated": len(pairs) > limit or beyond_ceiling,
             "limit": limit,
             "evidence": evidence,
+        }
+
+    # -- explain_change (DEC-63) -------------------------------------------------
+
+    def explain_change(self, change: ChangeRequest, principal: Principal) -> dict[str, Any]:
+        """Why a number changed: the metric in two periods, split by the values of each
+        requested dimension and ranked by contribution (the absolute change), largest first.
+
+        The numbers are two ordinary queries (`query`), one per period, grouped by all the
+        dimensions, with the same filters, the caller's row filters and their own evidence and
+        audit records; each dimension's split is summed from them. Only simple metrics over
+        `sum` and `count` measures (and such measures) are explained, so the contributions of
+        each dimension add up exactly to the total change; any other metric is refused with
+        the reason. A value present in one period only counts as zero in the other; a group
+        whose metric is NULL (no row a metric's filter keeps) is not present."""
+        context: dict[str, Any] = {
+            "request": change.model_dump(mode="json", exclude_defaults=True),
+            "principal": principal,
+        }
+        try:
+            plan = self._plan_change(change)
+        except CosmosError as exc:
+            self._audit(context, error=exc, event="explain_change")
+            raise
+        requests = {
+            side: QueryRequest(
+                metrics=[change.metric],
+                dimensions=plan["dimensions"],
+                filters=[
+                    *change.filters,
+                    Filter(dimension=plan["day"], op=">=", value=period.start.isoformat()),
+                    Filter(dimension=plan["day"], op="<=", value=period.end.isoformat()),
+                ],
+                # One row more than the ceiling tells whether the grid was cut.
+                limit=CHANGE_FETCH_CEILING + 1,
+                as_of=change.as_of,
+                rules_as_of=change.rules_as_of,
+            )
+            for side, period in (("before", change.before), ("after", change.after))
+        }
+        # Compiled first: a split that counts a row in several values is refused before any
+        # query runs, since its contributions would not add up to the change.
+        for request in requests.values():
+            fanned = self.compile(request, principal).trace.one_to_many
+            if fanned:
+                error = QueryError(
+                    f"`{fanned[0]['via']}` relates each `{fanned[0]['base']}` row to several "
+                    "values, so the contributions would not add up to the change; split by a "
+                    "dimension each row has one value of"
+                )
+                self._audit(context, error=error, event="explain_change")
+                raise error
+        results = {side: self.query(request, principal) for side, request in requests.items()}
+        if any(r["row_count"] > CHANGE_FETCH_CEILING for r in results.values()):
+            error = QueryError(
+                f"the dimensions have more than {CHANGE_FETCH_CEILING} combinations of values "
+                "in a period; use fewer dimensions or narrow the filters"
+            )
+            self._audit(context, error=error, event="explain_change")
+            raise error
+        return _contributions(change, plan, results)
+
+    def _plan_change(self, change: ChangeRequest) -> dict[str, Any]:
+        """Checks an `explain_change` request against the model: the metric can be split, the
+        periods are ranges, the dimensions exist and are not time dimensions. Returns the
+        measure's aggregation, the time dimension (by day) and the dimensions."""
+        g = self.engine.graph
+        name = change.metric
+        reason = _change_refusal(g, name)
+        if reason:
+            raise QueryError(f"`{name}` cannot be split into contributions: {reason}")
+        measure = name if name in g.measure_owner else g.metrics[name].measure
+        owner, spec = g.measure(measure)
+        for side, period in (("before", change.before), ("after", change.after)):
+            if period.start > period.end:
+                raise QueryError(f"`{side}` starts after it ends")
+        if change.limit is not None and change.limit < 1:
+            raise QueryError("limit must be at least 1")
+        if not change.dimensions:
+            raise QueryError("name at least one dimension to split the change by")
+        if len(change.dimensions) > MAX_CHANGE_DIMENSIONS:
+            raise QueryError(f"split by at most {MAX_CHANGE_DIMENSIONS} dimensions")
+        if change.time_dimension is None:
+            times = [d.name for d in owner.dimensions.values() if d.type == "time"]
+            if len(times) != 1:
+                options = ", ".join(f"`{owner.name}.{t}`" for t in times) or "none"
+                raise QueryError(
+                    f"`{owner.name}` has {len(times)} time dimensions ({options}); "
+                    "name the `time_dimension` the periods apply to"
+                )
+            time_ref = g.resolve_dimension(f"{owner.name}.{times[0]}")
+        else:
+            time_ref = g.resolve_dimension(change.time_dimension)
+            if g.dimension(time_ref).type != "time":
+                raise QueryError(f"`{change.time_dimension}` is not a time dimension")
+            if time_ref.grain:
+                raise QueryError("name the time dimension without a grain; periods are days")
+        seen: set[tuple[str, str]] = set()
+        for dimension in change.dimensions:
+            ref = g.resolve_dimension(dimension)
+            if g.dimension(ref).type == "time":
+                raise QueryError(
+                    f"`{dimension}` is a time dimension: the two periods never share its "
+                    "values; split by a categorical or boolean dimension"
+                )
+            if (ref.model, ref.name) in seen:
+                raise QueryError(f"`{dimension}` is named twice")
+            seen.add((ref.model, ref.name))
+        return {
+            "agg": spec.agg,
+            "time_dimension": f"{time_ref.model}.{time_ref.name}",
+            "day": f"{time_ref.model}.{time_ref.name}__day",
+            "dimensions": list(change.dimensions),
+            "limit": min(change.limit or DEFAULT_CHANGE_VALUES, MAX_CHANGE_VALUES),
         }
 
     def _time_range(

@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import uuid
+from fractions import Fraction
 from functools import cached_property
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
@@ -446,6 +447,48 @@ class EvidenceBuilder:
             running = {"min": "running minimum", "max": "running maximum"}.get(agg, "running total")
             return f"{running} of {inner} within each {period}"
         return name
+
+
+CONTRIBUTION_CAVEAT = (
+    "Each split adds up to the total change: a value present in one period only counts as "
+    "zero in the other, and values past the limit are summed into `other`."
+)
+
+
+def change_evidence(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    total_change: Fraction,
+    splits: dict[str, list[Fraction]],
+) -> dict[str, Any]:
+    """The evidence of an `explain_change` answer (DEC-63): the envelopes of its two period
+    queries (each a `query` envelope, replayable by its `query_id`), and
+    ``contributions_sum_to_total``: whether, for every dimension, the contributions of all
+    its values (``splits``, exact) add up exactly to ``total_change``."""
+    exact = {dim: sum(changes, Fraction(0)) == total_change for dim, changes in splits.items()}
+    caveats = [CONTRIBUTION_CAVEAT]
+    caveats += [c for c in before["caveats"] if c not in caveats]
+    caveats += [c for c in after["caveats"] if c not in caveats]
+    if not all(exact.values()):
+        failed = ", ".join(f"`{d}`" for d, ok in exact.items() if not ok)
+        caveats.append(f"The contributions of {failed} do not add up to the total change.")
+    return {
+        "query_ids": {"before": before["query_id"], "after": after["query_id"]},
+        "model_hash": before["model_hash"],
+        "as_of": before["as_of"],
+        "rules_as_of": before["rules_as_of"],
+        "data_source": before["data_source"],
+        "metric": before["metrics"][0],
+        "rules": before["rules"],
+        "policies": before["policies"],
+        "checks": {
+            "contributions_sum_to_total": all(exact.values()),
+            "by_dimension": exact,
+        },
+        "queries": {"before": before, "after": after},
+        "caveats": caveats,
+    }
 
 
 def merge_row_filters(applied: list[dict[str, Any]]) -> list[dict[str, Any]]:

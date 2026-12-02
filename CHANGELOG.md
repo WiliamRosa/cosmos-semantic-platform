@@ -9,6 +9,18 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- "Why did this number change?" (DEC-63): the MCP tool `explain_change` and
+  `POST /v1/explain-change` take a metric, two periods (`before` and `after`, ISO days, both
+  included) and one or more dimensions, and return the change split by each dimension's
+  values, ranked by absolute contribution, at most `limit` values per dimension (20 by
+  default, 100 at most) with the rest summed into `other`. The numbers are two ordinary
+  queries, one per period, with the same filters, the caller's row filters, audit records and
+  evidence; the response's evidence carries both `query_id`s and the check
+  `contributions_sum_to_total`. A value present in one period only counts as zero in the
+  other. First slice: simple metrics over `sum` and `count` measures (and such measures),
+  whose contributions add up exactly to the total change; ratios, averages, distinct counts,
+  minimums, maximums, derived and cumulative metrics are refused with the reason, and so is a
+  split through a one-to-many join.
 - `cosmos import cube` reads back the metadata `cosmos export cube` writes (DEC-74): a cube's
   `data_source` and `meta.owner` become the model's `data_source` and `owner`, and a
   measure's `title`, `description` and `meta.owner` become its metric's `label`,
