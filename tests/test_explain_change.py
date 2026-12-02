@@ -57,7 +57,7 @@ def _months() -> tuple[dict[str, str], dict[str, str]]:
 BEFORE, AFTER = _months()
 # West is left out of the first month, so it is present in the second one only.
 ONLY_AFTER = f"{{customers.region}} <> 'West' OR {{orders.ordered_at}} >= '{AFTER['start']}'"
-ONLY_AFTER_SQL = f"AND (c.region <> 'West' OR o.ordered_at >= '{AFTER['start']}')"
+ONLY_AFTER_SQL = "AND (c.region <> 'West' OR o.ordered_at >= {after_start})"
 REGION_KNOWN = {"dimension": "customers.region", "op": "is not null"}
 MIDWEST = Principal(user={"region": "Midwest"}, channel="api", subject="analyst@example.com")
 
@@ -143,13 +143,19 @@ def both(clients, monkeypatch, **body) -> list[dict]:
 
 
 def hand_written(connector, period: dict[str, str], extra: str = "") -> dict[str, float]:
-    """Revenue by region in a period, written by hand: the days compared as text literals,
-    as the engine writes them, and no `AS` before a table alias, so it runs everywhere."""
+    """Revenue by region in a period, written by hand: the days as DATE literals (a text
+    literal on SQL Server, which has none; Trino does not compare a timestamp with text), and
+    no `AS` before a table alias, so it runs everywhere."""
+
+    def day(value: str) -> str:
+        return f"'{value}'" if connector.dialect == "tsql" else f"DATE '{value}'"
+
     end = (dt.date.fromisoformat(period["end"]) + dt.timedelta(days=1)).isoformat()
+    extra = extra.format(after_start=day(AFTER["start"]))
     sql = (
         "SELECT c.region, SUM(o.amount) AS revenue "
         "FROM public.orders o LEFT JOIN public.customers c ON o.customer_id = c.customer_id "
-        f"WHERE o.ordered_at >= '{period['start']}' AND o.ordered_at < '{end}' {extra} "
+        f"WHERE o.ordered_at >= {day(period['start'])} AND o.ordered_at < {day(end)} {extra} "
         "GROUP BY c.region"
     )
     sql = remap_sql(sql, connector.dialect, connector.config.schema_map)
