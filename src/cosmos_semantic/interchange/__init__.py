@@ -1,5 +1,5 @@
 """Importing models from other tools: dbt, Apache Ossie and Cube (phase 1), Power BI (phase 3),
-and exporting to Apache Ossie, Cube, dbt and Databricks metric views.
+Databricks metric views (DEC-75), and exporting to Apache Ossie, Cube, dbt and Databricks metric views.
 
 No conversion loses information silently: whatever has no equivalent becomes a warning in the
 report or is kept in ``custom_extensions``.
@@ -65,4 +65,8 @@ def import_model(kind: str, path: str | Path, **options: Any) -> ImportResult:
         from cosmos_semantic.interchange.powerbi import import_powerbi
 
         return import_powerbi(path, **options)
-    raise ValueError(f"unknown format: {kind} (use dbt, ossie, cube or powerbi)")
+    if kind == "databricks":
+        from cosmos_semantic.interchange.databricks import import_databricks
+
+        return import_databricks(path, **options)
+    raise ValueError(f"unknown format: {kind} (use dbt, ossie, cube, powerbi or databricks)")

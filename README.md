@@ -163,6 +163,7 @@ uv run cosmos import cube path/to/model -o semantic/imported.yml
 uv run cosmos import dbt path/to/dbt/models --schema analytics -o semantic/dbt.yml
 uv run cosmos import ossie model.yaml -o semantic/ossie.yml
 uv run cosmos import powerbi model.bim -o semantic/powerbi.yml   # or a TMDL folder
+uv run cosmos import databricks metric_views.yml -o semantic/databricks.yml   # metric view YAML
 ```
 
 ### REST API and MCP
@@ -229,7 +230,7 @@ Editors validate and autocomplete model files through the JSON Schema in [schema
 | [Product vision](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/product-vision.md) | Problem, audience, positioning, free and paid editions |
 | [Architecture](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/architecture.md) | Components, query planner, cross-database guarantees, security, deployment |
 | [Semantic model](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/semantic-model.md) | The authoring format, the generated SQL and the exports |
-| [Interoperability](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/interoperability.md) | Mapping to Apache Ossie, dbt and Cube (import and export), Power BI import, and Databricks metric view export |
+| [Interoperability](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/interoperability.md) | Mapping to Apache Ossie, dbt and Cube (import and export), Power BI import, and Databricks metric views (export, and import of plain measures) |
 | [Roadmap](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/roadmap.md) | Phases, MVP scope and exit criteria |
 | [Changelog](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/CHANGELOG.md) | What changed in each release |
 | [Architecture decisions](https://github.com/WiliamRosa/cosmos-semantic-platform/tree/main/docs/decisions/) | Decision records (ADRs); 0004 supersedes 0001, 0005 sets the name and license, 0006 puts the ontology in the MVP, 0007 sets connectors, data sources, identity and import, 0008 makes verifiable numbers the phase 2 differentiator, 0009 makes business context the phase 3 differentiator and pauses connected BI and the managed product, 0010 adds Snowflake as a data source, 0011 adds MySQL, MariaDB and Oracle, 0012 adds the read-only console, 0013 sets up the supervised agent team, 0014 adds the social media agent, 0016 adds BigQuery, 0017 lets agent pull requests merge automatically |
