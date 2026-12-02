@@ -157,17 +157,159 @@ def explain(
         typer.echo(f"  {key:15} {value}")
 
 
+GithubOpt = Annotated[
+    bool,
+    typer.Option(
+        "--github",
+        help="Print each error and warning as a GitHub Actions annotation (for CI).",
+    ),
+]
+
+
+def _escape_data(text: str) -> str:
+    """A workflow command's message, escaped as GitHub Actions reads it back."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_property(text: str) -> str:
+    """A workflow command's property value (file, title), escaped like a message plus `:`
+    and `,`, which separate properties."""
+    return _escape_data(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def _display_path(path: Path) -> str:
+    """A path relative to the working directory when it is under it, with `/` separators:
+    GitHub matches annotation files against paths from the repository root."""
+    resolved = path.resolve()
+    with contextlib.suppress(ValueError):
+        return resolved.relative_to(Path.cwd().resolve()).as_posix()
+    return resolved.as_posix()
+
+
+def _annotation(
+    severity: str,
+    message: str,
+    *,
+    file: Path | None = None,
+    line: int | None = None,
+    title: str | None = None,
+) -> str:
+    """One GitHub Actions annotation: ``::error file=…,line=…,title=…::message``."""
+    props = []
+    if file is not None:
+        props.append(f"file={_escape_property(_display_path(file))}")
+        if line is not None:
+            props.append(f"line={line}")
+    if title:
+        props.append(f"title={_escape_property(title)}")
+    head = f"{severity} {','.join(props)}" if props else severity
+    return f"::{head}::{_escape_data(message)}"
+
+
+def _issue_dicts(issues, model: Path) -> list[dict]:
+    """Issues as dicts, with the YAML file and line of the member when a file declares it."""
+    from cosmos_semantic.loader import locate_members, member_source
+
+    members = locate_members(model) if issues else {}
+    out = []
+    for issue in issues:
+        item = {"severity": issue.severity, "member": issue.location, "message": issue.message}
+        source = member_source(issue.location, members)
+        if source is not None:
+            item["file"] = _display_path(source[0])
+            item["line"] = source[1]
+        out.append(item)
+    return out
+
+
+def _load_failure_issues(exc: Exception, model: Path) -> list[dict]:
+    """The issues behind a model that does not load or compile: a file that cannot be read,
+    the model's validation errors, or the error itself."""
+    from cosmos_semantic.loader import ModelFileError
+
+    if isinstance(exc, ModelFileError):
+        message = str(exc).removeprefix(f"{exc.file}: ")
+        return [
+            {
+                "severity": "error",
+                "member": None,
+                "message": message,
+                "file": _display_path(exc.file),
+            }
+        ]
+    if isinstance(exc, errors.ModelError):
+        with contextlib.suppress(Exception):
+            issues = compile_project(load_project(model), strict=False).issues
+            found = _issue_dicts([i for i in issues if i.severity == "error"], model)
+            if found:
+                return found
+    return [{"severity": "error", "member": None, "message": str(exc)}]
+
+
+def _print_annotations(issues: list[dict]) -> None:
+    for issue in issues:
+        file = issue.get("file")
+        typer.echo(
+            _annotation(
+                issue["severity"],
+                issue["message"],
+                file=Path(file) if file else None,
+                line=issue.get("line"),
+                title=issue.get("member"),
+            )
+        )
+
+
+def _exclusive(as_json: bool, github: bool) -> None:
+    if as_json and github:
+        raise typer.BadParameter("use --json or --github, not both")
+
+
 @app.command()
-def validate(model: ModelOpt = Path("semantic")) -> None:
+def validate(
+    model: ModelOpt = Path("semantic"),
+    as_json: Annotated[
+        bool,
+        typer.Option(
+            "--json",
+            help="Print the issues as JSON: severity, member, message and the YAML file.",
+        ),
+    ] = False,
+    github: GithubOpt = False,
+) -> None:
     """Validates the model: references, entities, join paths and row filters."""
+    _exclusive(as_json, github)
     try:
         graph = compile_project(load_project(model), strict=False)
     except errors.CosmosError as exc:
+        if as_json or github:
+            issues = _load_failure_issues(exc, model)
+            if as_json:
+                report = {"ok": False, "models": None, "measures": None, "metrics": None}
+                typer.echo(json.dumps({**report, "issues": issues}, ensure_ascii=False, indent=2))
+                raise typer.Exit(1) from exc
+            _print_annotations(issues)
         _fail(exc)
-    for issue in graph.issues:
-        color = typer.colors.RED if issue.severity == "error" else typer.colors.YELLOW
-        typer.secho(str(issue), fg=color)
-    if any(i.severity == "error" for i in graph.issues):
+    ok = not any(i.severity == "error" for i in graph.issues)
+    if as_json:
+        report = {
+            "ok": ok,
+            "models": len(graph.models),
+            "measures": len(graph.measure_owner),
+            "metrics": len(graph.metrics),
+            "issues": _issue_dicts(graph.issues, model),
+        }
+        typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+        if not ok:
+            raise typer.Exit(1)
+        return
+    if github:
+        _print_annotations(_issue_dicts(graph.issues, model))
+    else:
+        for issue in graph.issues:
+            color = typer.colors.RED if issue.severity == "error" else typer.colors.YELLOW
+            typer.secho(str(issue), fg=color)
+    if not ok:
         raise typer.Exit(1)
     typer.secho(
         f"ok: {len(graph.models)} models, {len(graph.measure_owner)} measures, "
@@ -571,11 +713,12 @@ def check(
         typer.Option("--log", help="Runs log to append to; default: COSMOS_RUNS_LOG."),
     ] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
+    github: GithubOpt = False,
 ) -> None:
     """Runs the rule tests and the reconciliation cases and records the run, so the console
     shows health over time. Exits with 1 when a test or a reconciliation fails (for CI).
     Risky data source settings, such as a BigQuery source without a byte cap, are warnings on
-    standard error."""
+    standard error (with --github, annotations on standard output)."""
     import os
 
     from cosmos_semantic.checks import append_run, run_checks, run_ok
@@ -583,6 +726,7 @@ def check(
     from cosmos_semantic.evidence import EvidenceBuilder
     from cosmos_semantic.reconcile import cases_from_bytes
 
+    _exclusive(as_json, github)
     connector = None
     try:
         graph = compile_project(load_project(model))
@@ -596,7 +740,10 @@ def check(
             with contextlib.suppress(Exception):
                 conns = load_connections(connections)
         for warning in source_warnings(conns) if conns else []:
-            typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
+            if github:
+                typer.echo(_annotation("warning", warning, file=connections, title=name))
+            else:
+                typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
         if loaded:
             name = source or conns.default or next(iter(conns.data_sources))
             connector = connect(conns.data_sources[name])
@@ -611,6 +758,8 @@ def check(
         # same one, since health matches cases by id.
         run["cases_hash"] = cases_hash
     except (errors.CosmosError, KeyError) as exc:
+        if github:
+            _print_annotations(_load_failure_issues(exc, model))
         _fail(exc)
     finally:
         if connector is not None:
@@ -623,13 +772,17 @@ def check(
     else:
         tests = run["rule_tests"]
         typer.echo(f"rule tests       {tests['passed']}/{tests['total']} pass")
-        for failure in tests["failures"]:
+        if github:
+            _print_check_annotations(run, model, cases)
+        for failure in [] if github else tests["failures"]:
             typer.secho(
                 f"  FAIL {failure['rule']} #{failure['test']}: {failure['detail']}", fg="red"
             )
         for case in run["reconciliations"]:
             causes = ", ".join(c["code"] for c in case.get("causes", [])) or "-"
             ok = case["outcome"] == "pass"
+            if github and case["outcome"] in ("fail", "error"):
+                continue
             typer.secho(
                 f"{case['id']:6} {case['outcome']:7} {case.get('status', ''):9} {causes:30} "
                 f"{case['title']}",
@@ -638,6 +791,63 @@ def check(
         typer.echo(f"recorded in {path}" if path else "not recorded (set COSMOS_RUNS_LOG or --log)")
     if not run_ok(run):
         raise typer.Exit(1)
+
+
+def _locate_cases(cases: Path) -> dict[str, int]:
+    """The 1-based line of each reconciliation case in its file, by case id."""
+    import yaml
+
+    found: dict[str, int] = {}
+    with contextlib.suppress(OSError, UnicodeDecodeError, yaml.YAMLError):
+        root = yaml.compose(cases.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+        for key, value in root.value if isinstance(root, yaml.MappingNode) else []:
+            if key.value != "cases" or not isinstance(value, yaml.SequenceNode):
+                continue
+            for item in value.value:
+                for k, v in item.value if isinstance(item, yaml.MappingNode) else []:
+                    if k.value == "id" and isinstance(v, yaml.ScalarNode):
+                        found.setdefault(v.value, item.start_mark.line + 1)
+    return found
+
+
+def _print_check_annotations(run: dict, model: Path, cases: Path | None) -> None:
+    """A check run's failures as GitHub Actions annotations: each failing rule test on its
+    rule's YAML, each failing or erroring reconciliation case on its case."""
+    from cosmos_semantic.loader import locate_members, member_source
+
+    failures = run["rule_tests"]["failures"]
+    members = locate_members(model) if failures else {}
+    for failure in failures:
+        member = f"business_rules.{failure['rule']}"
+        source = member_source(member, members)
+        typer.echo(
+            _annotation(
+                "error",
+                f"rule test #{failure['test']} failed: {failure['detail']}",
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=member,
+            )
+        )
+    bad = [c for c in run["reconciliations"] if c["outcome"] in ("fail", "error")]
+    lines = _locate_cases(cases) if bad and cases else {}
+    for case in bad:
+        if case["outcome"] == "error":
+            message = f"{case['title']}: {case.get('detail', 'case could not run')}"
+        else:
+            causes = ", ".join(f"{c['code']} ({c['summary']})" for c in case.get("causes", []))
+            message = f"{case['title']}: {case.get('status', 'fail')}" + (
+                f"; likely causes: {causes}" if causes else ""
+            )
+        typer.echo(
+            _annotation(
+                "error",
+                message,
+                file=cases,
+                line=lines.get(case["id"]),
+                title=f"reconciliation {case['id']}",
+            )
+        )
 
 
 def _print_reconciliation(report: dict) -> None:
