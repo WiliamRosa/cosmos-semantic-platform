@@ -741,7 +741,7 @@ def check(
                 conns = load_connections(connections)
         for warning in source_warnings(conns) if conns else []:
             if github:
-                typer.echo(_annotation("warning", warning, file=connections, title=name))
+                typer.echo(_annotation("warning", warning, file=connections))
             else:
                 typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
         if loaded:

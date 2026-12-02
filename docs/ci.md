@@ -89,6 +89,9 @@ Without uv, replace the two `uvx` steps with `pip install cosmos-semantic` (afte
 (`uvx --from cosmos-semantic==X.Y.Z`), and the actions to a commit SHA if your organization
 requires it, so a new release does not change the result of an old pull request.
 
+Run the commands from the repository root, as above: annotation paths are relative to the
+working directory, and GitHub places an annotation only when its path is relative to the root.
+
 Reconciliation cases query the data sources, so they need the connection's credentials as
 repository secrets, passed as environment variables that `connections.yml` reads. Run them on
 `push` to `main` or on a schedule rather than on pull requests from forks, which do not receive
