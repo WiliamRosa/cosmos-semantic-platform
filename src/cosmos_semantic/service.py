@@ -1092,7 +1092,7 @@ class SemanticService:
         if evidence and evidence.get("reconcile_id"):
             record["reconcile_id"] = evidence["reconcile_id"]
         if evidence and evidence.get("query_ids"):
-            # An `explain_change` answer (DEC-63): the `query` records of its two periods.
+            # An `explain_change` answer (DEC-63): the `query` records of its four queries.
             record["query_ids"] = evidence["query_ids"]
             record["data_source"] = evidence["data_source"]["name"]
         line = json.dumps(record, ensure_ascii=False, default=str)

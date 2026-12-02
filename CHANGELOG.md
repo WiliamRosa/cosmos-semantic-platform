@@ -21,7 +21,8 @@ format or the API; such changes are listed under **Changed**.
   the change of those totals (exactly for integers, within 1e-9 relative for floats). A
   mismatch fails the check and adds a caveat, for example when the split joins a model
   with a row filter that the total does not read. Each answer is audited once with the event
-  `explain_change`. A value present in one period only counts as zero in the other. First slice: simple metrics over `sum` and `count` measures (and such measures),
+  `explain_change`. A value present in one period only counts as zero in the other. First
+  slice: simple metrics over `sum` and `count` measures (and such measures),
   whose contributions add up exactly to the total change; ratios, averages, distinct counts,
   minimums, maximums, derived and cumulative metrics are refused with the reason, and so is a
   split through a one-to-many join.
