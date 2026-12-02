@@ -9,6 +9,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos validate --json` and `--github`, `cosmos check --github` (DEC-76), to gate a model in
+  a model repository's own CI. `--json` prints the issues with their severity, member, message
+  and, when a model file declares the member, the YAML file and line. `--github` prints each
+  error and warning as a GitHub Actions annotation (`::error file=…,line=…,title=…::message`),
+  so a broken reference or a failing rule test shows on its line of the pull request; for
+  `cosmos check`, a failing rule test points at its rule and a failing reconciliation case at
+  the case. The text output and the exit codes do not change. [docs/ci.md](docs/ci.md) gives
+  a copy-paste workflow.
 - `cosmos import cube` reads back the metadata `cosmos export cube` writes (DEC-74): a cube's
   `data_source` and `meta.owner` become the model's `data_source` and `owner`, and a
   measure's `title`, `description` and `meta.owner` become its metric's `label`,
