@@ -173,6 +173,9 @@ def test_reads_version_1_1_metadata(tmp_path):
             },
             {"name": "orders", "expr": "COUNT(1)", "comment": "Number of orders"},
             {"name": "aov", "expr": "AVG(amount)"},
+            {"name": "aov_double", "expr": "AVG(amount::double)"},
+            # A dimension of the same name that is the same column is no ambiguity.
+            {"name": "statuses", "expr": "COUNT(DISTINCT status)"},
         ],
     }
     result = import_model("databricks", _write(tmp_path, view))
@@ -204,6 +207,8 @@ def test_reads_version_1_1_metadata(tmp_path):
         "description": "Number of orders",
     }
     assert measures["aov"].agg == "avg"
+    assert (measures["aov_double"].agg, measures["aov_double"].expr) == ("avg", "amount")
+    assert (measures["statuses"].agg, measures["statuses"].expr) == ("count_distinct", "status")
     [metric] = result.project.metrics
     assert metric.model_dump(exclude_none=True, exclude_defaults=True) == {
         "name": "revenue",
@@ -253,6 +258,7 @@ def test_skips_what_it_cannot_carry(tmp_path):
                 {"name": "seller_region", "expr": "sellers.region"},
                 {"name": "mixed", "expr": "source.region || customers.region"},
                 {"name": "Bad Name", "expr": "region"},
+                {"name": "discount", "expr": "discount > 0"},
             ],
             "measures": [
                 {"name": "revenue", "expr": "SUM(source.amount)"},
@@ -264,6 +270,12 @@ def test_skips_what_it_cannot_carry(tmp_path):
                 {"name": "customer_total", "expr": "SUM(customers.credit)"},
                 {"name": "net", "expr": "SUM(amount - discount)"},
                 {"name": "pairs", "expr": "COUNT(DISTINCT customer_id, seller_id)"},
+                {"name": "star_count", "expr": "COUNT(source.*)"},
+                {"name": "star_max", "expr": "MAX(source.*)"},
+                {"name": "star_sum", "expr": "SUM(source.*)"},
+                {"name": "avg_float", "expr": "AVG(CAST(amount AS FLOAT))"},
+                # `discount` may mean the view's dimension (`discount > 0`), not the column.
+                {"name": "discounts", "expr": "SUM(discount)"},
             ],
         },
         {
@@ -280,7 +292,7 @@ def test_skips_what_it_cannot_carry(tmp_path):
     models = {m.name: m for m in result.project.semantic_models}
     assert set(models) == {"orders", "customers", "payments"}
     assert [m.name for m in models["orders"].measures] == ["revenue"]
-    assert [d.name for d in models["orders"].dimensions] == ["status"]
+    assert [d.name for d in models["orders"].dimensions] == ["status", "discount"]
     assert models["payments"].measures == []
     assert [d.name for d in models["payments"].dimensions] == ["method"]
     plain = (
@@ -314,9 +326,17 @@ def test_skips_what_it_cannot_carry(tmp_path):
         "aggregates its own model; skipped",
         f"views.orders.measures.net: {plain}",
         f"views.orders.measures.pairs: {plain}",
+        f"views.orders.measures.star_count: {plain}",
+        f"views.orders.measures.star_max: {plain}",
+        f"views.orders.measures.star_sum: {plain}",
+        "views.orders.measures.avg_float: AVG over a cast to FLOAT, not DOUBLE, would not "
+        "average as the planner does; skipped",
+        "views.orders.measures.discounts: it aggregates `discount`, which is also the name of a "
+        "dimension of the view with another expression, so it may mean that dimension rather "
+        "than the column; skipped",
         "views.payments: the view's `filter` (status = 'paid') has no model equivalent; its "
         "measures (paid) are skipped, since without it they would aggregate other rows",
-        "dimensions: metric views do not declare types, so the 2 dimensions are imported as "
+        "dimensions: metric views do not declare types, so the 3 dimensions are imported as "
         "categorical; set `type: time` (or number, boolean) where it applies, so time "
         "dimensions can be queried by grain (`__month`)",
     ]

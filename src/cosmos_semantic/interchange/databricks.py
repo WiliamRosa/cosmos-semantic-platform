@@ -601,9 +601,17 @@ class _Reader:
                 )
                 continue
             names = {m.get("name") for m in measures if isinstance(m, dict)}
+            dims = {
+                d["name"]: d.get("expr")
+                for d in doc.get("dimensions") or []
+                if isinstance(d, dict) and isinstance(d.get("name"), str)
+            }
             for measure in measures:
                 self._member(
-                    where, "measures", measure, functools.partial(self._measure, model, names)
+                    where,
+                    "measures",
+                    measure,
+                    functools.partial(self._measure, model, names, dims),
                 )
         if self.dimensions:
             self.warnings.append(
@@ -728,7 +736,7 @@ class _Reader:
         dims.append(item)
         self.dimensions += 1
 
-    def _measure(self, model: str, names: set, measure: dict) -> None:
+    def _measure(self, model: str, names: set, dims: dict[str, Any], measure: dict) -> None:
         name = measure["name"]
         if "window" in measure:
             raise _Skip("a window measure (`window`) has no Cosmos measure")
@@ -736,6 +744,14 @@ class _Reader:
         plain = _plain(tree)
         if plain is None:
             raise _Skip(_why_not_plain(tree, names - {name}))
+        column = plain[1]
+        if column is not None and column in dims and _dimension_column(dims[column]) != column:
+            # In a metric view a name in a measure may refer to the view's dimension, which
+            # here is not the column of the same name.
+            raise _Skip(
+                f"it aggregates `{column}`, which is also the name of a dimension of the view "
+                "with another expression, so it may mean that dimension rather than the column"
+            )
         label = measure.get("display_name")
         base = f"{name}__base" if label else name
         if name in self.taken or base in self.taken:
@@ -765,9 +781,24 @@ class _Reader:
 
 def _own_column(node: exp.Expression) -> str | None:
     """The column's name when ``node`` is a column of the view's source."""
-    if isinstance(node, exp.Column) and node.table in ("", SOURCE) and not node.args.get("db"):
+    if (
+        isinstance(node, exp.Column)
+        and not isinstance(node.this, exp.Star)
+        and node.table in ("", SOURCE)
+        and not node.args.get("db")
+    ):
         return _standard(node)
     return None
+
+
+def _dimension_column(text: Any) -> str | None:
+    """The source column a dimension's expression is, when it is one."""
+    if not isinstance(text, str):
+        return None
+    try:
+        return _own_column(sqlglot.parse_one(text, read=DIALECT))
+    except sqlglot.errors.SqlglotError:
+        return None
 
 
 def _plain(tree: exp.Expression) -> tuple[str, str | None] | None:
@@ -789,12 +820,12 @@ def _plain(tree: exp.Expression) -> tuple[str, str | None] | None:
     if agg is None:
         return None
     arg = tree.this
-    if (
-        agg == "avg"
-        and isinstance(arg, exp.Cast)
-        and arg.to.this in (exp.DataType.Type.DOUBLE, exp.DataType.Type.FLOAT)
-    ):
-        # What the export writes for an `avg` measure, which the planner averages as a double.
+    if agg == "avg" and isinstance(arg, exp.Cast):
+        # `CAST(x AS DOUBLE)` (or `x::double`) is what the export writes for an `avg` measure,
+        # which the planner averages as a double. Any other cast (FLOAT is 32-bit in
+        # Databricks) changes the numbers, so it is skipped.
+        if arg.to.this != exp.DataType.Type.DOUBLE:
+            return None
         arg = arg.this
     col = _own_column(arg)
     return (agg, col) if col else None
@@ -808,6 +839,15 @@ def _why_not_plain(tree: exp.Expression, measures: set) -> str:
         for n in nodes
     ):
         return "it refers to other measures, which this slice does not import"
+    if (
+        isinstance(tree, exp.Avg)
+        and isinstance(tree.this, exp.Cast)
+        and tree.this.to.this != exp.DataType.Type.DOUBLE
+    ):
+        return (
+            f"AVG over a cast to {tree.this.to.sql(dialect=DIALECT)}, not DOUBLE, would not "
+            "average as the planner does"
+        )
     if any(isinstance(n, exp.Filter) for n in nodes):
         return "a `FILTER` clause has no Cosmos measure (write it as a metric filter)"
     if any(isinstance(n, exp.Window) for n in nodes):
