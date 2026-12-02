@@ -10,18 +10,18 @@ format or the API; such changes are listed under **Changed**.
 ### Added
 
 - `cosmos import databricks` reads Unity Catalog metric view YAML, `version` 0.1 and 1.1
-  (DEC-75, first slice), one or more documents per file, such as the output of
-  `cosmos export databricks`. A view's `source` table becomes a model named after the table,
-  `joins` with one equality of columns (or `using` with one column) become many-to-one joins
-  through entities, `dimensions` become dimensions of the view's model or of the joined one
-  (`customers_segment` is `customers.segment` again), and measures whose `expr` is a plain
-  `SUM`, `COUNT`, `COUNT(DISTINCT ...)`, `AVG`, `MIN` or `MAX` of a source column become
-  measures. `comment` becomes a description and a measure's `display_name` a simple metric
-  with that label. Dimensions come in as `categorical` (metric views declare no types), with a
-  warning. Window measures, `FILTER` clauses, other expressions, measures that refer to other
-  measures, nested joins, a view `filter` and SQL sources are skipped with a warning that names
-  them. The e-commerce export read back answers the reference queries it can carry with the
-  hand-written SQL's numbers.
+  (DEC-75, first slice), one or more documents per file, such as the output of `cosmos export
+  databricks`. A view's `source` table becomes a model named after the table, `joins` with one
+  equality of columns (or `using` with one column) become many-to-one joins through entities,
+  `dimensions` become dimensions of the view's model or of the joined one (`customers_segment`
+  is `customers.segment` again), and measures whose `expr` is a plain `SUM`, `COUNT`,
+  `COUNT(DISTINCT ...)`, `AVG`, `MIN` or `MAX` of a source column become measures. `comment`
+  becomes a description and a measure's `display_name` a simple metric with that label.
+  Dimensions come in as `categorical`, or `boolean` for a comparison (metric views declare no
+  types), with a warning. Window measures, `FILTER` clauses, other expressions, measures that
+  refer to other measures, nested joins, a view `filter` and SQL sources are skipped with a
+  warning that names them. The e-commerce export read back answers the reference queries it can
+  carry with the hand-written SQL's numbers.
 - `cosmos import cube` reads back the metadata `cosmos export cube` writes (DEC-74): a cube's
   `data_source` and `meta.owner` become the model's `data_source` and `owner`, and a
   measure's `title`, `description` and `meta.owner` become its metric's `label`,

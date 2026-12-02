@@ -616,7 +616,8 @@ class _Reader:
         if self.dimensions:
             self.warnings.append(
                 f"dimensions: metric views do not declare types, so the {self.dimensions} "
-                "dimensions are imported as categorical; set `type: time` (or number, boolean) "
+                "dimensions are imported as categorical (boolean for a comparison); set `type: time` "
+                "(or number, boolean) "
                 "where it applies, so time dimensions can be queried by grain (`__month`)"
             )
 
@@ -718,7 +719,14 @@ class _Reader:
             if name.startswith(f"{alias}_") and _NAME.match(name[len(alias) + 1 :]):
                 name = name[len(alias) + 1 :]
         text = _standard(tree)
-        item: dict[str, Any] = {"name": name, "type": "categorical"}
+        # A comparison or a logical expression is a boolean: typed so, the planner writes it
+        # in a form every dialect can select (SQL Server has no boolean values).
+        kind = (
+            "boolean"
+            if isinstance(tree, exp.Predicate | exp.Connector | exp.Not)
+            else "categorical"
+        )
+        item: dict[str, Any] = {"name": name, "type": kind}
         if text != name:
             item["expr"] = text
         if dim.get("comment"):

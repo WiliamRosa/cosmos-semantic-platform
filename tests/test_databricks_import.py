@@ -105,7 +105,11 @@ def test_round_trip_structure(project, tmp_path):
         assert [(d.name, d.expr) for d in models[name].dimensions] == [
             (d.name, d.expr) for d in model.dimensions
         ]
-    assert {d.type for m in models.values() for d in m.dimensions} == {"categorical"}
+    # Metric views declare no types: a comparison comes back boolean, the rest categorical.
+    for name, model in original.items():
+        assert [d.type for d in models[name].dimensions] == [
+            "boolean" if d.type == "boolean" else "categorical" for d in model.dimensions
+        ]
     # Every plain measure comes back with its aggregation and column (AVG without the CAST the
     # export adds); `item_revenue` (`quantity * unit_price`) is not a column.
     back_measures = {x.name: x for m in models.values() for x in m.measures}
@@ -123,7 +127,8 @@ def test_round_trip_structure(project, tmp_path):
         "views.order_items.measures.item_revenue: its expression is not a plain SUM, COUNT, "
         "COUNT(DISTINCT ...), AVG, MIN or MAX of one source column; skipped",
         "dimensions: metric views do not declare types, so the 17 dimensions are imported as "
-        "categorical; set `type: time` (or number, boolean) where it applies, so time "
+        "categorical (boolean for a comparison); set `type: time` (or number, boolean) where it "
+        "applies, so time "
         "dimensions can be queried by grain (`__month`)",
     ]
     # The written model is valid on its own.
@@ -221,7 +226,8 @@ def test_reads_version_1_1_metadata(tmp_path):
         "views.orders.dimensions.customer_segment: `display_name` (Segment) is not imported; "
         "Cosmos dimensions have no label",
         "dimensions: metric views do not declare types, so the 3 dimensions are imported as "
-        "categorical; set `type: time` (or number, boolean) where it applies, so time "
+        "categorical (boolean for a comparison); set `type: time` (or number, boolean) where it "
+        "applies, so time "
         "dimensions can be queried by grain (`__month`)",
     ]
     compile_project(result.project)
@@ -337,7 +343,8 @@ def test_skips_what_it_cannot_carry(tmp_path):
         "views.payments: the view's `filter` (status = 'paid') has no model equivalent; its "
         "measures (paid) are skipped, since without it they would aggregate other rows",
         "dimensions: metric views do not declare types, so the 3 dimensions are imported as "
-        "categorical; set `type: time` (or number, boolean) where it applies, so time "
+        "categorical (boolean for a comparison); set `type: time` (or number, boolean) where it "
+        "applies, so time "
         "dimensions can be queried by grain (`__month`)",
     ]
     compile_project(result.project)
