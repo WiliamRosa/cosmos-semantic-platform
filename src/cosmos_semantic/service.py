@@ -213,10 +213,15 @@ def _exact(value: Any) -> Fraction:
 
 
 def _contributions(
-    change: ChangeRequest, plan: dict[str, Any], results: dict[str, dict[str, Any]]
+    change: ChangeRequest,
+    plan: dict[str, Any],
+    results: dict[str, dict[str, Any]],
+    whole: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    """Each dimension's split of the change, from the rows of the two period queries, in
-    exact arithmetic, so the contributions add up to the total change to the last digit."""
+    """Each dimension's split of the change, from the rows of the two grouped period queries
+    (``results``), in exact arithmetic, so each split adds up to the same change to the last
+    digit; and the periods' values from the two ungrouped queries (``whole``), exactly as
+    `query` returns them, which the evidence checks the splits against."""
     dims = [c for c in results["before"]["columns"] if c["kind"] == "dimension"]
     metric_col = next(c["name"] for c in results["before"]["columns"] if c["kind"] == "metric")
     integral = True
@@ -226,21 +231,28 @@ def _contributions(
         grid: dict[tuple[Any, ...], Fraction] = {}
         for row in result["rows"]:
             raw = row[metric_col]
-            if raw is None:  # no value (a metric filter left the group out): not present
+            # No value: a sum whose metric filter kept no row is NULL, a count 0. Not present.
+            if raw is None or (plan["agg"] == "count" and raw == 0):
                 continue
             integral = integral and isinstance(raw, int)
             key = tuple(row[d["name"]] for d in dims)
             grid[key] = grid.get(key, Fraction(0)) + _exact(raw)
         grids[side] = grid
+    values: dict[str, Any] = {}
+    for side, result in whole.items():
+        rows = result["rows"]
+        values[side] = rows[0][metric_col] if rows else None
+        integral = integral and (values[side] is None or isinstance(values[side], int))
 
     def out(value: Fraction) -> int | float:
         return int(value) if integral and value.denominator == 1 else float(value)
 
-    def share(part: Fraction, whole: Fraction) -> float | None:
-        return float(part / whole) if whole else None
+    exact_total = {side: _exact(v) if v is not None else Fraction(0) for side, v in values.items()}
+    total_change = exact_total["after"] - exact_total["before"]
 
-    total = {side: sum(grids[side].values(), Fraction(0)) for side in grids}
-    total_change = total["after"] - total["before"]
+    def share(part: Fraction, of: Fraction) -> float | None:
+        return float(part / of) if of else None
+
     limit = plan["limit"]
     breakdowns = []
     for i, dim in enumerate(dims):
@@ -248,9 +260,8 @@ def _contributions(
         for side, grid in grids.items():
             for key, value in grid.items():
                 split[side][key[i]] = split[side].get(key[i], Fraction(0)) + value
-        values = set(split["before"]) | set(split["after"])
         items = []
-        for value in values:
+        for value in set(split["before"]) | set(split["after"]):
             before = split["before"].get(value, Fraction(0))
             after = split["after"].get(value, Fraction(0))
             items.append((value, before, after, after - before))
@@ -291,10 +302,11 @@ def _contributions(
             }
         )
     evidence = change_evidence(
-        results["before"]["evidence"],
-        results["after"]["evidence"],
-        total_change=total_change,
+        {side: r["evidence"] for side, r in results.items()},
+        {side: r["evidence"] for side, r in whole.items()},
+        totals=exact_total,
         splits={b["dimension"]: b.pop("_changes") for b in breakdowns},
+        integral=integral,
     )
     return {
         "metric": change.metric,
@@ -302,15 +314,15 @@ def _contributions(
         "before": {
             "start": change.before.start.isoformat(),
             "end": change.before.end.isoformat(),
-            "value": out(total["before"]),
+            "value": values["before"],
         },
         "after": {
             "start": change.after.start.isoformat(),
             "end": change.after.end.isoformat(),
-            "value": out(total["after"]),
+            "value": values["after"],
         },
         "change": out(total_change),
-        "relative_change": share(total_change, total["before"]),
+        "relative_change": share(total_change, exact_total["before"]),
         "limit": limit,
         "breakdowns": breakdowns,
         "evidence": evidence,
@@ -524,13 +536,18 @@ class SemanticService:
         """Why a number changed: the metric in two periods, split by the values of each
         requested dimension and ranked by contribution (the absolute change), largest first.
 
-        The numbers are two ordinary queries (`query`), one per period, grouped by all the
-        dimensions, with the same filters, the caller's row filters and their own evidence and
-        audit records; each dimension's split is summed from them. Only simple metrics over
-        `sum` and `count` measures (and such measures) are explained, so the contributions of
-        each dimension add up exactly to the total change; any other metric is refused with
-        the reason. A value present in one period only counts as zero in the other; a group
-        whose metric is NULL (no row a metric's filter keeps) is not present."""
+        The numbers are four ordinary queries (`query`), with the same filters, the caller's
+        row filters and their own evidence and audit records: per period, the metric grouped
+        by all the dimensions, from which each dimension's split is summed, and the metric
+        alone, which gives the period's value exactly as `query` returns it. ``as_of`` is
+        resolved once and pinned in all four. Only simple metrics over `sum` and `count`
+        measures (and such measures) are explained, so the contributions of each dimension add
+        up to the total change; any other metric is refused with the reason. The evidence
+        checks that sum against the independent totals (``contributions_sum_to_total``); a
+        mismatch marks the check failed and adds a caveat. A value present in one period only
+        counts as zero in the other; a group whose metric is NULL, or a count of 0 (no row a
+        metric's filter keeps), is not present."""
+        started = time.perf_counter()
         context: dict[str, Any] = {
             "request": change.model_dump(mode="json", exclude_defaults=True),
             "principal": principal,
@@ -540,43 +557,61 @@ class SemanticService:
         except CosmosError as exc:
             self._audit(context, error=exc, event="explain_change")
             raise
-        requests = {
-            side: QueryRequest(
+        periods = {"before": change.before, "after": change.after}
+
+        def request(period: Period, grid: bool, as_of: dt.date | None) -> QueryRequest:
+            return QueryRequest(
                 metrics=[change.metric],
-                dimensions=plan["dimensions"],
+                dimensions=plan["dimensions"] if grid else [],
                 filters=[
                     *change.filters,
                     Filter(dimension=plan["day"], op=">=", value=period.start.isoformat()),
                     Filter(dimension=plan["day"], op="<=", value=period.end.isoformat()),
                 ],
                 # One row more than the ceiling tells whether the grid was cut.
-                limit=CHANGE_FETCH_CEILING + 1,
-                as_of=change.as_of,
+                limit=CHANGE_FETCH_CEILING + 1 if grid else None,
+                as_of=as_of,
                 rules_as_of=change.rules_as_of,
             )
-            for side, period in (("before", change.before), ("after", change.after))
-        }
-        # Compiled first: a split that counts a row in several values is refused before any
-        # query runs, since its contributions would not add up to the change.
-        for request in requests.values():
-            fanned = self.compile(request, principal).trace.one_to_many
-            if fanned:
-                error = QueryError(
-                    f"`{fanned[0]['via']}` relates each `{fanned[0]['base']}` row to several "
-                    "values, so the contributions would not add up to the change; split by a "
-                    "dimension each row has one value of"
+
+        # Every failure from here on is recorded once as an `explain_change` error, besides the
+        # `query` record `compile` or `query` writes for an error of its own.
+        try:
+            # "Today" is resolved once, so the four queries read the same reference date.
+            as_of = change.as_of
+            if as_of is None:
+                as_of = self.compile(request(change.before, True, None), principal).as_of
+            grids = {side: request(p, True, as_of) for side, p in periods.items()}
+            totals = {side: request(p, False, as_of) for side, p in periods.items()}
+            # Compiled first: a split that counts a row in several values is refused before
+            # any query runs, since its contributions would not add up to the change.
+            for grid in grids.values():
+                fanned = self.compile(grid, principal).trace.one_to_many
+                if fanned:
+                    raise QueryError(
+                        f"`{fanned[0]['via']}` relates each `{fanned[0]['base']}` row to "
+                        "several values, so the contributions would not add up to the change; "
+                        "split by a dimension each row has one value of"
+                    )
+            results = {side: self.query(grid, principal) for side, grid in grids.items()}
+            if any(r["row_count"] > CHANGE_FETCH_CEILING for r in results.values()):
+                raise QueryError(
+                    f"the dimensions have more than {CHANGE_FETCH_CEILING} combinations of "
+                    "values in a period; use fewer dimensions or narrow the filters"
                 )
-                self._audit(context, error=error, event="explain_change")
-                raise error
-        results = {side: self.query(request, principal) for side, request in requests.items()}
-        if any(r["row_count"] > CHANGE_FETCH_CEILING for r in results.values()):
-            error = QueryError(
-                f"the dimensions have more than {CHANGE_FETCH_CEILING} combinations of values "
-                "in a period; use fewer dimensions or narrow the filters"
-            )
-            self._audit(context, error=error, event="explain_change")
-            raise error
-        return _contributions(change, plan, results)
+            whole = {side: self.query(total, principal) for side, total in totals.items()}
+            answer = _contributions(change, plan, results, whole)
+        except CosmosError as exc:
+            self._audit(context, error=exc, event="explain_change")
+            raise
+        # One record of the answer, pointing at the four `query` records it is made of.
+        self._audit(
+            context,
+            evidence=answer["evidence"],
+            ms=time.perf_counter() - started,
+            event="explain_change",
+        )
+        return answer
 
     def _plan_change(self, change: ChangeRequest) -> dict[str, Any]:
         """Checks an `explain_change` request against the model: the metric can be split, the
@@ -1043,8 +1078,12 @@ class SemanticService:
             "model_hash": self.evidence.model_hash,
             "sql": compiled.sql if compiled else None,
             "sql_hash": sql_hash(compiled.sql) if compiled else None,
-            "result_hash": evidence["result"]["hash"] if evidence else None,
-            "row_count": evidence["result"]["row_count"] if evidence else None,
+            "result_hash": evidence["result"]["hash"]
+            if evidence and "result" in evidence
+            else None,
+            "row_count": evidence["result"]["row_count"]
+            if evidence and "result" in evidence
+            else None,
             "rules": [r["name"] for r in evidence["rules"]] if evidence else [],
             "duration_ms": round(ms * 1000, 1) if ms is not None else None,
             "outcome": "error" if error else "ok",
@@ -1052,6 +1091,10 @@ class SemanticService:
         }
         if evidence and evidence.get("reconcile_id"):
             record["reconcile_id"] = evidence["reconcile_id"]
+        if evidence and evidence.get("query_ids"):
+            # An `explain_change` answer (DEC-63): the `query` records of its two periods.
+            record["query_ids"] = evidence["query_ids"]
+            record["data_source"] = evidence["data_source"]["name"]
         line = json.dumps(record, ensure_ascii=False, default=str)
         audit_log.info(line)
         if self.audit_path is not None:

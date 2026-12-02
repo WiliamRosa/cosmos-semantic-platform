@@ -182,15 +182,19 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
             "Why did a number change? Compare a metric between two periods (`before` and "
             '`after`, each `{"start": "2026-10-01", "end": "2026-10-31"}`, days included) and '
             "split the change by the values of each dimension in `dimensions`, largest "
-            "contribution (absolute change) first. Each split adds up exactly to the total "
-            "change; a value present in one period only counts as zero in the other. Only "
+            "contribution (absolute change) first. `before.value` and `after.value` are the "
+            "numbers `query` returns; a value present in one period only counts as zero in the "
+            "other. Only "
             "simple metrics over `sum` and `count` measures are explained; ratios, averages, "
             "distinct counts and other metrics are refused with the reason (explain a ratio's "
             "numerator and denominator instead). `time_dimension` defaults to the only time "
             "dimension of the metric's model; `filters`, as in `query`, apply to both periods, "
             "with the user's row filters. Returns at most `limit` values per dimension "
             f"(default {DEFAULT_CHANGE_VALUES}, at most {MAX_CHANGE_VALUES}), the rest summed "
-            "in `other`. The evidence carries both periods' `query_id`s: cite them."
+            "in `other`. The evidence carries the `query_id`s of its four queries: cite them. "
+            "When `evidence.checks.contributions_sum_to_total` is false, the splits do not add "
+            "up to the change (the caveats say why): say so instead of presenting them as the "
+            "full explanation."
         )
     )
     def explain_change(
