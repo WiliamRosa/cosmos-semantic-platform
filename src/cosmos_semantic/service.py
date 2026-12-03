@@ -465,7 +465,9 @@ class SemanticService:
         ``principal`` (and those of models its own filters need), not under row filters that
         reach the model only through joins from other models: a caller restricted by a
         `customers` filter sees the latest order day across all customers, as
-        `dimension_values` already shows. The request's filters do not apply: a filter on the
+        `dimension_values` already shows. It runs at the answer's ``as_of`` and
+        ``rules_as_of`` and reads no day after ``as_of``, so a past answer is judged against
+        the data it could have read. The request's filters do not apply: a filter on the
         time dimension would make every answer about a past period look stale. Empty, and no
         query runs, when no model read declares it. A failed freshness query, or a latest day
         that cannot be read, does not fail the answer; its entry carries the error."""
@@ -483,7 +485,12 @@ class SemanticService:
                 "max_age_days": dim.freshness.max_age_days(),
             }
             try:
-                ranged = self.engine.compile_time_range(member, principal)
+                ranged = self.engine.compile_time_range(
+                    member,
+                    principal,
+                    as_of=compiled.as_of,
+                    rules_as_of=compiled.rules_as_of,
+                )
                 table = self.engine.connector(ranged.data_source).execute(ranged.sql)
                 row = table.to_pylist()[0] if table.num_rows else {}
                 through = _iso_day(row.get("max_day"))

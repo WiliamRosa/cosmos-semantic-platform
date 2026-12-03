@@ -559,11 +559,17 @@ def freshness_entry(item: dict[str, Any], as_of: dt.date | None) -> dict[str, An
     """A model's freshness in the evidence (DEC-64): ``data_through`` (the latest local day
     with rows of the model under its own row filters for the caller, ISO date), ``age_days``
     (days from it to ``as_of``) and ``stale`` (``age_days`` above ``max_age``). Both are null
-    when no row passes those filters or the freshness query failed (``error``)."""
+    when no row passes those filters or the freshness query failed (``error``). The query
+    reads no day after ``as_of``; a later ``data_through`` is reported as an error rather
+    than as a negative age."""
+    item = dict(item)
     through = item.get("data_through")
     age = None
     if through is not None and as_of is not None:
         age = (as_of - dt.date.fromisoformat(through)).days
+        if age < 0:
+            item["error"] = f"data_through {through} is after as_of {as_of}"
+            through = age = None
     entry = {
         "model": item["model"],
         "time_dimension": item["time_dimension"],

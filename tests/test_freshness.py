@@ -262,3 +262,102 @@ def test_row_filters_reached_only_through_joins_do_not_apply(fresh_graph, duckdb
     shown = service.dimension_values("orders.ordered_at", NORTHEAST)["max"]
     every = _last_day(duckdb_connector, "ordered_at", "public.orders")
     assert orders["data_through"] == shown == every
+
+
+# -- as_of: a past answer is judged on the data it could read -------------------------
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_a_past_as_of_reads_no_later_day(source, fresh_graph, request, tmp_path):
+    connector = request.getfixturevalue(source)
+    service = _service(fresh_graph, connector, tmp_path)
+    latest = dt.date.fromisoformat(
+        service.query(REVENUE, NORTHEAST)["evidence"]["freshness"][0]["data_through"]
+    )
+    as_of = latest - dt.timedelta(days=45)
+    end = as_of + dt.timedelta(days=1)
+    want = _last_day(connector, "ordered_at", "public.orders", f"WHERE ordered_at < DATE '{end}'")
+    ev = service.query(REVENUE.model_copy(update={"as_of": as_of}), NORTHEAST)["evidence"]
+    [entry] = ev["freshness"]
+    assert entry["data_through"] == want
+    assert dt.date.fromisoformat(want) <= as_of and entry["age_days"] >= 0
+    assert entry["stale"] is (entry["age_days"] > 1)
+    assert end.isoformat() in entry["sql"]["text"]
+
+
+def test_a_past_as_of_flags_staleness_at_that_date(fresh_graph, duckdb_connector):
+    service = _service(fresh_graph, duckdb_connector)
+    rows = duckdb_connector.execute(
+        "SELECT DISTINCT CAST(ordered_at AS DATE) AS d FROM public.orders"
+    ).to_pylist()
+    days = sorted(r["d"] for r in rows)
+    fresh_day = days[len(days) // 2]
+    ev = service.query(REVENUE.model_copy(update={"as_of": fresh_day}), NORTHEAST)["evidence"]
+    assert ev["freshness"][0]["data_through"] == fresh_day.isoformat()
+    assert ev["freshness"][0]["age_days"] == 0
+    assert ev["freshness"][0]["stale"] is False and "warnings" not in ev
+    # Before the first day there is no data yet: nothing to judge, no warning.
+    early = days[0] - dt.timedelta(days=1)
+    ev = service.query(REVENUE.model_copy(update={"as_of": early}), NORTHEAST)["evidence"]
+    assert ev["freshness"][0]["data_through"] is None and "warnings" not in ev
+    # A day followed by a gap of at least 3 days gives a stale answer two days later.
+    gaps = [a for a, b in zip(days, days[1:], strict=False) if (b - a).days >= 3]
+    if gaps:
+        late = gaps[0] + dt.timedelta(days=2)
+        ev = service.query(REVENUE.model_copy(update={"as_of": late}), NORTHEAST)["evidence"]
+        assert ev["freshness"][0]["data_through"] == gaps[0].isoformat()
+        assert ev["freshness"][0]["age_days"] == 2 and ev["freshness"][0]["stale"] is True
+        assert ev["warnings"][0]["code"] == "stale_data"
+
+
+def test_time_range_sql_is_unchanged_without_as_of(fresh_graph):
+    """`dimension_values` passes no `as_of`: its time range SQL is as before DEC-64."""
+    from cosmos_semantic.planner import Planner
+
+    planner = Planner(fresh_graph, "duckdb")
+    plain = planner.plan_time_range("orders.ordered_at", NORTHEAST).sql
+    assert "WHERE" not in plain
+    bounded = planner.plan_time_range("orders.ordered_at", NORTHEAST, as_of=dt.date(2024, 1, 15))
+    assert "2024-01-16" in bounded.sql and bounded.as_of == dt.date(2024, 1, 15)
+    assert bounded.rules_as_of == dt.date(2024, 1, 15)
+
+
+def test_negative_ages_are_never_reported():
+    from cosmos_semantic.evidence import freshness_entry
+
+    item = {
+        "model": "orders",
+        "time_dimension": "orders.ordered_at",
+        "max_age": "1 day",
+        "max_age_days": 1,
+        "data_through": "2024-01-20",
+    }
+    entry = freshness_entry(item, dt.date(2024, 1, 15))
+    assert entry["age_days"] is None and entry["stale"] is None and entry["error"]
+
+
+def test_explain_change_lists_each_stale_warning_once(fresh_graph, duckdb_connector):
+    from cosmos_semantic.service import ChangeRequest, Period
+
+    service = _service(fresh_graph, duckdb_connector)
+    latest = dt.date.fromisoformat(
+        service.query(REVENUE, NORTHEAST)["evidence"]["freshness"][0]["data_through"]
+    )
+    change = ChangeRequest(
+        metric="revenue",
+        before=Period(start=latest - dt.timedelta(days=60), end=latest - dt.timedelta(days=31)),
+        after=Period(start=latest - dt.timedelta(days=30), end=latest),
+        dimensions=["orders.status"],
+        as_of=latest + dt.timedelta(days=5),
+    )
+    ev = service.explain_change(change, NORTHEAST)["evidence"]
+    assert all(q["warnings"] for q in ev["queries"].values())
+    assert ev["warnings"] == [
+        {
+            "code": "stale_data",
+            "model": "orders",
+            "data_through": latest.isoformat(),
+            "age_days": 5,
+            "max_age": "1 day",
+        }
+    ]

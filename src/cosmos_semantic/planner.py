@@ -506,18 +506,27 @@ class Planner:
         principal: Principal | None = None,
         *,
         filters: list[str | Filter] | None = None,
+        as_of: dt.date | None = None,
+        rules_as_of: dt.date | None = None,
     ) -> CompiledQuery:
         """The first and last day of a time dimension that hold rows of its own model, and how
         many distinct days do, after that model's row filters (DEC-24). Days are the model's
         local days, the business time zone, as in a `__day` grouping: the dimension is
         truncated to the day by the same path, then the days are aggregated. Rows whose time is
         null hold no day. With no rows, the minimum and maximum are null and the count is 0.
-        Personal or sensitive dimensions are refused for every channel, as in ``plan_values``."""
+        Personal or sensitive dimensions are refused for every channel, as in ``plan_values``.
+
+        With ``as_of`` (the freshness of an answer, DEC-64), "today" is that date, rules use
+        their version on ``rules_as_of`` (default: ``as_of``), and only rows up to the end of
+        ``as_of`` count, so a past answer never sees later days. Without it, the SQL is the
+        same as before DEC-64."""
         principal = principal or Principal()
         g = self.graph
         self._trace = QueryTrace()
         now = self.now()
-        self._rules_as_of = now.date()
+        clock = now if as_of is None else dt.datetime.combine(as_of, dt.time())
+        today = as_of or now.date()
+        self._rules_as_of = rules_as_of or today
         ref = g.resolve_dimension(dimension)
         dim = g.dimension(ref)
         if dim.sensitivity:
@@ -534,6 +543,10 @@ class Planner:
             )
         day = DimensionRef(ref.model, ref.name, "day")
         templates = self._request_filters(filters or [])
+        if as_of is not None:
+            end = (as_of + dt.timedelta(days=1)).isoformat()
+            bound = f"{{{ref.model}.{ref.name}}} < CAST('{end}' AS DATE)"
+            templates.append(parse_template(bound, self.dialect, error=QueryError))
         days, joined = self._group_select(
             _Group(ref.model), [day], templates, principal, label="time_range"
         )
@@ -548,14 +561,14 @@ class Planner:
             .from_("time_range")
             .with_("time_range", as_=days)
         )
-        final = _pin_clock(final, now.date(), now)
+        final = _pin_clock(final, today, clock)
         return CompiledQuery(
             sql=dialects.adapt(final, self.dialect).sql(dialect=self.dialect, pretty=True),
             dialect=self.dialect,
             columns=[OutputColumn(day.alias, "dimension", _dim_member(ref))],
             data_source=g.models[ref.model].spec.data_source,
             models=sorted(joined),
-            as_of=now.date(),
+            as_of=today,
             rules_as_of=self._rules_as_of,
             trace=self._trace,
         )

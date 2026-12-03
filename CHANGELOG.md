@@ -14,7 +14,8 @@ format or the API; such changes are listed under **Changed**.
   that reads that model, over REST and MCP, then carries a `freshness` entry with
   `data_through`, the latest local day with rows of the model (one `MAX` query per model,
   under the model's own row filters for the caller, not filters that reach it only through
-  joins, and not the request's filters), its
+  joins, and not the request's filters; at the answer's `as_of` and `rules_as_of`, reading
+  no day after `as_of`), its
   `age_days` at the answer's `as_of` and `stale`; past `max_age`, a `stale_data` warning in
   `warnings` and a caveat. Without `freshness` nothing changes: no extra query, the same SQL,
   `sql_hash`, envelope and model hash. The console badge comes in a later slice.
