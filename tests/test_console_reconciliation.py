@@ -21,6 +21,7 @@ from cosmos_semantic.checks import append_run, run_checks
 from cosmos_semantic.compiler import compile_project
 from cosmos_semantic.connectors import ConnectionsFile, DataSourceConfig
 from cosmos_semantic.engine import Engine
+from cosmos_semantic.errors import QueryError
 from cosmos_semantic.evidence import EvidenceBuilder
 from cosmos_semantic.reconcile import ZooCase
 from cosmos_semantic.service import MAX_RECONCILE_DIFF_ROWS, SemanticService
@@ -118,6 +119,12 @@ def test_failed_case_shows_rows_causes_and_tolerance(setup):
         assert report["run_id"] == ran["evidence"]["run_id"]
         assert report["diff"] == ran["diff"] and report["diff"]
         assert report["tolerance"] == ran["tolerance"]
+        assert report["totals"] == ran["totals"] and report["rows"] == ran["rows"]
+        assert report["diff_truncated"] is ran["diff_truncated"]
+        assert report["diff_truncated"] is (
+            sum(ran["rows"][k] for k in ("differing", "only_in_cosmos", "only_in_legacy"))
+            > len(report["diff"])
+        )
         assert [c["code"] for c in report["causes"]] == [c["code"] for c in ran["causes"]]
     # The SQL of the case never reaches the console.
     assert "SELECT" not in json.dumps(body)
@@ -204,3 +211,20 @@ def test_stale_latest_result(graph, duckdb_connector, tmp_path):
     assert body["stale"] is True and body["max_age"] == "7 days"
     assert body["latest"]["at"] == old and body["latest"]["tolerance"]
     assert body["report_withheld"] == "not_kept"
+
+
+def test_an_errored_run_drops_the_kept_report(setup, monkeypatch):
+    """Without a runs log, a later run that errors must not leave the older rows on show."""
+    client, service = setup
+    client.post("/v1/reconcile/R1", headers=ANALYST)
+    assert "R1" in service.reconcile_reports
+    service.health.runs_path = None
+
+    def broken(*args, **kwargs):
+        raise QueryError("boom")
+
+    monkeypatch.setattr("cosmos_semantic.reconcile.reconcile_sql", broken)
+    assert client.post("/v1/reconcile/R1", headers=ANALYST).status_code == 400
+    assert "R1" not in service.reconcile_reports
+    body = _detail(client, "R1", ADMIN)
+    assert body["report"] is None and body["report_withheld"] == "not_kept"

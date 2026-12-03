@@ -837,6 +837,9 @@ class SemanticService:
                         f"seconds ago; try again in {wait} seconds"
                     )
                 self._last_reconciled[case.id] = now
+                # This run replaces the kept report, even when it errors: without a runs log
+                # nothing else would tell the console that an older report is out of date.
+                self.reconcile_reports.pop(case.id, None)
                 run = run_checks(
                     graph,
                     model_hash=self.evidence.model_hash,

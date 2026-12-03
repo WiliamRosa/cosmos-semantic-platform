@@ -11,10 +11,28 @@ import { ApiError, type DiffRow, endpoints, type Reconciliation, type Reconcilia
 import { type Key, useI18n } from "@/lib/i18n";
 import { useLoad } from "@/lib/session";
 
-function cell(value: unknown, number: (v: number, digits?: number) => string): string {
+type NumberFormat = (v: number, digits?: number) => string;
+
+// Up to 6 decimals, so a small divergence (0.004) or totals that differ past the 2nd decimal
+// stay visible; a nonzero value below that is shown as "<0.000001", never as zero.
+const DIGITS = 6;
+
+function amount(value: number, number: NumberFormat): string {
+  if (value !== 0 && Math.abs(value) < 10 ** -DIGITS) {
+    return `${value < 0 ? "-" : ""}<${number(10 ** -DIGITS, DIGITS)}`;
+  }
+  return number(value, DIGITS);
+}
+
+function cell(value: unknown, number: NumberFormat): string {
   if (value === null || value === undefined) return "—";
-  if (typeof value === "number") return number(value, 2);
+  if (typeof value === "number") return amount(value, number);
   return String(value);
+}
+
+/** A dimension value as written: never locale-grouped (the year 2024 stays "2024"). */
+function keyCell(value: unknown): string {
+  return value === null || value === undefined ? "—" : String(value);
 }
 
 export function ReconciliationPanel({
@@ -191,9 +209,9 @@ export function ReconciliationPanel({
                         {t("health.detail.totals")}
                       </h3>
                       <div className="tabular-nums">
-                        {t("health.detail.governed")}: {number(totals.cosmos, 2)}
+                        {t("health.detail.governed")}: {amount(totals.cosmos, number)}
                         <br />
-                        {t("health.detail.legacy")}: {number(totals.legacy, 2)}
+                        {t("health.detail.legacy")}: {amount(totals.legacy, number)}
                       </div>
                     </div>
                   )}
@@ -240,7 +258,7 @@ function DiffTable({
 }: {
   rows: DiffRow[];
   dimensions: string[];
-  number: (v: number, digits?: number) => string;
+  number: NumberFormat;
 }) {
   const { t } = useI18n();
   return (
@@ -264,7 +282,7 @@ function DiffTable({
             <tr key={i}>
               {dimensions.map((d, j) => (
                 <td key={d} className="py-1.5 pr-4">
-                  {cell(r.key[j], number)}
+                  {keyCell(r.key[j])}
                 </td>
               ))}
               <td className="py-1.5 pr-4 text-right tabular-nums">{cell(r.cosmos, number)}</td>
