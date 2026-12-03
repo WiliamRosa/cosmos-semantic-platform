@@ -50,7 +50,7 @@ With a DuckDB file as the data source, run `cosmos check` while `cosmos serve` i
 | Catalog | What does this metric or rule mean? Definition, formula, versions, reconciliations, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
 | Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope |
-| Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence |
+| Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
 | Usage and cost | Who asks what, and at what estimated cost? Admins only |
 
 ## Find your way
@@ -63,6 +63,10 @@ With a DuckDB file as the data source, run `cosmos check` while `cosmos serve` i
 | Get more room | Collapse the sidebar at its bottom; on a phone the menu opens as a drawer |
 
 Long lists are paged and can be sorted by any column. The catalog keeps its search, filters, sort and page in the address, so a link reproduces the same view and "Back" from a metric returns to it. Answers and check runs are paged by the server: `GET /v1/console/answers` and `GET /v1/console/runs` take `limit` (at most 500) and `offset`, and return `total`, so every answer in the audit log is reachable, not only the latest ones.
+
+## Open a reconciliation case
+
+On the Checks page, "Details" on a reconciliation case opens a panel (DEC-65) with its latest result, whether that result is older than `health.max_age`, the likely causes, the tolerance that applied and the totals of both sides. The rows that do not match (at most 200) come from the latest report the server kept for the case, which is the report of its latest run through `POST /v1/reconcile/{case}` or the MCP tool `reconcile` since the server started. A run of `cosmos check` keeps no rows, so after one the panel shows the causes and tolerance only. The panel reads `GET /v1/console/reconciliations/{case}`, which needs the same credentials as the other console views, runs nothing and records nothing. It shows a report's rows only to a viewer who could run the case themselves: the case is unchanged since that run, its governed side compiles under the viewer's policies without row filters, and its SQL reads no table a row filter guards. Rows keyed by personal or sensitive dimensions are shown to admins only. Otherwise `report` is empty and `report_withheld` says why (`not_kept`, `superseded`, `case_changed`, `personal_data`, `row_filters` or `policy`). Admins (`COSMOS_CONSOLE_ADMINS`) see "Run now", which calls `POST /v1/reconcile/{case}` as them, with its rate limit (`COSMOS_RECONCILE_MIN_INTERVAL`) and audit.
 
 Health always uses the same four states:
 
