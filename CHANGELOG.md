@@ -9,6 +9,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Data freshness in every answer (DEC-64): a time dimension may declare
+  `freshness: {max_age: 1 day}` (days or weeks; one per model). The evidence of every answer
+  that reads that model, over REST and MCP, then carries a `freshness` entry with
+  `data_through`, the latest local day with rows the caller can see (one `MAX` query per
+  model, under that model's row filters for the caller, not the request's filters), its
+  `age_days` at the answer's `as_of` and `stale`; past `max_age`, a `stale_data` warning in
+  `warnings` and a caveat. Without `freshness` nothing changes: no extra query, the same SQL,
+  `sql_hash`, envelope and model hash. The console badge comes in a later slice.
 - "Why did this number change?" (DEC-63): the MCP tool `explain_change` and
   `POST /v1/explain-change` take a metric, two periods (`before` and `after`, ISO days, both
   included) and one or more dimensions, and return the change split by each dimension's

@@ -30,6 +30,42 @@ class Entity(_Base):
     description: str | None = None
 
 
+FRESHNESS_UNITS = {"day": 1, "week": 7}
+
+
+def parse_freshness_age(text: str) -> int | None:
+    """The days of a freshness ``max_age`` of ``N days`` or ``N weeks`` (singular too; a week
+    is 7 days); None for anything else. Freshness is judged on local days (DEC-64)."""
+    match = re.fullmatch(r"\s*(\d{1,4})\s+(day|week)s?\s*", text or "", re.IGNORECASE)
+    if not match or int(match.group(1)) <= 0:
+        return None
+    return int(match.group(1)) * FRESHNESS_UNITS[match.group(2).lower()]
+
+
+class Freshness(_Base):
+    """How recent a model's data must be for the answers that read it (DEC-64)."""
+
+    max_age: str = Field(
+        description=(
+            "How old the latest day with rows may be, relative to the answer's `as_of`, such "
+            "as `1 day`, before the answer carries a `stale_data` warning. Days or weeks."
+        )
+    )
+
+    @model_validator(mode="after")
+    def _check_max_age(self) -> Freshness:
+        if parse_freshness_age(self.max_age) is None:
+            raise ValueError(
+                f"freshness.max_age `{self.max_age}` is not supported; use a whole number of "
+                "days or weeks, such as `1 day`"
+            )
+        return self
+
+    def max_age_days(self) -> int:
+        """``max_age`` in days."""
+        return parse_freshness_age(self.max_age) or 0
+
+
 class Dimension(_Base):
     name: Name
     type: Literal["categorical", "time", "number", "boolean"]
@@ -48,6 +84,15 @@ class Dimension(_Base):
             "date or a date and time without a time zone."
         ),
     )
+    freshness: Freshness | None = Field(
+        None,
+        description=(
+            "Time dimensions only, at most one per model: how recent the model's data must "
+            "be, such as `{max_age: 1 day}`. Every answer that reads the model then carries "
+            "`data_through` (the latest day with rows the caller can see) and a `stale_data` "
+            "warning when that day is older than `max_age` (DEC-64)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _column_type_on_time(self) -> Dimension:
@@ -55,15 +100,28 @@ class Dimension(_Base):
             raise ValueError(
                 f"dimension `{self.name}`: `column_type` applies to time dimensions only"
             )
+        if self.freshness is not None:
+            if self.type != "time":
+                raise ValueError(
+                    f"dimension `{self.name}`: `freshness` applies to time dimensions only"
+                )
+            if self.sensitivity is not None:
+                raise ValueError(
+                    f"dimension `{self.name}`: `freshness` cannot be declared on "
+                    f"{self.sensitivity} data, whose range is never listed"
+                )
         return self
 
     @model_serializer(mode="wrap")
     def _omit_unset_column_type(self, handler) -> dict[str, Any]:
-        # Without a column type the dump (and so the model hash) stays as it was before
-        # DEC-57, so evidence and replay of existing models do not change.
+        # Without a column type or freshness the dump (and so the model hash) stays as it was
+        # before DEC-57 and DEC-64, so evidence and replay of existing models do not change.
         data = handler(self)
-        if self.column_type is None and isinstance(data, dict):
-            data.pop("column_type", None)
+        if isinstance(data, dict):
+            if self.column_type is None:
+                data.pop("column_type", None)
+            if self.freshness is None:
+                data.pop("freshness", None)
         return data
 
 
@@ -95,6 +153,20 @@ class SemanticModel(_Base):
     dimensions: list[Dimension] = []
     measures: list[Measure] = []
     row_filters: list[RowFilter] = []
+
+    @model_validator(mode="after")
+    def _one_freshness(self) -> SemanticModel:
+        declared = [d.name for d in self.dimensions if d.freshness is not None]
+        if len(declared) > 1:
+            raise ValueError(
+                f"model `{self.name}`: `freshness` is declared on {', '.join(declared)}; "
+                "declare it on one time dimension"
+            )
+        return self
+
+    def freshness_dimension(self) -> Dimension | None:
+        """The time dimension that declares the model's freshness (DEC-64), if any."""
+        return next((d for d in self.dimensions if d.freshness is not None), None)
 
 
 # The tolerance reconciliation uses when a metric declares none (DEC-39): equal up to float

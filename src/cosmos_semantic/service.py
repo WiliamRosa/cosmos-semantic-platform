@@ -426,6 +426,7 @@ class SemanticService:
                 table = self.engine.connector(compiled.data_source).execute(
                     compiled.sql, max_rows=request.limit
                 )
+                freshness = self._freshness(compiled, principal)
         except CosmosError as exc:
             self._audit(
                 {"request": request, "principal": principal, "compiled": compiled}, error=exc
@@ -438,6 +439,7 @@ class SemanticService:
             data_source=source,
             table=table,
             query_id=query_id or new_query_id(),
+            freshness=freshness,
         )
         rows = [{k: jsonable(v) for k, v in row.items()} for row in table.to_pylist()]
         truncated = max_rows is not None and len(rows) > max_rows
@@ -455,6 +457,39 @@ class SemanticService:
             "truncated": truncated,
             "evidence": evidence,
         }
+
+    def _freshness(self, compiled: CompiledQuery, principal: Principal) -> list[dict[str, Any]]:
+        """The latest day with rows of each model the answer reads that declares `freshness`
+        (DEC-64): one query per such model, the `dimension_values` time range of its time
+        dimension, so under that model's row filters for ``principal`` (a restricted caller
+        sees the latest day of their own rows) and in the model's local days. The request's
+        filters do not apply: a filter on the time dimension would make every answer about a
+        past period look stale. Empty, and no query runs, when no model read declares it.
+        A failed freshness query does not fail the answer; its entry carries the error."""
+        out: list[dict[str, Any]] = []
+        graph = self.engine.graph
+        for name in compiled.models:
+            dim = graph.models[name].spec.freshness_dimension()
+            if dim is None or dim.freshness is None:
+                continue
+            member = f"{name}.{dim.name}"
+            entry: dict[str, Any] = {
+                "model": name,
+                "time_dimension": member,
+                "max_age": dim.freshness.max_age,
+                "max_age_days": dim.freshness.max_age_days(),
+            }
+            try:
+                ranged = self.engine.compile_time_range(member, principal)
+                table = self.engine.connector(ranged.data_source).execute(ranged.sql)
+            except CosmosError as exc:
+                out.append(entry | {"data_through": None, "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            row = table.to_pylist()[0] if table.num_rows else {}
+            entry["data_through"] = _iso_day(row.get("max_day"))
+            entry["sql"] = {"text": ranged.sql, "hash": sql_hash(ranged.sql)}
+            out.append(entry)
+        return out
 
     def dimension_values(
         self,

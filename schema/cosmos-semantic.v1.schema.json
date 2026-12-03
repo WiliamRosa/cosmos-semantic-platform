@@ -543,6 +543,18 @@
           "default": null,
           "description": "Time dimensions only: `timestamp` marks a column that holds an instant in UTC, such as a BigQuery `TIMESTAMP`. On BigQuery the engine reads it as its UTC date and time (`DATETIME(column, 'UTC')`); other data sources ignore it. Default: a date or a date and time without a time zone.",
           "title": "Column Type"
+        },
+        "freshness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Freshness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Time dimensions only, at most one per model: how recent the model's data must be, such as `{max_age: 1 day}`. Every answer that reads the model then carries `data_through` (the latest day with rows the caller can see) and a `stale_data` warning when that day is older than `max_age` (DEC-64)."
         }
       },
       "required": [
@@ -602,6 +614,22 @@
         "type"
       ],
       "title": "Entity",
+      "type": "object"
+    },
+    "Freshness": {
+      "additionalProperties": false,
+      "description": "How recent a model's data must be for the answers that read it (DEC-64).",
+      "properties": {
+        "max_age": {
+          "description": "How old the latest day with rows may be, relative to the answer's `as_of`, such as `1 day`, before the answer carries a `stale_data` warning. Days or weeks.",
+          "title": "Max Age",
+          "type": "string"
+        }
+      },
+      "required": [
+        "max_age"
+      ],
+      "title": "Freshness",
       "type": "object"
     },
     "HealthSettings": {
