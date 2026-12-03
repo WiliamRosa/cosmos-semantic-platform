@@ -9,6 +9,29 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: open a failed or stale reconciliation and run it again (DEC-65). On the Checks
+  page, "Details" on a case opens a panel with its latest result, whether it is stale under
+  `health.max_age`, the likely causes, the tolerance that applied and the rows that do not
+  match (at most 200), from the latest report the server kept from a run through
+  `POST /v1/reconcile/{case}` or MCP. The new read-only `GET /v1/console/reconciliations/{case}`
+  needs the same credentials as the other console views and shows a report's rows only to a
+  viewer who could run the case: unchanged since that run, no row filters on its governed
+  side or its SQL, and rows keyed by personal data to admins only; otherwise
+  `report_withheld` says why. Admins get "Run now", which calls the existing
+  `POST /v1/reconcile/{case}` with its rate limit and audit.
+- `cosmos import databricks` reads Unity Catalog metric view YAML, `version` 0.1 and 1.1
+  (DEC-75, first slice), one or more documents per file, such as the output of `cosmos export
+  databricks`. A view's `source` table becomes a model named after the table, `joins` with one
+  equality of columns (or `using` with one column) become many-to-one joins through entities,
+  `dimensions` become dimensions of the view's model or of the joined one (`customers_segment`
+  is `customers.segment` again), and measures whose `expr` is a plain `SUM`, `COUNT`,
+  `COUNT(DISTINCT ...)`, `AVG`, `MIN` or `MAX` of a source column become measures. `comment`
+  becomes a description and a measure's `display_name` a simple metric with that label.
+  Dimensions come in as `categorical`, or `boolean` for a comparison (metric views declare no
+  types), with a warning. Window measures, `FILTER` clauses, other expressions, measures that
+  refer to other measures, nested joins, a view `filter` and SQL sources are skipped with a
+  warning that names them. The e-commerce export read back answers the reference queries it can
+  carry with the hand-written SQL's numbers.
 - "Why did this number change?" (DEC-63): the MCP tool `explain_change` and
   `POST /v1/explain-change` take a metric, two periods (`before` and `after`, ISO days, both
   included) and one or more dimensions, and return the change split by each dimension's
