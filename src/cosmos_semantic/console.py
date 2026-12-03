@@ -10,7 +10,8 @@ them in English or Portuguese.
 
 Who sees what: any authenticated user sees the model, the graph and the health. The audit
 records (who asked what) and usage per person are shown only to the subjects listed in
-``COSMOS_CONSOLE_ADMINS``; everyone else sees only their own answers.
+``COSMOS_CONSOLE_ADMINS``; everyone else sees only their own answers. A reconciliation's
+stored row diff (DEC-65) is shown only to a viewer who could run the case themselves.
 """
 
 from __future__ import annotations
@@ -22,9 +23,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from cosmos_semantic.checks import run_ok
-from cosmos_semantic.errors import PolicyError, QueryError
+from cosmos_semantic.errors import CosmosError, NotFoundError, PolicyError, QueryError
 from cosmos_semantic.expressions import describe_filter
-from cosmos_semantic.health import RANK, Health
+from cosmos_semantic.health import RANK, Health, _parse_at
 
 if TYPE_CHECKING:
     from cosmos_semantic.planner import Principal
@@ -409,6 +410,98 @@ class Console:
             "offset": offset,
             "limit": limit,
         }
+
+    def reconciliation(self, case_id: str, principal: Principal) -> dict[str, Any]:
+        """One declared reconciliation case for the detail panel on the Health page (DEC-65):
+        its latest result in the runs log (outcome, causes, tolerance, totals), whether that
+        result is stale, and the latest stored report with the rows that do not match (at
+        most ``MAX_RECONCILE_DIFF_ROWS``).
+
+        The report is the one the service kept from the case's latest run through the API or
+        MCP. It holds data, so it is shown only when this viewer could run the case: the
+        governed request compiles under the viewer's policies without row filters, the case's
+        SQL reads no table a row filter guards, and the case is unchanged since that run. Rows
+        keyed by personal or sensitive dimensions are shown to admins only. Otherwise
+        ``report`` is null and ``report_withheld`` says why. ``can_run`` tells whether the
+        console offers "Run now" (admins); the run itself is ``POST /v1/reconcile/{case}``."""
+        from cosmos_semantic.service import MAX_RECONCILE_DIFF_ROWS
+        from cosmos_semantic.spec import parse_max_age
+
+        cases, cases_hash = self.service._load_cases()
+        case = next((c for c in cases if c.id == case_id), None)
+        if case is None:
+            raise NotFoundError("no reconciliation case with that id is declared")
+        latest = None
+        for run in reversed(self._runs()):
+            item = next((r for r in run.get("reconciliations") or [] if r["id"] == case.id), None)
+            if item is not None:
+                latest = {
+                    **item,
+                    "run_id": run["run_id"],
+                    "at": run.get("at"),
+                    "partial": bool(run.get("partial")),
+                }
+                break
+        settings = self.graph.project.health
+        max_age = settings.max_age if settings and settings.max_age else None
+        stale = False
+        if latest is not None and max_age is not None:
+            limit = parse_max_age(max_age)
+            when = _parse_at(latest.get("at"))
+            stale = limit is not None and (when is None or dt.datetime.now(dt.UTC) - when > limit)
+
+        stored = self.service.reconcile_reports.get(case.id)
+        withheld: str | None = None
+        if stored is None:
+            withheld = "not_kept"
+        elif latest is not None and stored["run_id"] != latest["run_id"]:
+            withheld = "superseded"
+        elif stored["cases_hash"] != cases_hash:
+            withheld = "case_changed"
+        else:
+            withheld = self._report_withheld(case, principal, stored["dialect"])
+        report = None
+        if withheld is None and stored is not None:
+            diff = stored["diff"]
+            report = {
+                key: stored[key]
+                for key in ("run_id", "at", "status", "rows", "totals", "tolerance", "causes")
+            } | {
+                "diff": diff[:MAX_RECONCILE_DIFF_ROWS],
+                "diff_truncated": stored["diff_truncated"] or len(diff) > MAX_RECONCILE_DIFF_ROWS,
+                "tolerated": stored["tolerated"],
+            }
+        return {
+            "case": {"id": case.id, "title": case.title},
+            "available": self.runs_path is not None,
+            "latest": latest,
+            "stale": stale,
+            "max_age": max_age,
+            "report": report,
+            "report_withheld": withheld,
+            "max_rows": MAX_RECONCILE_DIFF_ROWS,
+            "can_run": self.is_admin(principal),
+        }
+
+    def _report_withheld(self, case: Any, principal: Principal, dialect: str) -> str | None:
+        """Why this viewer may not see a stored report's rows, or None when they may."""
+        from cosmos_semantic.reconcile import row_filter_conflicts
+
+        if not self.is_admin(principal):
+            for name in case.request.dimensions:
+                try:
+                    level = self.graph.dimension(self.graph.resolve_dimension(name)).sensitivity
+                except CosmosError:
+                    return "policy"
+                if level:
+                    return "personal_data"
+        try:
+            compiled = self.service.engine.compile(case.request, principal)
+        except CosmosError:
+            return "policy"
+        if compiled.trace.row_filters or row_filter_conflicts(case, self.graph, dialect):
+            return "row_filters"
+        return None
 
 
 def _subject(record: dict[str, Any]) -> str | None:
