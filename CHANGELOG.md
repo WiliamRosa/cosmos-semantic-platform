@@ -15,10 +15,23 @@ format or the API; such changes are listed under **Changed**.
   `data_through`, the latest local day with rows of the model (one `MAX` query per model,
   under the model's own row filters for the caller, not filters that reach it only through
   joins, and not the request's filters; at the answer's `as_of` and `rules_as_of`, reading
-  no day after `as_of`), its
-  `age_days` at the answer's `as_of` and `stale`; past `max_age`, a `stale_data` warning in
-  `warnings` and a caveat. Without `freshness` nothing changes: no extra query, the same SQL,
-  `sql_hash`, envelope and model hash. The console badge comes in a later slice.
+  no day after `as_of`), its `age_days` at the answer's `as_of` and `stale`; past
+  `max_age`, a `stale_data` warning in `warnings` and a caveat. Without `freshness` nothing
+  changes: no extra query, the same SQL, `sql_hash`, envelope and model hash. The console
+  badge comes in a later slice.
+- `cosmos import databricks` reads Unity Catalog metric view YAML, `version` 0.1 and 1.1
+  (DEC-75, first slice), one or more documents per file, such as the output of `cosmos export
+  databricks`. A view's `source` table becomes a model named after the table, `joins` with one
+  equality of columns (or `using` with one column) become many-to-one joins through entities,
+  `dimensions` become dimensions of the view's model or of the joined one (`customers_segment`
+  is `customers.segment` again), and measures whose `expr` is a plain `SUM`, `COUNT`,
+  `COUNT(DISTINCT ...)`, `AVG`, `MIN` or `MAX` of a source column become measures. `comment`
+  becomes a description and a measure's `display_name` a simple metric with that label.
+  Dimensions come in as `categorical`, or `boolean` for a comparison (metric views declare no
+  types), with a warning. Window measures, `FILTER` clauses, other expressions, measures that
+  refer to other measures, nested joins, a view `filter` and SQL sources are skipped with a
+  warning that names them. The e-commerce export read back answers the reference queries it can
+  carry with the hand-written SQL's numbers.
 - "Why did this number change?" (DEC-63): the MCP tool `explain_change` and
   `POST /v1/explain-change` take a metric, two periods (`before` and `after`, ISO days, both
   included) and one or more dimensions, and return the change split by each dimension's

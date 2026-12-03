@@ -1551,11 +1551,17 @@ def test_rules(model: ModelOpt = Path("semantic")) -> None:
 
 @app.command("import")
 def import_cmd(
-    kind: Annotated[str, typer.Argument(help="dbt, ossie, cube or powerbi (.bim or TMDL folder).")],
+    kind: Annotated[
+        str,
+        typer.Argument(
+            help="dbt, ossie, cube, powerbi (.bim or TMDL folder) or databricks (metric views)."
+        ),
+    ],
     source: Annotated[Path, typer.Argument(help="Source file or folder.")],
     output: Annotated[Path, typer.Option("--output", "-o", help="Output .yml file.")],
     schema_name: Annotated[
-        str | None, typer.Option("--schema", help="Table schema (dbt, Cube, Power BI fallback).")
+        str | None,
+        typer.Option("--schema", help="Table schema (dbt, Cube, Databricks, Power BI fallback)."),
     ] = None,
     allow_policy_loss: Annotated[
         bool,
@@ -1568,12 +1574,15 @@ def import_cmd(
         ),
     ] = False,
 ) -> None:
-    """Imports a model from dbt (latest and legacy), Apache Ossie, Cube (static YAML) or Power BI (.bim or TMDL).
+    """Imports a model from dbt (latest and legacy), Apache Ossie, Cube (static YAML), Power BI
+    (.bim or TMDL) or Databricks Unity Catalog metric views (YAML, version 0.1 and 1.1).
     A Cube access_policy Cosmos cannot express is refused unless --allow-policy-loss is given."""
     from cosmos_semantic.interchange import dump_project, import_model
 
     options: dict = (
-        {"schema": schema_name} if kind in ("dbt", "cube", "powerbi") and schema_name else {}
+        {"schema": schema_name}
+        if kind in ("dbt", "cube", "powerbi", "databricks") and schema_name
+        else {}
     )
     if kind == "cube" and allow_policy_loss:
         options["allow_policy_loss"] = True
