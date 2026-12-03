@@ -89,7 +89,8 @@ class Dimension(_Base):
         description=(
             "Time dimensions only, at most one per model: how recent the model's data must "
             "be, such as `{max_age: 1 day}`. Every answer that reads the model then carries "
-            "`data_through` (the latest day with rows the caller can see) and a `stale_data` "
+            "`data_through` (the latest day with rows of the model under its own row filters "
+            "for the caller, not filters that reach it only through joins) and a `stale_data` "
             "warning when that day is older than `max_age` (DEC-64)."
         ),
     )

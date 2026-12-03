@@ -1,6 +1,7 @@
 """Data freshness in every answer (DEC-64): a model's time dimension may declare
 `freshness: {max_age: ...}`; the evidence of every answer that reads the model then carries
-`data_through`, the latest local day with rows the caller can see, and a `stale_data` warning
+`data_through`, the latest local day with rows under the model's own row filters, and a
+`stale_data` warning
 when it is older than `max_age` at the answer's `as_of`. Without `freshness` nothing changes.
 `data_through` is checked against hand-written SQL on every configured database."""
 
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pyarrow as pa
 import pytest
 from pydantic import ValidationError
 
@@ -230,3 +232,33 @@ def test_freshness_belongs_on_one_non_sensitive_time_dimension():
         )
     dim = Dimension(name="ordered_at", type="time", freshness={"max_age": "1 day"})
     assert dim.model_dump(mode="json")["freshness"] == {"max_age": "1 day"}
+
+
+class _BadDay(_Counting):
+    """Returns a latest day that is not a date for the freshness query."""
+
+    def execute(self, sql, **kwargs):
+        if "max_day" in sql:
+            return pa.table({"min_day": ["?"], "max_day": ["not a date"], "distinct_days": [1]})
+        return super().execute(sql, **kwargs)
+
+
+def test_an_unreadable_latest_day_does_not_fail_the_answer(fresh_graph, duckdb_connector):
+    result = _service(fresh_graph, _BadDay(duckdb_connector)).query(REVENUE, NORTHEAST)
+    assert result["rows"]
+    [entry] = result["evidence"]["freshness"]
+    assert entry["data_through"] is None and entry["stale"] is None and entry["error"]
+    assert "warnings" not in result["evidence"]
+    assert any("could not be checked" in c for c in result["evidence"]["caveats"])
+
+
+def test_row_filters_reached_only_through_joins_do_not_apply(fresh_graph, duckdb_connector):
+    """As documented: the `customers` row filter restricts the joined orders of the answer,
+    not the latest order day, which `dimension_values` already shows the same caller."""
+    service = _service(fresh_graph, duckdb_connector)
+    joined = QueryRequest(metrics=["revenue"], dimensions=["customers.segment"])
+    ev = service.query(joined, NORTHEAST)["evidence"]
+    orders = next(f for f in ev["freshness"] if f["model"] == "orders")
+    shown = service.dimension_values("orders.ordered_at", NORTHEAST)["max"]
+    every = _last_day(duckdb_connector, "ordered_at", "public.orders")
+    assert orders["data_through"] == shown == every

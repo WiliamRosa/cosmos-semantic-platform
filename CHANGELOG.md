@@ -12,8 +12,9 @@ format or the API; such changes are listed under **Changed**.
 - Data freshness in every answer (DEC-64): a time dimension may declare
   `freshness: {max_age: 1 day}` (days or weeks; one per model). The evidence of every answer
   that reads that model, over REST and MCP, then carries a `freshness` entry with
-  `data_through`, the latest local day with rows the caller can see (one `MAX` query per
-  model, under that model's row filters for the caller, not the request's filters), its
+  `data_through`, the latest local day with rows of the model (one `MAX` query per model,
+  under the model's own row filters for the caller, not filters that reach it only through
+  joins, and not the request's filters), its
   `age_days` at the answer's `as_of` and `stale`; past `max_age`, a `stale_data` warning in
   `warnings` and a caveat. Without `freshness` nothing changes: no extra query, the same SQL,
   `sql_hash`, envelope and model hash. The console badge comes in a later slice.

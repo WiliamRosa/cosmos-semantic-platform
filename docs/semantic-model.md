@@ -148,7 +148,7 @@ A `foreign` entity in model A and the same `primary` or `unique` entity in model
           max_age: 1 day      # whole days or weeks
 ```
 
-Every answer that reads the model then carries, in its evidence, `data_through`: the latest day with rows of the model that the caller may see (after the model's row filters, in the model's time zone). When `data_through` is more than `max_age` before the answer's `as_of`, the evidence adds a `stale_data` warning and caveat; the numbers are returned as usual. With `max_age: 1 day`, data through yesterday is fresh and data through the day before is stale. Without `freshness`, answers run no extra query and their evidence is unchanged. See [the evidence envelope](architecture.md#evidence-envelope).
+Every answer that reads the model then carries, in its evidence, `data_through`: the latest day with rows of the model, in the model's time zone, under the model's own row filters for the caller (and those of models its own filters need). Row filters that reach the model only through joins from other models do not apply: a caller restricted by a `customers` row filter sees the latest order day across all customers, as `dimension_values` already shows. When `data_through` is more than `max_age` before the answer's `as_of`, the evidence adds a `stale_data` warning and caveat; the numbers are returned as usual. With `max_age: 1 day`, data through yesterday is fresh and data through the day before is stale. Without `freshness`, answers run no extra query and their evidence is unchanged. See [the evidence envelope](architecture.md#evidence-envelope).
 
 Time dimensions accept a grain suffix in requests: `orders.ordered_at__day`, `__week` (ISO, starting on Monday), `__month`, `__quarter`, `__year` and `__hour`.
 

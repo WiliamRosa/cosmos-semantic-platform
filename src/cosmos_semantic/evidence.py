@@ -557,9 +557,9 @@ def change_evidence(
 
 def freshness_entry(item: dict[str, Any], as_of: dt.date | None) -> dict[str, Any]:
     """A model's freshness in the evidence (DEC-64): ``data_through`` (the latest local day
-    with rows the caller can see, ISO date), ``age_days`` (days from it to ``as_of``) and
-    ``stale`` (``age_days`` above ``max_age``). Both are null when the caller sees no row of
-    the model or the freshness query failed (``error``)."""
+    with rows of the model under its own row filters for the caller, ISO date), ``age_days``
+    (days from it to ``as_of``) and ``stale`` (``age_days`` above ``max_age``). Both are null
+    when no row passes those filters or the freshness query failed (``error``)."""
     through = item.get("data_through")
     age = None
     if through is not None and as_of is not None:
