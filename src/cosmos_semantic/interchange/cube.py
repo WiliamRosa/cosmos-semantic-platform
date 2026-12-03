@@ -350,13 +350,16 @@ def _month_window(window: dict[str, Any]) -> tuple[int | None, str | None]:
     ``trailing: N - 1 month`` (none for one month) is the calendar months. From its last
     instant, subtracting months clamps the day: April 30 minus 3 months is January 30, so a
     ``trailing: 3 month`` with ``offset: end`` also reads 31 January for April."""
-    if window.get("type") not in (None, "fixed"):
+    kind = window.get("type")
+    if kind == "to_date":
         return None, None
     trailing, leading = window.get("trailing"), window.get("leading")
     back = parse_month_window(str(trailing)) if trailing is not None else 0
     ahead = parse_month_window(str(leading)) if leading is not None else 0
     if not back and not ahead:
         return None, None
+    if kind not in (None, "fixed"):
+        return None, f"a window of `type: {kind}` is not supported (only `fixed` or `to_date`)"
     span = "the calendar months M - (N - 1) to M"
     if window.get("offset", "end") == "start" and ahead == 1 and back is not None:
         return back + 1, None

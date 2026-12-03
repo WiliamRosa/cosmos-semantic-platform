@@ -53,7 +53,10 @@ format or the API; such changes are listed under **Changed**.
   `window: N months`; `trailing: N month` with `offset: end` (the default) is skipped with a
   warning, because Cube subtracts the months from the bucket's last instant and clamps the day
   (30 April minus 3 months is 30 January, so April also reads 31 January), and so are other
-  windows in months. The imported windows answer the reference queries A76 and A77 with the
+  windows in months. A Cube window with `leading: 1 month` and `trailing: unbounded` (or no
+  `trailing`), previously imported as `window: unbounded` with a warning and refused at query
+  time, is now skipped with its measure, and so is a window in months of another `type`.
+  The imported windows answer the reference queries A76 and A77 with the
   hand-written SQL's numbers. The exports still refuse a window in months as metric loss.
 - Rolling windows in months (DEC-59): `window: 3 months` (trailing 3 months) or
   `window: 12 months` (last 12 months) over a `sum`, `count`, `min` or `max` measure, queried

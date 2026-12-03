@@ -2242,6 +2242,30 @@ def test_cube_export_trailing_same_numbers(graph, tmp_path, source, request):
             None,
             "a rolling window in months over a `avg` measure is not supported",
         ),
+        # Another window type with a month interval is skipped, never read as written.
+        (
+            {"type": "rolling", "trailing": "2 month", "leading": "1 month", "offset": "start"},
+            "sum",
+            None,
+            "a trailing window in months: a window of `type: rolling` is not supported (only "
+            "`fixed` or `to_date`); measure skipped",
+        ),
+        # Without a trailing month interval, `leading: 1 month` is skipped (it used to be kept
+        # as `window: unbounded`, refused at query time).
+        (
+            {"trailing": "unbounded", "leading": "1 month"},
+            "sum",
+            None,
+            "the window does not cover the calendar months ending with the row's month",
+        ),
+        # Whitespace and case in the intervals do not change the window.
+        (
+            {"trailing": " 2 MONTH", "leading": "1 months ", "offset": "start"},
+            "sum",
+            {"window": "3 months"},
+            "read as `window: 3 months`",
+        ),
+        ({"leading": " 1 Month ", "offset": "start"}, "count", {"window": "1 month"}, "read as"),
         (
             {"trailing": "1 year"},
             "sum",
@@ -2671,7 +2695,7 @@ def test_cube_import_time_shifts(graph, duckdb_connector, tmp_path):
         )
 
 
-@pytest.mark.parametrize("window", ["1 month", "3 months"])
+@pytest.mark.parametrize("window", ["1 month", "3 months", " 1 MONTH", "3 Months "])
 @pytest.mark.parametrize("grain", ["day", None, "month"])
 def test_dbt_import_window_in_months(tmp_path, window, grain):
     """MetricFlow's `window: N month` over a time dimension with `time_granularity: month` joins
