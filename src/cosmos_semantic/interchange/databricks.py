@@ -17,18 +17,44 @@ totals and rolling windows, offsets, metrics spanning models, and filters on ano
 time grain, a business rule or ``$user``. Row filters and sensitivity are not exported
 (governance stays in Cosmos), nor are dimensions reached through more than one join,
 descriptions, labels and owners; each one present is a warning.
+
+Import (DEC-75, first slice): ``import_databricks`` reads metric view YAML, ``version`` 0.1 and
+1.1, one or more documents per file. Each view's ``source`` table becomes a model named after
+the table's last part (views on the same table share one model); each ``joins`` entry with an
+equality ``on`` (or a one-column ``using``) becomes a many-to-one join through entities: a
+foreign entity on the view's model and a primary one (unique, when the model already has
+another primary key) on the joined table's model; ``dimensions`` over the view's own columns
+become its dimensions, and those over one join's columns become dimensions of the joined model
+(``customers_segment`` with ``expr: customers.segment`` comes back as ``customers.segment``);
+measures whose ``expr`` is a plain ``SUM``, ``COUNT``, ``COUNT(DISTINCT ...)``, ``AVG``, ``MIN``
+or ``MAX`` of one of the source's columns (or ``COUNT(*)``) become measures. ``comment`` becomes
+a description and a measure's ``display_name`` a simple metric with that label over a
+``<name>__base`` measure. Metric views have no dimension types, so every dimension comes in as
+``categorical``. Everything else (window measures, ``FILTER`` clauses, other expressions,
+measures that refer to other measures, nested joins, a view ``filter``, SQL sources) is skipped
+with a warning that names it.
 """
 
 from __future__ import annotations
 
+import functools
+import re
+from pathlib import Path
 from typing import Any
 
+import sqlglot
 import yaml
 from sqlglot import exp
 
 from cosmos_semantic.errors import QueryError
-from cosmos_semantic.expressions import parse_template, qualify, ref_index, substitute
-from cosmos_semantic.interchange import ExportResult
+from cosmos_semantic.expressions import (
+    STANDARD_SQL,
+    parse_template,
+    qualify,
+    ref_index,
+    substitute,
+)
+from cosmos_semantic.interchange import ExportResult, ImportResult
 from cosmos_semantic.interchange.cube import _plural, refuse_policy_loss
 from cosmos_semantic.spec import (
     CumulativeMetric,
@@ -415,3 +441,469 @@ def _and(a: str | None, b: str | None) -> str | None:
     if a and b:
         return f"({a}) AND ({b})"
     return a or b
+
+
+# -- import (DEC-75) --------------------------------------------------------------------------
+
+# The metric view YAML versions the import reads.
+IMPORT_VERSIONS = ("0.1", "1.1")
+_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
+_TABLE = re.compile(r"^`?[A-Za-z0-9_]+`?(\.`?[A-Za-z0-9_]+`?){0,2}$")
+_VIEW_KEYS = ("version", "source", "joins", "dimensions", "measures", "comment", "filter")
+_JOIN_KEYS = ("name", "source", "on", "using", "joins")
+_MEMBER_KEYS = ("name", "expr", "comment", "display_name")
+_PLAIN = {exp.Sum: "sum", exp.Avg: "avg", exp.Min: "min", exp.Max: "max"}
+_PLAIN_TEXT = "a plain SUM, COUNT, COUNT(DISTINCT ...), AVG, MIN or MAX of one source column"
+
+
+class _Skip(Exception):
+    """A member the Databricks import cannot carry; the message is the reason."""
+
+
+def import_databricks(path: str | Path, *, schema: str | None = None) -> ImportResult:
+    """Reads Unity Catalog metric view YAML (a file, or a folder of ``.yml`` and ``.yaml``
+    files, each with one or more documents). ``schema`` prefixes one-part table names. What a
+    Cosmos model cannot carry here is skipped with a warning that names it."""
+    root = Path(path)
+    files = (
+        [root]
+        if root.is_file()
+        else sorted(p for p in root.rglob("*") if p.suffix in (".yml", ".yaml"))
+    )
+    reader = _Reader(schema)
+    for file in files:
+        try:
+            docs = list(yaml.safe_load_all(file.read_text(encoding="utf-8")))
+        except yaml.YAMLError as exc:
+            reader.warnings.append(f"{file.name}: invalid YAML ({exc}); skipped")
+            continue
+        for index, doc in enumerate(docs, 1):
+            if doc is not None:
+                reader.add(f"{file.name}#{index}", doc)
+    reader.build()
+    if not reader.models:
+        reader.warnings.append("no metric view found")
+    project = Project.model_validate(
+        {
+            "version": 1,
+            "semantic_models": list(reader.models.values()),
+            "metrics": reader.metrics,
+        }
+    )
+    return ImportResult(project, list(dict.fromkeys(reader.warnings)))
+
+
+def _parse(text: Any) -> exp.Expression:
+    if not isinstance(text, str) or not text.strip():
+        raise _Skip("no `expr`")
+    try:
+        return sqlglot.parse_one(text, read=DIALECT)
+    except sqlglot.errors.SqlglotError:
+        raise _Skip(f"`{text}` is not a SQL expression the import can read") from None
+
+
+def _standard(tree: exp.Expression) -> str:
+    """The expression without table qualifiers, written in the authoring format's SQL."""
+    stripped = tree.copy().transform(
+        lambda n: exp.column(n.this.copy()) if isinstance(n, exp.Column) and n.table else n
+    )
+    return stripped.sql(dialect=STANDARD_SQL)
+
+
+class _Reader:
+    """Collects the metric views, then builds the models: tables first, so a join can point at
+    the model of another view's source, then each view's joins, dimensions and measures."""
+
+    def __init__(self, schema: str | None) -> None:
+        self.schema = schema
+        self.warnings: list[str] = []
+        self.models: dict[str, dict[str, Any]] = {}
+        self.tables: dict[str, str] = {}  # table (lower case) -> model name
+        self.views: list[tuple[str, str, dict[str, Any]]] = []  # (model, label, document)
+        self.metrics: list[dict[str, Any]] = []
+        self.taken: set[str] = set()  # measure and metric names, unique in a project
+        self.dimensions = 0
+
+    # -- views and tables -------------------------------------------------------------------
+
+    def add(self, label: str, doc: Any) -> None:
+        if not isinstance(doc, dict):
+            self.warnings.append(f"{label}: not a metric view (a YAML mapping); skipped")
+            return
+        version = str(doc.get("version"))
+        if version not in IMPORT_VERSIONS:
+            self.warnings.append(
+                f"{label}: metric view version `{doc.get('version')}` is not read (only "
+                f"{' and '.join(IMPORT_VERSIONS)}); view skipped"
+            )
+            return
+        table = self._table(doc.get("source"))
+        if table is None:
+            self.warnings.append(
+                f"{label}: `source` is not a table name (a SQL query is not imported); view skipped"
+            )
+            return
+        model = self._model(table, table.rsplit(".", 1)[-1], label)
+        if doc.get("comment") and not self.models[model].get("description"):
+            self.models[model]["description"] = str(doc["comment"])
+        self.views.append((model, label, doc))
+
+    def _table(self, source: Any) -> str | None:
+        if not isinstance(source, str) or not _TABLE.match(source.strip()):
+            return None
+        table = source.strip().replace("`", "")
+        if self.schema and "." not in table:
+            table = f"{self.schema}.{table}"
+        return table
+
+    def _model(self, table: str, wanted: str, where: str) -> str:
+        """The model of ``table``, created (named after ``wanted``) when there is none."""
+        if table.lower() in self.tables:
+            return self.tables[table.lower()]
+        base = re.sub(r"[^a-z0-9_]", "_", wanted.lower())[:60] or "model"
+        if not _NAME.match(base):
+            base = f"_{base}"
+        name, n = base, 1
+        while name in self.models:
+            n += 1
+            name = f"{base}_{n}"
+        if name != base:
+            self.warnings.append(
+                f"{where}: the model `{base}` is already the one of another table; the table "
+                f"{table} is imported as the model `{name}`"
+            )
+        self.models[name] = {"name": name, "table": table}
+        self.tables[table.lower()] = name
+        return name
+
+    # -- members ----------------------------------------------------------------------------
+
+    def build(self) -> None:
+        for model, label, doc in self.views:
+            where = f"views.{model}"
+            for key in doc:
+                if key not in _VIEW_KEYS:
+                    self.warnings.append(f"{where}: `{key}` is not imported ({label})")
+            aliases: dict[str, str | None] = {}
+            for join in doc.get("joins") or []:
+                self._join(model, join, aliases, where)
+            for dim in doc.get("dimensions") or []:
+                self._member(
+                    where, "dimensions", dim, functools.partial(self._dimension, model, aliases)
+                )
+            measures = doc.get("measures") or []
+            if doc.get("filter"):
+                names = [str(m.get("name")) for m in measures if isinstance(m, dict)]
+                self.warnings.append(
+                    f"{where}: the view's `filter` ({doc['filter']}) has no model equivalent; "
+                    f"its measures ({', '.join(names)}) are skipped, since without it they "
+                    "would aggregate other rows"
+                )
+                continue
+            names = {m.get("name") for m in measures if isinstance(m, dict)}
+            dims = {
+                d["name"]: d.get("expr")
+                for d in doc.get("dimensions") or []
+                if isinstance(d, dict) and isinstance(d.get("name"), str)
+            }
+            for measure in measures:
+                self._member(
+                    where,
+                    "measures",
+                    measure,
+                    functools.partial(self._measure, model, names, dims),
+                )
+        if self.dimensions:
+            self.warnings.append(
+                f"dimensions: metric views do not declare types, so the {self.dimensions} "
+                "dimensions are imported as categorical (boolean for a comparison); set `type: time` "
+                "(or number, boolean) "
+                "where it applies, so time dimensions can be queried by grain (`__month`)"
+            )
+
+    def _member(self, where: str, kind: str, item: Any, read) -> None:
+        name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(name, str):
+            self.warnings.append(f"{where}.{kind}: an entry without a `name`; skipped")
+            return
+        at = f"{where}.{kind}.{name}"
+        if not _NAME.match(name) or len(name) > 64:
+            self.warnings.append(
+                f"{at}: not a Cosmos name (lower case letters, digits and `_`); skipped"
+            )
+            return
+        try:
+            read(item)
+        except _Skip as exc:
+            self.warnings.append(f"{at}: {exc}; skipped")
+            return
+        for key in item:
+            if key not in _MEMBER_KEYS:
+                self.warnings.append(f"{at}: `{key}` is not imported")
+        if kind == "dimensions" and item.get("display_name"):
+            self.warnings.append(
+                f"{at}: `display_name` ({item['display_name']}) is not imported; Cosmos "
+                "dimensions have no label"
+            )
+
+    def _join(self, model: str, join: Any, aliases: dict[str, str | None], where: str) -> None:
+        name = join.get("name") if isinstance(join, dict) else None
+        if not isinstance(name, str):
+            self.warnings.append(f"{where}.joins: a join without a `name`; skipped")
+            return
+        at = f"{where}.joins.{name}"
+        aliases[name] = None  # until the join is imported
+        if join.get("joins"):
+            nested = ", ".join(str(j.get("name")) for j in join["joins"] if isinstance(j, dict))
+            self.warnings.append(
+                f"{at}: nested joins ({nested}) are not imported, nor the dimensions that use them"
+            )
+        for key in join:
+            if key not in _JOIN_KEYS:
+                self.warnings.append(f"{at}: `{key}` is not imported")
+        table = self._table(join.get("source"))
+        if table is None:
+            self.warnings.append(f"{at}: `source` is not a table name; join skipped")
+            return
+        if table.lower() == self.models[model]["table"].lower():
+            self.warnings.append(f"{at}: a join of the view's own table; join skipped")
+            return
+        keys = _join_keys(join, name)
+        if keys is None:
+            self.warnings.append(
+                f"{at}: only `on: source.<column> = {name}.<column>` or `using` with one column "
+                "is imported; join skipped"
+            )
+            return
+        local, remote = keys
+        target = self._model(table, name, at)
+        entity = _target_entity(self.models[target], target, remote)
+        source = self.models[model]
+        for e in source.get("entities", []):
+            if e["name"] == entity:
+                if e["type"] == "foreign" and e.get("expr", e["name"]) == local:
+                    break
+                self.warnings.append(
+                    f"{at}: the entity `{entity}` of `{model}` already means something else; "
+                    "join skipped"
+                )
+                return
+        else:
+            item = {"name": entity, "type": "foreign"}
+            if local != entity:
+                item["expr"] = local
+            source.setdefault("entities", []).append(item)
+        aliases[name] = target
+
+    def _dimension(self, model: str, aliases: dict[str, str | None], dim: dict) -> None:
+        tree = _parse(dim.get("expr"))
+        if any(isinstance(n, exp.AggFunc | exp.Window) for n in tree.walk()):
+            raise _Skip("its expression aggregates; a dimension is a column expression")
+        tables = set()
+        for column in tree.find_all(exp.Column):
+            if column.args.get("db"):
+                raise _Skip(f"`{column.sql()}` goes through a nested join")
+            tables.add(column.table)
+        joined = tables - {"", SOURCE}
+        name = dim["name"]
+        target = model
+        if joined:
+            if len(joined) > 1 or tables & {"", SOURCE}:
+                raise _Skip("it uses columns of more than one table")
+            alias = joined.pop()
+            if alias not in aliases:
+                raise _Skip(f"`{alias}` is not one of the view's joins")
+            if aliases[alias] is None:
+                raise _Skip(f"the join `{alias}` was not imported")
+            target = aliases[alias]
+            if name.startswith(f"{alias}_") and _NAME.match(name[len(alias) + 1 :]):
+                name = name[len(alias) + 1 :]
+        text = _standard(tree)
+        # A comparison or a logical expression is a boolean: typed so, the planner writes it
+        # in a form every dialect can select (SQL Server has no boolean values).
+        kind = (
+            "boolean"
+            if isinstance(tree, exp.Predicate | exp.Connector | exp.Not)
+            else "categorical"
+        )
+        item: dict[str, Any] = {"name": name, "type": kind}
+        if text != name:
+            item["expr"] = text
+        if dim.get("comment"):
+            item["description"] = str(dim["comment"])
+        dims = self.models[target].setdefault("dimensions", [])
+        for existing in dims:
+            if existing["name"] == name:
+                if existing.get("expr", name) != item.get("expr", name):
+                    raise _Skip(
+                        f"`{target}` already has a dimension `{name}` with another expression"
+                    )
+                if "description" in item:
+                    existing.setdefault("description", item["description"])
+                return
+        dims.append(item)
+        self.dimensions += 1
+
+    def _measure(self, model: str, names: set, dims: dict[str, Any], measure: dict) -> None:
+        name = measure["name"]
+        if "window" in measure:
+            raise _Skip("a window measure (`window`) has no Cosmos measure")
+        tree = _parse(measure.get("expr"))
+        plain = _plain(tree)
+        if plain is None:
+            raise _Skip(_why_not_plain(tree, names - {name}))
+        column = plain[1]
+        if column is not None and column in dims and _dimension_column(dims[column]) != column:
+            # In a metric view a name in a measure may refer to the view's dimension, which
+            # here is not the column of the same name.
+            raise _Skip(
+                f"it aggregates `{column}`, which is also the name of a dimension of the view "
+                "with another expression, so it may mean that dimension rather than the column"
+            )
+        label = measure.get("display_name")
+        base = f"{name}__base" if label else name
+        if name in self.taken or base in self.taken:
+            raise _Skip("another measure or metric already has this name")
+        self.taken.update({name, base})
+        agg, column = plain
+        item: dict[str, Any] = {"name": base, "agg": agg}
+        if column is not None:
+            item["expr"] = column
+        comment = str(measure["comment"]) if measure.get("comment") else None
+        if comment and not label:
+            item["description"] = comment
+        self.models[model].setdefault("measures", []).append(item)
+        if label:
+            # A label belongs to a metric: the measure becomes `<name>__base`, as in the Cube
+            # import, and the metric keeps the name queries use.
+            metric: dict[str, Any] = {
+                "name": name,
+                "type": "simple",
+                "measure": base,
+                "label": str(label),
+            }
+            if comment:
+                metric["description"] = comment
+            self.metrics.append(metric)
+
+
+def _own_column(node: exp.Expression) -> str | None:
+    """The column's name when ``node`` is a column of the view's source."""
+    if (
+        isinstance(node, exp.Column)
+        and not isinstance(node.this, exp.Star)
+        and node.table in ("", SOURCE)
+        and not node.args.get("db")
+    ):
+        return _standard(node)
+    return None
+
+
+def _dimension_column(text: Any) -> str | None:
+    """The source column a dimension's expression is, when it is one."""
+    if not isinstance(text, str):
+        return None
+    try:
+        return _own_column(sqlglot.parse_one(text, read=DIALECT))
+    except sqlglot.errors.SqlglotError:
+        return None
+
+
+def _plain(tree: exp.Expression) -> tuple[str, str | None] | None:
+    """(agg, column) when ``tree`` is a plain aggregate of one source column (``column`` is
+    None for ``COUNT(*)`` and ``COUNT(1)``); None otherwise."""
+    if isinstance(tree, exp.Count):
+        arg = tree.this
+        if isinstance(arg, exp.Star) or (
+            isinstance(arg, exp.Literal) and not arg.is_string and arg.this == "1"
+        ):
+            return "count", None
+        if isinstance(arg, exp.Distinct):
+            if len(arg.expressions) == 1 and (col := _own_column(arg.expressions[0])):
+                return "count_distinct", col
+            return None
+        col = _own_column(arg)
+        return ("count", col) if col else None
+    agg = _PLAIN.get(type(tree))
+    if agg is None:
+        return None
+    arg = tree.this
+    if agg == "avg" and isinstance(arg, exp.Cast):
+        # `CAST(x AS DOUBLE)` (or `x::double`) is what the export writes for an `avg` measure,
+        # which the planner averages as a double. Any other cast (FLOAT is 32-bit in
+        # Databricks) changes the numbers, so it is skipped.
+        if arg.to.this != exp.DataType.Type.DOUBLE:
+            return None
+        arg = arg.this
+    col = _own_column(arg)
+    return (agg, col) if col else None
+
+
+def _why_not_plain(tree: exp.Expression, measures: set) -> str:
+    nodes = list(tree.walk())
+    if any(
+        (isinstance(n, exp.Anonymous) and str(n.this).upper() == "MEASURE")
+        or (isinstance(n, exp.Column) and not n.table and n.name in measures)
+        for n in nodes
+    ):
+        return "it refers to other measures, which this slice does not import"
+    if (
+        isinstance(tree, exp.Avg)
+        and isinstance(tree.this, exp.Cast)
+        and tree.this.to.this != exp.DataType.Type.DOUBLE
+    ):
+        return (
+            f"AVG over a cast to {tree.this.to.sql(dialect=DIALECT)}, not DOUBLE, would not "
+            "average as the planner does"
+        )
+    if any(isinstance(n, exp.Filter) for n in nodes):
+        return "a `FILTER` clause has no Cosmos measure (write it as a metric filter)"
+    if any(isinstance(n, exp.Window) for n in nodes):
+        return "a window function has no Cosmos measure"
+    if any(isinstance(n, exp.Column) and n.table not in ("", SOURCE) for n in nodes):
+        return "it aggregates a joined table's column; a measure aggregates its own model"
+    return f"its expression is not {_PLAIN_TEXT}"
+
+
+def _join_keys(join: dict[str, Any], name: str) -> tuple[str, str] | None:
+    """(source column, joined column) of a one-column equality join."""
+    using = join.get("using")
+    if using is not None:
+        if isinstance(using, str):
+            using = [using]
+        if isinstance(using, list) and len(using) == 1 and isinstance(using[0], str):
+            return using[0], using[0]
+        return None
+    try:
+        tree = sqlglot.parse_one(str(join.get("on") or ""), read=DIALECT)
+    except sqlglot.errors.SqlglotError:
+        return None
+    if not isinstance(tree, exp.EQ):
+        return None
+    sides: dict[str, str] = {}
+    for side in (tree.this, tree.expression):
+        if not isinstance(side, exp.Column) or side.args.get("db"):
+            return None
+        sides[side.table] = side.name
+    if set(sides) != {SOURCE, name}:
+        return None
+    return sides[SOURCE], sides[name]
+
+
+def _target_entity(target: dict[str, Any], name: str, column: str) -> str:
+    """The entity of the joined model on ``column``: its primary key when it is that column,
+    a new primary key when it has none, a unique key otherwise."""
+    entities = target.setdefault("entities", [])
+    primary = next((e for e in entities if e["type"] == "primary"), None)
+    if primary is not None and primary.get("expr", primary["name"]) == column:
+        return primary["name"]
+    if primary is None and not any(e["name"] == name for e in entities):
+        item = {"name": name, "type": "primary"}
+        if column != name:
+            item["expr"] = column
+        entities.append(item)
+        return name
+    entity = f"{name}_{column}"
+    if not any(e["name"] == entity for e in entities):
+        entities.append({"name": entity, "type": "unique", "expr": column})
+    return entity
