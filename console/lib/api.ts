@@ -154,8 +154,50 @@ export interface Reconciliation {
   rows?: Record<string, number>;
   totals?: { cosmos: number; legacy: number; difference: number; difference_pct: number | null };
   detail?: string;
+  tolerance?: Tolerance;
   at?: string;
   run_id?: string;
+}
+
+export interface Tolerance {
+  abs_tolerance: number;
+  rel_tolerance: number;
+  source: "metric" | "default";
+}
+
+/** One row that does not match: the dimension values, both sides and their difference. */
+export interface DiffRow {
+  key: unknown[];
+  cosmos: unknown;
+  legacy: unknown;
+  difference: number | null;
+  side?: "both" | "only_in_cosmos" | "only_in_legacy";
+}
+
+/** `GET /v1/console/reconciliations/{case}` (DEC-65): the detail panel of one case. */
+export interface ReconciliationDetail {
+  case: { id: string; title: string };
+  available: boolean;
+  latest: (Reconciliation & { partial: boolean }) | null;
+  stale: boolean;
+  max_age: string | null;
+  /** The latest stored report; null when it is not kept or not shown to this viewer. */
+  report: {
+    run_id: string;
+    at: string;
+    status: "match" | "divergent";
+    rows: Record<string, number>;
+    totals: Reconciliation["totals"];
+    tolerance: Tolerance;
+    causes: { code: string; summary: string; detail?: Record<string, unknown> }[];
+    diff: DiffRow[];
+    diff_truncated: boolean;
+    tolerated: DiffRow[];
+  } | null;
+  report_withheld: "not_kept" | "superseded" | "case_changed" | "personal_data" | "row_filters" | "policy" | null;
+  max_rows: number;
+  /** Admins: the console offers "Run now". */
+  can_run: boolean;
 }
 
 export interface Run {
@@ -330,6 +372,11 @@ export const endpoints = {
     }
     return api<RunsPage>(`/v1/console/runs${query({ offset, limit })}`);
   },
+  reconciliation: (id: string) =>
+    api<ReconciliationDetail>(`/v1/console/reconciliations/${encodeURIComponent(id)}`),
+  /** The existing `POST /v1/reconcile/{case}`, with its rate limit and audit. */
+  reconcile: (id: string) =>
+    api<Record<string, unknown>>(`/v1/reconcile/${encodeURIComponent(id)}`, { method: "POST" }),
   usage: () => api<Record<string, unknown> & { available: boolean }>("/v1/console/usage"),
   // The query explorer uses the public API, with the same credential, row filters and audit.
   members: () => api<Members>("/v1/members"),

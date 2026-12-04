@@ -388,6 +388,10 @@ class SemanticService:
         # runs log and the time each case last ran.
         self._reconcile_lock = threading.Lock()
         self._last_reconciled: dict[str, float] = {}
+        # The latest report of each case run through the API or MCP, row diff included (at
+        # most MAX_RECONCILE_DIFF_ROWS rows), for the console's detail panel (DEC-65). Kept in
+        # memory only: the runs log, which every authenticated user reads, holds a summary.
+        self.reconcile_reports: dict[str, dict[str, Any]] = {}
         if reconcile_min_interval is None:
             raw = os.environ.get("COSMOS_RECONCILE_MIN_INTERVAL")
             try:
@@ -883,6 +887,9 @@ class SemanticService:
                         f"seconds ago; try again in {wait} seconds"
                     )
                 self._last_reconciled[case.id] = now
+                # This run replaces the kept report, even when it errors: without a runs log
+                # nothing else would tell the console that an older report is out of date.
+                self.reconcile_reports.pop(case.id, None)
                 run = run_checks(
                     graph,
                     model_hash=self.evidence.model_hash,
@@ -941,6 +948,21 @@ class SemanticService:
             },
         }
         self._audit(context, evidence=evidence, ms=time.perf_counter() - started, event="reconcile")
+        self.reconcile_reports[case.id] = {
+            "run_id": run["run_id"],
+            "at": run["at"],
+            # What the console checks before showing it to another viewer (DEC-65).
+            "cases_hash": cases_hash,
+            "dialect": compiled.dialect,
+            "status": report["status"],
+            "rows": report["rows"],
+            "totals": report["totals"],
+            "tolerance": report["tolerance"],
+            "causes": report["causes"],
+            "diff": [_diff_row(row) for row in diff[:MAX_RECONCILE_DIFF_ROWS]],
+            "diff_truncated": report["diff_truncated"] or len(diff) > MAX_RECONCILE_DIFF_ROWS,
+            "tolerated": [_diff_row(row) for row in report["tolerated"]],
+        }
         metric = report["metric"]
         try:
             states = self.health.states()

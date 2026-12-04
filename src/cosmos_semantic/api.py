@@ -351,6 +351,16 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> None:
     def console_runs(_user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
         return console.runs(limit=min(limit, 500), offset=offset)
 
+    @app.get(
+        "/v1/console/reconciliations/{case}",
+        summary=(
+            "Console: one reconciliation case, its latest result and stored report "
+            "(rows that do not match, causes, tolerance)"
+        ),
+    )
+    def console_reconciliation(case: str, user: User) -> dict[str, Any]:
+        return console.reconciliation(case, user)
+
     if (CONSOLE_DIST / "index.html").exists():
         app.mount("/console", _console_files(), name="console")
     else:
