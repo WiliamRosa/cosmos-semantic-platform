@@ -254,10 +254,10 @@ def test_a_row_filter_applies_and_the_series_does_not_depend_on_it(graph, duckdb
 
 
 def test_reference_cases_hold_periods_with_and_without_facts(graph, duckdb_connector):
-    """A80 and A82 prove what they claim on any day the suite runs: some periods have facts
-    and some have none (A82's filter empties at least one whole month)."""
+    """A85 and A87 prove what they claim on any day the suite runs: some periods have facts
+    and some have none (A87's filter empties at least one whole month)."""
     cases = {c.id: c for c in load_cases(CASES.with_name("queries_advanced.yml"))}
-    for case_id in ("A80", "A82"):
+    for case_id in ("A85", "A87"):
         _, rows = _rows(graph, duckdb_connector, cases[case_id].request)
         counts = [r["order_count"] for r in rows]
         assert 0 in counts and any(counts), case_id

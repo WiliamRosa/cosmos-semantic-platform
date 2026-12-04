@@ -23,7 +23,7 @@ format or the API; such changes are listed under **Changed**.
   CTE, the same on every dialect, LEFT JOINed to the aggregates on the period. The evidence
   records `filled_periods`. The default is off: the SQL, and `sql_hash`, of every request
   without it is unchanged (pinned for every reference query on nine dialects). Reference cases
-  A80 to A84 (days, ISO weeks with bounds at the grain, months emptied by a filter with
+  A85 to A89 (days, ISO weeks with bounds at the grain, months emptied by a filter with
   payments from another model, two refusals) and new draws in the cross-database test check
   the numbers.
 - Offline checks of the Azure Marketplace package (DEC-70). `tests/test_azure_package.py`

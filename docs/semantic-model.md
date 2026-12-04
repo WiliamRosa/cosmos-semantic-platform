@@ -546,7 +546,7 @@ In the CLI: `cosmos query order_count revenue --by orders.ordered_at__day --wher
 - **Evidence.** The envelope records `filled_periods` (the time dimension, the grain and the filters the bounds came from) and a caveat that periods with no facts are included; `request.fill_periods` is `true`.
 - **SQL.** The periods come from a series the engine builds the same way on every data source: a CTE of the ten digits (`SELECT 0 AS digit UNION ALL ...`, `FROM DUAL` in Oracle), cross joined with itself once per power of ten the range needs, gives the numbers 0 to 10ⁿ − 1, and each number moves the period of the lower bound by that many days, weeks (7 days) or months with the dialect's date addition (`+ INTERVAL`, `DATEADD`, `DATE_ADD`, `NUMTODSINTERVAL`). The periods after the upper bound are dropped. No recursion (SQL Server stops a recursive CTE at 100 levels unless the statement says otherwise, Trino at 10) and no `generate_series` (PostgreSQL and DuckDB only). The aggregate CTEs are then LEFT JOINed to the series, `cosmos_periods`, on plain equality of the period, and each `count` input is read through `COALESCE(..., 0)`.
 
-Reference cases A80 (days), A81 (ISO weeks, bounds at the grain) and A82 (months emptied by a filter, with payments from another model) check the rows against hand-written SQL on every database; A83 and A84 check two refusals.
+Reference cases A85 (days), A86 (ISO weeks, bounds at the grain) and A87 (months emptied by a filter, with payments from another model) check the rows against hand-written SQL on every database; A88 and A89 check two refusals.
 
 ## The SQL the engine generates
 

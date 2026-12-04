@@ -1839,7 +1839,7 @@ cases:
   # without facts: a count is 0 there, a sum NULL, and a ratio is computed from them (NULL).
   # The hand-written series is a recursive CTE; the engine's is a cross join of digits.
   # Canceled orders leave most days without facts.
-  - id: A80
+  - id: A85
     category: tempo
     phase: 3
     title: Canceled orders, revenue and buyers on each of the last 27 days, days without orders included
@@ -1940,7 +1940,7 @@ cases:
 
   # Bounds on the dimension at the query's grain keep the weeks whose Monday meets them, as
   # they keep the facts: the week of the lower bound is left out unless it starts on that day.
-  - id: A81
+  - id: A86
     category: tempo
     phase: 3
     title: Canceled orders and buyers by ISO week, weeks starting in the last 84 days, empty weeks included
@@ -2054,7 +2054,7 @@ cases:
   # A filter that is not a bound (the NOT below) only restricts the facts: the months it
   # empties are still rows, with 0 orders and payments. Payments reach the month through their
   # order, in a CTE of their own, joined to the same series.
-  - id: A82
+  - id: A87
     category: tempo
     phase: 3
     title: Orders, revenue, average order value and payments by month, with months emptied by a filter
@@ -2185,7 +2185,7 @@ cases:
                COALESCE(p.n, 0) AS payment_count
         FROM m LEFT JOIN o ON o.mm = m.mm LEFT JOIN p ON p.mm = m.mm
 
-  - id: A83
+  - id: A88
     category: tempo
     phase: 3
     title: Periods with no facts are refused with a rolling window (first slice)
@@ -2198,7 +2198,7 @@ cases:
       fill_periods: true
     expect_error: QueryError
 
-  - id: A84
+  - id: A89
     category: tempo
     phase: 3
     title: Periods with no facts are refused without an upper bound on the date
