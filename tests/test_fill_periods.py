@@ -131,7 +131,8 @@ def test_fill_periods_is_strictly_a_boolean():
 
 def test_every_day_between_the_bounds_is_a_row(graph, duckdb_connector):
     """27 days, in order; days without canceled orders count 0, sum NULL, ratio NULL. The days
-    with facts have the numbers the request without `fill_periods` returns."""
+    with facts have the numbers the request without `fill_periods` returns (one model here; across
+    models, a count from a model without facts in the period is 0 rather than NULL)."""
     metrics = ["order_count", "revenue", "buyers", "average_order_value"]
     _, rows = _rows(graph, duckdb_connector, _request(metrics))
     plain = _request(metrics).model_copy(update={"fill_periods": False})
