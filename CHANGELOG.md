@@ -19,6 +19,14 @@ format or the API; such changes are listed under **Changed**.
   `max_age`, a `stale_data` warning in `warnings` and a caveat. Without `freshness` nothing
   changes: no extra query, the same SQL, `sql_hash`, envelope and model hash. The console
   badge comes in a later slice.
+
+- Offline checks of the Azure Marketplace package (DEC-70). `tests/test_azure_package.py`
+  runs on every CI build, with no Azure account, and fails when a TextBox in
+  `deploy/azure/createUiDefinition.json` lacks a `constraints.validations` entry with a
+  well-formed, anchored `regex` and a non-empty `message` (the certification failures fixed by
+  hand in #137 and #138), when a wizard output is not a parameter of `main.bicep`, or when a
+  `main.bicep` parameter without a default is not supplied by the wizard. See
+  `deploy/azure/README.md`.
 - Console: open a failed or stale reconciliation and run it again (DEC-65). On the Checks
   page, "Details" on a case opens a panel with its latest result, whether it is stale under
   `health.max_age`, the likely causes, the tolerance that applied and the rows that do not
