@@ -9,6 +9,53 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Offline checks of the Azure Marketplace package (DEC-70). `tests/test_azure_package.py`
+  runs on every CI build, with no Azure account, and fails when a TextBox in
+  `deploy/azure/createUiDefinition.json` lacks a `constraints.validations` entry with a
+  well-formed, anchored `regex` and a non-empty `message` (the certification failures fixed by
+  hand in #137 and #138), when a wizard output is not a parameter of `main.bicep`, or when a
+  `main.bicep` parameter without a default is not supplied by the wizard. See
+  `deploy/azure/README.md`.
+- Console: open a failed or stale reconciliation and run it again (DEC-65). On the Checks
+  page, "Details" on a case opens a panel with its latest result, whether it is stale under
+  `health.max_age`, the likely causes, the tolerance that applied and the rows that do not
+  match (at most 200), from the latest report the server kept from a run through
+  `POST /v1/reconcile/{case}` or MCP. The new read-only `GET /v1/console/reconciliations/{case}`
+  needs the same credentials as the other console views and shows a report's rows only to a
+  viewer who could run the case: unchanged since that run, no row filters on its governed
+  side or its SQL, and rows keyed by personal data to admins only; otherwise
+  `report_withheld` says why. Admins get "Run now", which calls the existing
+  `POST /v1/reconcile/{case}` with its rate limit and audit.
+- `cosmos import databricks` reads Unity Catalog metric view YAML, `version` 0.1 and 1.1
+  (DEC-75, first slice), one or more documents per file, such as the output of `cosmos export
+  databricks`. A view's `source` table becomes a model named after the table, `joins` with one
+  equality of columns (or `using` with one column) become many-to-one joins through entities,
+  `dimensions` become dimensions of the view's model or of the joined one (`customers_segment`
+  is `customers.segment` again), and measures whose `expr` is a plain `SUM`, `COUNT`,
+  `COUNT(DISTINCT ...)`, `AVG`, `MIN` or `MAX` of a source column become measures. `comment`
+  becomes a description and a measure's `display_name` a simple metric with that label.
+  Dimensions come in as `categorical`, or `boolean` for a comparison (metric views declare no
+  types), with a warning. Window measures, `FILTER` clauses, other expressions, measures that
+  refer to other measures, nested joins, a view `filter` and SQL sources are skipped with a
+  warning that names them. The e-commerce export read back answers the reference queries it can
+  carry with the hand-written SQL's numbers.
+- "Why did this number change?" (DEC-63): the MCP tool `explain_change` and
+  `POST /v1/explain-change` take a metric, two periods (`before` and `after`, ISO days, both
+  included) and one or more dimensions, and return the change split by each dimension's
+  values, ranked by absolute contribution, at most `limit` values per dimension (20 by
+  default, 100 at most) with the rest summed into `other`. The numbers are four ordinary
+  queries with the same filters, the caller's row filters, one pinned `as_of`, audit records
+  and evidence: per period, the metric grouped by the dimensions and the metric alone, which
+  gives the period's value exactly as `query` returns it. The response's evidence carries the
+  four `query_id`s and the check `contributions_sum_to_total`, which compares each split with
+  the change of those totals (exactly for integers, within 1e-9 relative for floats). A
+  mismatch fails the check and adds a caveat, for example when the split joins a model
+  with a row filter that the total does not read. Each answer is audited once with the event
+  `explain_change`. A value present in one period only counts as zero in the other. First
+  slice: simple metrics over `sum` and `count` measures (and such measures),
+  whose contributions add up exactly to the total change; ratios, averages, distinct counts,
+  minimums, maximums, derived and cumulative metrics are refused with the reason, and so is a
+  split through a one-to-many join.
 - `cosmos validate --json` and `--github`, `cosmos check --github` (DEC-76), to gate a model in
   a model repository's own CI. `--json` prints the issues with their severity, member, message
   and, when a model file declares the member, the YAML file and line. `--github` prints each
@@ -26,6 +73,21 @@ format or the API; such changes are listed under **Changed**.
   `sql_hash` of such a re-imported model do. Cube's `data_source: default` is read as no data
   source (the default connection). Filtered and `number` measures also keep their
   `description`, which the import used to drop.
+- Month windows in the dbt and Cube imports (DEC-69, second slice of DEC-59): `cosmos import
+  dbt` reads MetricFlow's `window: N month` as `window: N months` when the measure's
+  `agg_time_dimension` has `time_granularity: month`, where MetricFlow joins its time spine at
+  month grain and reads the same calendar months; over a day-grained time dimension, where
+  MetricFlow computes the window on each day and reports a month by `period_agg`, the metric is
+  still skipped with a warning that names the difference. `cosmos import cube` reads a window
+  of whole months, `trailing: N - 1 month, leading: 1 month, offset: start`, as
+  `window: N months`; `trailing: N month` with `offset: end` (the default) is skipped with a
+  warning, because Cube subtracts the months from the bucket's last instant and clamps the day
+  (30 April minus 3 months is 30 January, so April also reads 31 January), and so are other
+  windows in months. A Cube window with `leading: 1 month` and `trailing: unbounded` (or no
+  `trailing`), previously imported as `window: unbounded` with a warning and refused at query
+  time, is now skipped with its measure, and so is a window in months of another `type`.
+  The imported windows answer the reference queries A76 and A77 with the
+  hand-written SQL's numbers. The exports still refuse a window in months as metric loss.
 - Rolling windows in months (DEC-59): `window: 3 months` (trailing 3 months) or
   `window: 12 months` (last 12 months) over a `sum`, `count`, `min` or `max` measure, queried
   with the time dimension at month grain. Each month combines the N calendar months ending on

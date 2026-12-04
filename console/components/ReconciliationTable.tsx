@@ -14,9 +14,12 @@ const OUTCOME_STYLE: Record<Reconciliation["outcome"], string> = {
 export function ReconciliationTable({
   cases,
   showDate = false,
+  onOpen,
 }: {
   cases: Reconciliation[];
   showDate?: boolean;
+  /** Opens a case's detail panel (DEC-65); without it, the table has no "Details". */
+  onOpen?: (c: Reconciliation) => void;
 }) {
   const { t, number, date } = useI18n();
   return (
@@ -45,6 +48,17 @@ export function ReconciliationTable({
                   ))}
                   {showDate && c.at ? ` · ${date(c.at)}` : ""}
                 </div>
+                {onOpen && c.outcome !== "skipped" && (
+                  <button
+                    type="button"
+                    onClick={() => onOpen(c)}
+                    className={`mt-1 text-xs font-medium hover:underline ${
+                      c.outcome === "pass" ? "text-slate-500" : "text-sky-700 dark:text-sky-400"
+                    }`}
+                  >
+                    {t("health.details")}
+                  </button>
+                )}
               </td>
               <td className={`py-2 pr-4 font-medium ${OUTCOME_STYLE[c.outcome]}`}>
                 {t(`health.outcome.${c.outcome}` as Key)}
