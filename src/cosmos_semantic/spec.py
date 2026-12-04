@@ -346,7 +346,8 @@ def parse_window(text: str | None) -> int | None:
 def parse_month_window(text: str | None) -> int | None:
     """N for a rolling window of ``N months`` (``1 month`` too, DEC-59); None for anything
     else, such as `7 days` or `0 months`. A month window is a range of calendar months, queried
-    at month grain; the exports and imports do not carry it."""
+    at month grain; the exports do not carry it, and the dbt and Cube imports read it only
+    where the source tool reads the same calendar months (DEC-69)."""
     match = re.fullmatch(r"\s*(\d+)\s+months?\s*", text or "", re.IGNORECASE)
     if not match or int(match.group(1)) <= 0:
         return None
@@ -396,16 +397,6 @@ def combined_window_refusal(agg: str) -> str | None:
             "formats do not carry it until their results are checked against the engine's"
         )
     return window_agg_refusal(agg)
-
-
-# Why the dbt and Cube imports skip a rolling window in months (DEC-59), as they skip a
-# distinct-count window (DEC-49): the engine computes it by calendar months, which the source
-# tool may not (MetricFlow subtracts the interval from each day of a time spine), and no import
-# is checked against the source tool's numbers yet.
-MONTH_WINDOW_IMPORT_REFUSAL = (
-    "a rolling window in months is computed by calendar months in Cosmos since DEC-59, and "
-    "the import is not checked against the source tool's numbers"
-)
 
 
 class CumulativeMetric(_MetricBase):

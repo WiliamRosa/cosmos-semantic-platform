@@ -53,7 +53,6 @@ from cosmos_semantic.errors import QueryError
 from cosmos_semantic.expressions import REF_RE, USER_RE
 from cosmos_semantic.interchange import ExportResult, ImportResult
 from cosmos_semantic.spec import (
-    MONTH_WINDOW_IMPORT_REFUSAL,
     RECOMPUTED_WINDOW_AGGS,
     RECOMPUTED_WINDOW_DECISIONS,
     WINDOW_AGGS,
@@ -65,6 +64,7 @@ from cosmos_semantic.spec import (
     offset_grain_problem,
     parse_month_window,
     parse_offset,
+    window_agg_refusal,
     window_parts,
 )
 
@@ -338,6 +338,48 @@ def _trailing_window(window: dict[str, Any]) -> tuple[int, str] | None:
     return window_parts(str(window.get("trailing", "")))
 
 
+def _month_window(window: dict[str, Any]) -> tuple[int | None, str | None]:
+    """``(N, None)`` for a Cube rolling window that reads the calendar months M - (N - 1) to
+    M of each month bucket M, as the Cosmos ``window: N months`` does (DEC-59, DEC-69);
+    ``(None, why)`` for another window with a month interval; ``(None, None)`` otherwise.
+
+    Cube compares the time dimension with the bucket's bounds moved by the intervals: with
+    ``offset: start``, ``time >= start - trailing`` and ``time < start + leading``; with
+    ``offset: end``, ``time > end - trailing`` and ``time <= end + leading``, where ``end`` is
+    the bucket's last instant (``23:59:59.999`` on the month's last day). From a month's first
+    instant, whole months stay whole, so ``offset: start`` with ``leading: 1 month`` and
+    ``trailing: N - 1 month`` (none for one month) is the calendar months. From its last
+    instant, subtracting months clamps the day: April 30 minus 3 months is January 30, so a
+    ``trailing: 3 month`` with ``offset: end`` also reads 31 January for April."""
+    kind = window.get("type")
+    if kind == "to_date":
+        return None, None
+    trailing, leading = window.get("trailing"), window.get("leading")
+    back = parse_month_window(str(trailing)) if trailing is not None else 0
+    ahead = parse_month_window(str(leading)) if leading is not None else 0
+    if not back and not ahead:
+        return None, None
+    if kind not in (None, "fixed"):
+        return None, f"a window of `type: {kind}` is not supported (only `fixed` or `to_date`)"
+    span = "the calendar months M - (N - 1) to M"
+    if window.get("offset", "end") == "start" and ahead == 1 and back is not None:
+        return back + 1, None
+    if window.get("offset", "end") == "end" and back and leading is None:
+        hint = "leading: 1 month" if back == 1 else f"trailing: {back - 1} month, leading: 1 month"
+        return None, (
+            f"Cube subtracts `{trailing}` from the last instant of each month bucket, clamping "
+            f"the day, so where month M - {back} has more days than month M the window also "
+            "reads its last days (30 April minus 3 months is 30 January), while Cosmos "
+            f"combines {span} (DEC-59); written as `{hint}, offset: start`, it reads whole "
+            "months and is imported"
+        )
+    return None, (
+        "the window does not cover the calendar months ending with the row's month: only "
+        "`offset: start` with `leading: 1 month` and `trailing: N - 1 month` (none for one "
+        f"month) reads {span}, as Cosmos's `window: N months` does (DEC-59)"
+    )
+
+
 _SHIFT = re.compile(r"(\d+) (day|week|month|quarter|year)s?")
 
 
@@ -536,14 +578,15 @@ def _measure(cube, model, measure, dims, metrics, warnings, notes) -> bool:
             "does not end on the row's day, as Cosmos windows do; measure skipped"
         )
         return False
-    if (
-        window
-        and window.get("type") != "to_date"
-        and parse_month_window(str(window.get("trailing", ""))) is not None
-    ):
-        # Skipped as a distinct-count window is (DEC-49): Cube's month interval over its buckets
-        # is not checked against the engine's calendar months (DEC-59).
-        warnings.append(f"{where}: {MONTH_WINDOW_IMPORT_REFUSAL}; measure skipped")
+    months, problem = _month_window(window) if window else (None, None)
+    if months is not None and _AGG[kind] in WINDOW_AGGS:
+        problem = None
+    elif months is not None:
+        problem = window_agg_refusal(_AGG[kind], in_months=True)
+    if problem:
+        # Only the windows that read calendar months are imported (DEC-69); the others would
+        # change the metric's numbers.
+        warnings.append(f"{where}: a trailing window in months: {problem}; measure skipped")
         return False
     if window and _AGG[kind] not in WINDOW_AGGS:
         # Cosmos accumulates per-period values, which only sums, counts, minima and maxima
@@ -594,6 +637,14 @@ def _measure(cube, model, measure, dims, metrics, warnings, notes) -> bool:
             # `window: N days` (or `N weeks`).
             count, unit = trailing
             metric["window"] = f"{count} {unit}" if count == 1 else f"{count} {unit}s"
+        elif months is not None:
+            metric["window"] = "1 month" if months == 1 else f"{months} months"
+            warnings.append(
+                f"{where}: read as `window: {metric['window']}`, the calendar months "
+                "M - (N - 1) to M of each month M, as Cube reads them by month; queried by "
+                "month only (Cube also answers other grains, with other windows), and only "
+                "months with data appear"
+            )
         else:
             metric["window"] = str(window.get("trailing", "unbounded"))
             warnings.append(
