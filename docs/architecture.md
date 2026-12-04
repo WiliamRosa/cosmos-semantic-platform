@@ -62,7 +62,7 @@ The planner is the most delicate part of the product, because it is where a numb
 2. **Find the join path:** starting from the model that owns each measure, follow entities to the models of the requested dimensions, across several hops if needed. An ambiguous path is an error, never a silent choice.
 3. **Avoid row multiplication (fan-out):** when measures from different models appear together, each one is aggregated at its own grain, in a subquery, before the results are joined on the shared dimensions. This is the same strategy as MetricFlow.
 4. **Apply policies:** row filters from the user context enter the plan; columns marked as sensitive can only appear aggregated.
-5. **Filter on metric values:** `metric_filters` (such as `{revenue} > 1000`), parsed strictly into comparisons of requested metrics with numbers, keep the rows of the aggregated result that meet them, in an outer `WHERE`; ordering and the limit come after ([filters on metric values](semantic-model.md#filters-on-metric-values)).
+5. **Filter on metric values:** `metric_filters` (such as `{revenue} > 1000`), parsed strictly into comparisons of requested metrics with numbers, keep the rows of the aggregated result that meet them, in an outer `WHERE`; ordering and the limit come after ([filters on metric values](semantic-model.md#filters-on-metric-values)). With `fill_periods`, the aggregates are joined to a series of every period between the bounds of the date filter instead, so periods with no facts are rows too ([periods with no facts](semantic-model.md#periods-with-no-facts)).
 6. **Generate SQL:** SQLGlot turns the plan into the source's dialect, including date truncation per grain.
 7. **Run and cap:** the connector runs the query with configurable row and time limits.
 
@@ -118,6 +118,7 @@ Every answer (REST, MCP and `cosmos query --evidence`) carries an `evidence` env
 | `metrics` | Each metric expanded down to aggregations over model columns, its measures and glossary concepts; for cumulative and offset metrics, a `time` block (below) |
 | `rules` | Business rules used (as filter or value), with owner, effective date, logic and test status |
 | `metric_filters` | Conditions on metric values the request applied after aggregation (`{revenue} > 1000`), each with its metric, operator and value |
+| `filled_periods` | With `fill_periods` only: the time dimension, the grain and the filters whose bounds chose the periods returned |
 | `policies` | Row filters applied, the user context values they used and the CTEs they applied to |
 | `lineage` | Models and joins involved |
 | `sql`, `result` | Generated SQL and its hash; row count and an order-independent result hash |

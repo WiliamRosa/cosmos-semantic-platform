@@ -9,6 +9,23 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Periods with no facts (DEC-72, first slice): a request with `fill_periods: true` (REST
+  `/v1/query` and `/v1/sql`, the MCP tool `query`, `cosmos query --fill-periods` and
+  `cosmos sql --fill-periods`) returns every day, week or month between the bounds of its date
+  filter, including periods with no facts, ordered by period unless `order_by` says otherwise.
+  There, a `count` or `count_distinct` input is 0 and the other inputs are NULL, and ratio and
+  derived metrics are computed from them as over no facts (`average_order_value` is NULL). It
+  needs exactly one dimension, a time dimension at day, week or month grain, and filters on it
+  with a lower bound (`>=`) and an upper bound (`<` or `<=`), or a `BETWEEN`, against ISO dates
+  or `CURRENT_DATE` plus or minus an interval; at most 10,000 periods. Other dimensions, other
+  grains, cumulative metrics (running totals, grain-to-date and rolling windows), offsets and a
+  missing bound are refused with an error that says why. The series is a cross join of a digits
+  CTE, the same on every dialect, LEFT JOINed to the aggregates on the period. The evidence
+  records `filled_periods`. The default is off: the SQL, and `sql_hash`, of every request
+  without it is unchanged (pinned for every reference query on nine dialects). Reference cases
+  A80 to A84 (days, ISO weeks with bounds at the grain, months emptied by a filter with
+  payments from another model, two refusals) and new draws in the cross-database test check
+  the numbers.
 - Console: open a failed or stale reconciliation and run it again (DEC-65). On the Checks
   page, "Details" on a case opens a panel with its latest result, whether it is stale under
   `health.max_age`, the likely causes, the tolerance that applied and the rows that do not
