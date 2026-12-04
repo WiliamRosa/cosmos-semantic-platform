@@ -191,6 +191,18 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- `cosmos export databricks` writes metric view YAML **version 1.1** by default, with the
+  model's metadata (DEC-73): a model's description is the view's `comment`, a dimension's,
+  measure's or metric's description its `comment`, a metric's label its `display_name`, and
+  the labels (preferred and alternative, every language) of the glossary concepts that map to
+  a dimension, measure or metric its `synonyms`, at most 10. Only fields that are set are
+  written; every `expr` is the same string as before, so the numbers do not change. The
+  descriptions-and-labels warning is gone, owners and the glossary concepts that map to no
+  exported member are still warnings. **Behaviour change:** workspaces that do not read 1.1
+  pass `--yaml-version 0.1` (`yaml_version="0.1"` in `export_databricks`), which writes the
+  previous output byte for byte, warnings included. `cosmos import databricks` reads the 1.1
+  export back with its descriptions and labels, and now lists the `synonyms` it does not
+  import in its warning.
 - BigQuery safety guards (DEC-56, from the security review of #100):
   - a BigQuery source that sets both `options.api_endpoint` and `options.credentials_file` is
     refused with an error. Before, the endpoint won silently with anonymous credentials and
