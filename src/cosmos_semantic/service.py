@@ -23,10 +23,12 @@ import re
 import threading
 import time
 import uuid
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+from pydantic import BaseModel, ConfigDict, Field
 
 from cosmos_semantic.catalog import Catalog
 from cosmos_semantic.engine import Engine
@@ -40,6 +42,7 @@ from cosmos_semantic.errors import (
 )
 from cosmos_semantic.evidence import (
     EvidenceBuilder,
+    change_evidence,
     merge_row_filters,
     new_query_id,
     result_hash,
@@ -47,7 +50,14 @@ from cosmos_semantic.evidence import (
 )
 from cosmos_semantic.expressions import describe_filter
 from cosmos_semantic.health import Health
-from cosmos_semantic.planner import CompiledQuery, Filter, Principal, QueryRequest
+from cosmos_semantic.planner import (
+    FILTERS_DESCRIPTION,
+    CompiledQuery,
+    Filter,
+    Principal,
+    QueryRequest,
+)
+from cosmos_semantic.spec import RatioMetric, SimpleMetric
 
 audit_log = logging.getLogger("cosmos.audit")
 log = logging.getLogger(__name__)
@@ -64,6 +74,62 @@ MAX_RECONCILE_DIFF_ROWS = 200
 RECONCILE_MIN_INTERVAL = 60.0
 # A case id as the audit log records it; anything else is recorded as `<invalid>`.
 CASE_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+# Values per dimension `explain_change` returns (DEC-63): the default and the hard maximum.
+# The rest are summed into `other`, so the split still adds up to the change.
+DEFAULT_CHANGE_VALUES = 20
+MAX_CHANGE_VALUES = 100
+# Most dimensions one `explain_change` splits by, and most combinations of their values
+# (rows) read per period; past it the request is refused, never silently cut.
+MAX_CHANGE_DIMENSIONS = 5
+CHANGE_FETCH_CEILING = 10_000
+# Aggregations whose values add up across the values of a dimension, so a change splits
+# exactly into contributions.
+ADDITIVE_AGGS = ("sum", "count")
+
+
+class Period(BaseModel):
+    """A range of days, both included, in the model's time zone."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start: dt.date = Field(description="First day of the period (ISO date), included.")
+    end: dt.date = Field(description="Last day of the period (ISO date), included.")
+
+
+class ChangeRequest(BaseModel):
+    """The body of `POST /v1/explain-change` and the arguments of the `explain_change` tool."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    metric: str = Field(
+        description="A simple metric over a `sum` or `count` measure, or such a measure."
+    )
+    before: Period = Field(description="The period compared against.")
+    after: Period = Field(description="The period whose change is explained.")
+    dimensions: list[str] = Field(
+        description=(
+            "Dimensions to split the change by (`model.dimension`); each gets its own split, "
+            f"which adds up to the total change. At most {MAX_CHANGE_DIMENSIONS}."
+        )
+    )
+    time_dimension: str | None = Field(
+        None,
+        description=(
+            "The time dimension the periods apply to; default: the only time dimension of the "
+            "metric's model."
+        ),
+    )
+    filters: list[str | Filter] = Field([], description=FILTERS_DESCRIPTION)
+    limit: int | None = Field(
+        None,
+        description=(
+            f"Values returned per dimension, largest contribution first (default "
+            f"{DEFAULT_CHANGE_VALUES}, at most {MAX_CHANGE_VALUES}); the rest are summed "
+            "into `other`."
+        ),
+    )
+    as_of: dt.date | None = None
+    rules_as_of: dt.date | None = None
 
 
 def jsonable(value: Any) -> Any:
@@ -98,6 +164,168 @@ def _diff_row(row: dict[str, Any]) -> dict[str, Any]:
     return {
         k: [jsonable(v) for v in value] if k == "key" else jsonable(value)
         for k, value in row.items()
+    }
+
+
+_AGG_REFUSALS = {
+    "avg": "an average does not add up across the values of a dimension",
+    "count_distinct": (
+        "a distinct count does not add up across the values of a dimension: the same item "
+        "can count in several of them"
+    ),
+    "min": "a minimum does not add up across the values of a dimension",
+    "max": "a maximum does not add up across the values of a dimension",
+}
+
+
+def _change_refusal(graph: Any, name: str) -> str | None:
+    """Why the change of ``name`` cannot be split into contributions that add up exactly to
+    it (DEC-63); None when it can: a simple metric over a `sum` or `count` measure, or such a
+    measure."""
+    if name in graph.measure_owner:
+        measure = name
+    elif name in graph.metrics:
+        metric = graph.metrics[name]
+        if isinstance(metric, RatioMetric):
+            return (
+                "a ratio's change does not split into contributions that add up; explain its "
+                f"numerator (`{metric.numerator}`) and denominator (`{metric.denominator}`)"
+            )
+        if not isinstance(metric, SimpleMetric):
+            return (
+                f"it is a {metric.type} metric; only simple metrics over `sum` and `count` "
+                "measures are explained"
+            )
+        measure = metric.measure
+    else:
+        raise QueryError(f"metric `{name}` does not exist")
+    _owner, spec = graph.measure(measure)
+    if spec.agg in ADDITIVE_AGGS:
+        return None
+    return _AGG_REFUSALS.get(spec.agg, f"`{spec.agg}` is not additive")
+
+
+def _exact(value: Any) -> Fraction:
+    """A number as an exact fraction (a float's exact binary value)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise QueryError("the metric returned a value that is not a finite number")
+    return Fraction(value)
+
+
+def _contributions(
+    change: ChangeRequest,
+    plan: dict[str, Any],
+    results: dict[str, dict[str, Any]],
+    whole: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Each dimension's split of the change, from the rows of the two grouped period queries
+    (``results``), in exact arithmetic, so each split adds up to the same change to the last
+    digit; and the periods' values from the two ungrouped queries (``whole``), exactly as
+    `query` returns them, which the evidence checks the splits against."""
+    dims = [c for c in results["before"]["columns"] if c["kind"] == "dimension"]
+    metric_col = next(c["name"] for c in results["before"]["columns"] if c["kind"] == "metric")
+    integral = True
+    # Per period: combination of dimension values -> exact metric value.
+    grids: dict[str, dict[tuple[Any, ...], Fraction]] = {}
+    for side, result in results.items():
+        grid: dict[tuple[Any, ...], Fraction] = {}
+        for row in result["rows"]:
+            raw = row[metric_col]
+            # No value: a sum whose metric filter kept no row is NULL, a count 0. Not present.
+            if raw is None or (plan["agg"] == "count" and raw == 0):
+                continue
+            integral = integral and isinstance(raw, int)
+            key = tuple(row[d["name"]] for d in dims)
+            grid[key] = grid.get(key, Fraction(0)) + _exact(raw)
+        grids[side] = grid
+    values: dict[str, Any] = {}
+    for side, result in whole.items():
+        rows = result["rows"]
+        values[side] = rows[0][metric_col] if rows else None
+        integral = integral and (values[side] is None or isinstance(values[side], int))
+
+    def out(value: Fraction) -> int | float:
+        return int(value) if integral and value.denominator == 1 else float(value)
+
+    exact_total = {side: _exact(v) if v is not None else Fraction(0) for side, v in values.items()}
+    total_change = exact_total["after"] - exact_total["before"]
+
+    def share(part: Fraction, of: Fraction) -> float | None:
+        return float(part / of) if of else None
+
+    limit = plan["limit"]
+    breakdowns = []
+    for i, dim in enumerate(dims):
+        split: dict[str, dict[Any, Fraction]] = {"before": {}, "after": {}}
+        for side, grid in grids.items():
+            for key, value in grid.items():
+                split[side][key[i]] = split[side].get(key[i], Fraction(0)) + value
+        items = []
+        for value in set(split["before"]) | set(split["after"]):
+            before = split["before"].get(value, Fraction(0))
+            after = split["after"].get(value, Fraction(0))
+            items.append((value, before, after, after - before))
+        # Largest absolute contribution first; ties by value (nulls last), the same everywhere.
+        items.sort(key=lambda t: (-abs(t[3]), t[0] is None, str(t[0])))
+        kept, rest = items[:limit], items[limit:]
+        other = None
+        if rest:
+            before = sum((t[1] for t in rest), Fraction(0))
+            after = sum((t[2] for t in rest), Fraction(0))
+            other = {
+                "values": len(rest),
+                "before": out(before),
+                "after": out(after),
+                "change": out(after - before),
+                "share_of_change": share(after - before, total_change),
+            }
+        breakdowns.append(
+            {
+                "dimension": dim["member"],
+                "values": [
+                    {
+                        "value": jsonable(value),
+                        "before": out(before),
+                        "after": out(after),
+                        "change": out(delta),
+                        "share_of_change": share(delta, total_change),
+                        "present_in": [
+                            side for side in ("before", "after") if value in split[side]
+                        ],
+                    }
+                    for value, before, after, delta in kept
+                ],
+                "other": other,
+                "value_count": len(items),
+                # Exact sums, for the evidence check; not returned.
+                "_changes": [t[3] for t in items],
+            }
+        )
+    evidence = change_evidence(
+        {side: r["evidence"] for side, r in results.items()},
+        {side: r["evidence"] for side, r in whole.items()},
+        totals=exact_total,
+        splits={b["dimension"]: b.pop("_changes") for b in breakdowns},
+        integral=integral,
+    )
+    return {
+        "metric": change.metric,
+        "time_dimension": plan["time_dimension"],
+        "before": {
+            "start": change.before.start.isoformat(),
+            "end": change.before.end.isoformat(),
+            "value": values["before"],
+        },
+        "after": {
+            "start": change.after.start.isoformat(),
+            "end": change.after.end.isoformat(),
+            "value": values["after"],
+        },
+        "change": out(total_change),
+        "relative_change": share(total_change, exact_total["before"]),
+        "limit": limit,
+        "breakdowns": breakdowns,
+        "evidence": evidence,
     }
 
 
@@ -160,6 +388,10 @@ class SemanticService:
         # runs log and the time each case last ran.
         self._reconcile_lock = threading.Lock()
         self._last_reconciled: dict[str, float] = {}
+        # The latest report of each case run through the API or MCP, row diff included (at
+        # most MAX_RECONCILE_DIFF_ROWS rows), for the console's detail panel (DEC-65). Kept in
+        # memory only: the runs log, which every authenticated user reads, holds a summary.
+        self.reconcile_reports: dict[str, dict[str, Any]] = {}
         if reconcile_min_interval is None:
             raw = os.environ.get("COSMOS_RECONCILE_MIN_INTERVAL")
             try:
@@ -300,6 +532,143 @@ class SemanticService:
             "truncated": len(pairs) > limit or beyond_ceiling,
             "limit": limit,
             "evidence": evidence,
+        }
+
+    # -- explain_change (DEC-63) -------------------------------------------------
+
+    def explain_change(self, change: ChangeRequest, principal: Principal) -> dict[str, Any]:
+        """Why a number changed: the metric in two periods, split by the values of each
+        requested dimension and ranked by contribution (the absolute change), largest first.
+
+        The numbers are four ordinary queries (`query`), with the same filters, the caller's
+        row filters and their own evidence and audit records: per period, the metric grouped
+        by all the dimensions, from which each dimension's split is summed, and the metric
+        alone, which gives the period's value exactly as `query` returns it. ``as_of`` is
+        resolved once and pinned in all four. Only simple metrics over `sum` and `count`
+        measures (and such measures) are explained, so the contributions of each dimension add
+        up to the total change; any other metric is refused with the reason. The evidence
+        checks that sum against the independent totals (``contributions_sum_to_total``); a
+        mismatch marks the check failed and adds a caveat. A value present in one period only
+        counts as zero in the other; a group whose metric is NULL, or a count of 0 (no row a
+        metric's filter keeps), is not present."""
+        started = time.perf_counter()
+        context: dict[str, Any] = {
+            "request": change.model_dump(mode="json", exclude_defaults=True),
+            "principal": principal,
+        }
+        try:
+            plan = self._plan_change(change)
+        except CosmosError as exc:
+            self._audit(context, error=exc, event="explain_change")
+            raise
+        periods = {"before": change.before, "after": change.after}
+
+        def request(period: Period, grid: bool, as_of: dt.date | None) -> QueryRequest:
+            return QueryRequest(
+                metrics=[change.metric],
+                dimensions=plan["dimensions"] if grid else [],
+                filters=[
+                    *change.filters,
+                    Filter(dimension=plan["day"], op=">=", value=period.start.isoformat()),
+                    Filter(dimension=plan["day"], op="<=", value=period.end.isoformat()),
+                ],
+                # One row more than the ceiling tells whether the grid was cut.
+                limit=CHANGE_FETCH_CEILING + 1 if grid else None,
+                as_of=as_of,
+                rules_as_of=change.rules_as_of,
+            )
+
+        # Every failure from here on is recorded once as an `explain_change` error, besides the
+        # `query` record `compile` or `query` writes for an error of its own.
+        try:
+            # "Today" is resolved once, so the four queries read the same reference date.
+            as_of = change.as_of
+            if as_of is None:
+                as_of = self.compile(request(change.before, True, None), principal).as_of
+            grids = {side: request(p, True, as_of) for side, p in periods.items()}
+            totals = {side: request(p, False, as_of) for side, p in periods.items()}
+            # Compiled first: a split that counts a row in several values is refused before
+            # any query runs, since its contributions would not add up to the change.
+            for grid in grids.values():
+                fanned = self.compile(grid, principal).trace.one_to_many
+                if fanned:
+                    raise QueryError(
+                        f"`{fanned[0]['via']}` relates each `{fanned[0]['base']}` row to "
+                        "several values, so the contributions would not add up to the change; "
+                        "split by a dimension each row has one value of"
+                    )
+            results = {side: self.query(grid, principal) for side, grid in grids.items()}
+            if any(r["row_count"] > CHANGE_FETCH_CEILING for r in results.values()):
+                raise QueryError(
+                    f"the dimensions have more than {CHANGE_FETCH_CEILING} combinations of "
+                    "values in a period; use fewer dimensions or narrow the filters"
+                )
+            whole = {side: self.query(total, principal) for side, total in totals.items()}
+            answer = _contributions(change, plan, results, whole)
+        except CosmosError as exc:
+            self._audit(context, error=exc, event="explain_change")
+            raise
+        # One record of the answer, pointing at the four `query` records it is made of.
+        self._audit(
+            context,
+            evidence=answer["evidence"],
+            ms=time.perf_counter() - started,
+            event="explain_change",
+        )
+        return answer
+
+    def _plan_change(self, change: ChangeRequest) -> dict[str, Any]:
+        """Checks an `explain_change` request against the model: the metric can be split, the
+        periods are ranges, the dimensions exist and are not time dimensions. Returns the
+        measure's aggregation, the time dimension (by day) and the dimensions."""
+        g = self.engine.graph
+        name = change.metric
+        reason = _change_refusal(g, name)
+        if reason:
+            raise QueryError(f"`{name}` cannot be split into contributions: {reason}")
+        measure = name if name in g.measure_owner else g.metrics[name].measure
+        owner, spec = g.measure(measure)
+        for side, period in (("before", change.before), ("after", change.after)):
+            if period.start > period.end:
+                raise QueryError(f"`{side}` starts after it ends")
+        if change.limit is not None and change.limit < 1:
+            raise QueryError("limit must be at least 1")
+        if not change.dimensions:
+            raise QueryError("name at least one dimension to split the change by")
+        if len(change.dimensions) > MAX_CHANGE_DIMENSIONS:
+            raise QueryError(f"split by at most {MAX_CHANGE_DIMENSIONS} dimensions")
+        if change.time_dimension is None:
+            times = [d.name for d in owner.dimensions.values() if d.type == "time"]
+            if len(times) != 1:
+                options = ", ".join(f"`{owner.name}.{t}`" for t in times) or "none"
+                raise QueryError(
+                    f"`{owner.name}` has {len(times)} time dimensions ({options}); "
+                    "name the `time_dimension` the periods apply to"
+                )
+            time_ref = g.resolve_dimension(f"{owner.name}.{times[0]}")
+        else:
+            time_ref = g.resolve_dimension(change.time_dimension)
+            if g.dimension(time_ref).type != "time":
+                raise QueryError(f"`{change.time_dimension}` is not a time dimension")
+            if time_ref.grain:
+                raise QueryError("name the time dimension without a grain; periods are days")
+        seen: set[tuple[str, str]] = set()
+        for dimension in change.dimensions:
+            ref = g.resolve_dimension(dimension)
+            if g.dimension(ref).type == "time":
+                raise QueryError(
+                    f"`{dimension}` is a time dimension: the two periods never share its "
+                    "values; split by a categorical or boolean dimension"
+                )
+            if (ref.model, ref.name) in seen:
+                raise QueryError(f"`{dimension}` is named twice")
+            seen.add((ref.model, ref.name))
+        return {
+            "agg": spec.agg,
+            "time_dimension": f"{time_ref.model}.{time_ref.name}",
+            "day": f"{time_ref.model}.{time_ref.name}__day",
+            "dimensions": list(change.dimensions),
+            "limit": min(change.limit or DEFAULT_CHANGE_VALUES, MAX_CHANGE_VALUES),
         }
 
     def _time_range(
@@ -468,6 +837,9 @@ class SemanticService:
                         f"seconds ago; try again in {wait} seconds"
                     )
                 self._last_reconciled[case.id] = now
+                # This run replaces the kept report, even when it errors: without a runs log
+                # nothing else would tell the console that an older report is out of date.
+                self.reconcile_reports.pop(case.id, None)
                 run = run_checks(
                     graph,
                     model_hash=self.evidence.model_hash,
@@ -526,6 +898,21 @@ class SemanticService:
             },
         }
         self._audit(context, evidence=evidence, ms=time.perf_counter() - started, event="reconcile")
+        self.reconcile_reports[case.id] = {
+            "run_id": run["run_id"],
+            "at": run["at"],
+            # What the console checks before showing it to another viewer (DEC-65).
+            "cases_hash": cases_hash,
+            "dialect": compiled.dialect,
+            "status": report["status"],
+            "rows": report["rows"],
+            "totals": report["totals"],
+            "tolerance": report["tolerance"],
+            "causes": report["causes"],
+            "diff": [_diff_row(row) for row in diff[:MAX_RECONCILE_DIFF_ROWS]],
+            "diff_truncated": report["diff_truncated"] or len(diff) > MAX_RECONCILE_DIFF_ROWS,
+            "tolerated": [_diff_row(row) for row in report["tolerated"]],
+        }
         metric = report["metric"]
         try:
             states = self.health.states()
@@ -713,8 +1100,12 @@ class SemanticService:
             "model_hash": self.evidence.model_hash,
             "sql": compiled.sql if compiled else None,
             "sql_hash": sql_hash(compiled.sql) if compiled else None,
-            "result_hash": evidence["result"]["hash"] if evidence else None,
-            "row_count": evidence["result"]["row_count"] if evidence else None,
+            "result_hash": evidence["result"]["hash"]
+            if evidence and "result" in evidence
+            else None,
+            "row_count": evidence["result"]["row_count"]
+            if evidence and "result" in evidence
+            else None,
             "rules": [r["name"] for r in evidence["rules"]] if evidence else [],
             "duration_ms": round(ms * 1000, 1) if ms is not None else None,
             "outcome": "error" if error else "ok",
@@ -722,6 +1113,10 @@ class SemanticService:
         }
         if evidence and evidence.get("reconcile_id"):
             record["reconcile_id"] = evidence["reconcile_id"]
+        if evidence and evidence.get("query_ids"):
+            # An `explain_change` answer (DEC-63): the `query` records of its four queries.
+            record["query_ids"] = evidence["query_ids"]
+            record["data_source"] = evidence["data_source"]["name"]
         line = json.dumps(record, ensure_ascii=False, default=str)
         audit_log.info(line)
         if self.audit_path is not None:

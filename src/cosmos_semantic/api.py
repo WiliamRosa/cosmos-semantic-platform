@@ -28,7 +28,7 @@ from cosmos_semantic.errors import (
 )
 from cosmos_semantic.evidence import engine_version
 from cosmos_semantic.planner import FILTERS_DESCRIPTION, Filter, Principal, QueryRequest
-from cosmos_semantic.service import SemanticService
+from cosmos_semantic.service import ChangeRequest, SemanticService
 
 _STATUS = {
     AuthError: 401,
@@ -239,6 +239,16 @@ def create_app(
     def query(request: QueryRequest, user: User) -> dict[str, Any]:
         return service.query(request, user)
 
+    @app.post(
+        "/v1/explain-change",
+        summary=(
+            "Why a number changed: a metric in two periods, the change split by each "
+            "dimension's values and ranked by contribution"
+        ),
+    )
+    def explain_change(body: ChangeRequest, user: User) -> dict[str, Any]:
+        return service.explain_change(body, user)
+
     @app.get("/v1/reconcile", summary="The declared reconciliation cases (id and title)")
     def reconcile_cases(_user: User) -> dict[str, Any]:
         return service.reconcile_cases()
@@ -340,6 +350,16 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> None:
     @app.get("/v1/console/runs", summary="Console: check runs (rule tests, reconciliations)")
     def console_runs(_user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
         return console.runs(limit=min(limit, 500), offset=offset)
+
+    @app.get(
+        "/v1/console/reconciliations/{case}",
+        summary=(
+            "Console: one reconciliation case, its latest result and stored report "
+            "(rows that do not match, causes, tolerance)"
+        ),
+    )
+    def console_reconciliation(case: str, user: User) -> dict[str, Any]:
+        return console.reconciliation(case, user)
 
     if (CONSOLE_DIST / "index.html").exists():
         app.mount("/console", _console_files(), name="console")

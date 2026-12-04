@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import uuid
+from fractions import Fraction
 from functools import cached_property
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
@@ -446,6 +447,82 @@ class EvidenceBuilder:
             running = {"min": "running minimum", "max": "running maximum"}.get(agg, "running total")
             return f"{running} of {inner} within each {period}"
         return name
+
+
+CONTRIBUTION_CAVEAT = (
+    "Each split adds up to the total change: a value present in one period only counts as "
+    "zero in the other, and values past the limit are summed into `other`."
+)
+# How far a split's sum may be from the change of the independent totals when the metric's
+# values are floats (summed in a different order by the database), relative to the larger of
+# the two periods' values. Integers must match exactly.
+CONTRIBUTION_REL_TOLERANCE = 1e-9
+
+
+def change_evidence(
+    grids: dict[str, dict[str, Any]],
+    totals_evidence: dict[str, dict[str, Any]],
+    *,
+    totals: dict[str, Fraction],
+    splits: dict[str, list[Fraction]],
+    integral: bool,
+) -> dict[str, Any]:
+    """The evidence of an `explain_change` answer (DEC-63): the envelopes of its four queries
+    (each a `query` envelope, replayable by its `query_id`): per period, the metric grouped by
+    the dimensions (``grids``) and the metric alone (``totals_evidence``, whose values are
+    ``totals``).
+
+    ``contributions_sum_to_total`` checks, for every dimension, that the contributions of all
+    its values (``splits``, exact) add up to the change of the independent totals: exactly for
+    integers, within ``CONTRIBUTION_REL_TOLERANCE`` of the larger period value for floats. A
+    mismatch is not refused: the check fails and a caveat names the dimensions."""
+    total_change = totals["after"] - totals["before"]
+    tolerance = 0.0 if integral else CONTRIBUTION_REL_TOLERANCE
+    allowed = Fraction(tolerance) * max(abs(totals["before"]), abs(totals["after"]))
+    by_dimension = {}
+    for dim, changes in splits.items():
+        summed = sum(changes, Fraction(0))
+        by_dimension[dim] = {
+            "sum": int(summed) if integral else float(summed),
+            "passed": abs(summed - total_change) <= allowed,
+        }
+    passed = all(d["passed"] for d in by_dimension.values())
+    queries = {
+        "before": grids["before"],
+        "after": grids["after"],
+        "before_total": totals_evidence["before"],
+        "after_total": totals_evidence["after"],
+    }
+    caveats = [CONTRIBUTION_CAVEAT]
+    for envelope in queries.values():
+        caveats += [c for c in envelope["caveats"] if c not in caveats]
+    if not passed:
+        failed = ", ".join(f"`{d}`" for d, c in by_dimension.items() if not c["passed"])
+        caveats.append(
+            f"The contributions of {failed} do not add up to the change of the periods' "
+            "totals; the split does not fully explain the change."
+        )
+    first = grids["before"]
+    return {
+        "query_ids": {side: envelope["query_id"] for side, envelope in queries.items()},
+        "model_hash": first["model_hash"],
+        "as_of": first["as_of"],
+        "rules_as_of": first["rules_as_of"],
+        "data_source": first["data_source"],
+        "metric": first["metrics"][0],
+        "rules": first["rules"],
+        "policies": first["policies"],
+        "checks": {
+            "contributions_sum_to_total": passed,
+            "contributions": {
+                "total_change": int(total_change) if integral else float(total_change),
+                "relative_tolerance": tolerance,
+                "by_dimension": by_dimension,
+            },
+        },
+        "queries": queries,
+        "caveats": caveats,
+    }
 
 
 def merge_row_filters(applied: list[dict[str, Any]]) -> list[dict[str, Any]]:
