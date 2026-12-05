@@ -286,6 +286,109 @@ class Console:
         ]
         return {"items": items}
 
+    @cached_property
+    def _metrics_by_model(self) -> dict[str, list[str]]:
+        """The metrics each model feeds: those that read one of its measures, directly or
+        through other metrics (ratios, derived, cumulative and offset metrics)."""
+        from cosmos_semantic.impact import DependencyGraph
+
+        deps = DependencyGraph(self.graph).dependents
+        out: dict[str, list[str]] = {}
+        for model in self.graph.models:
+            seen: set[str] = set()
+            stack = [f"measure:{m}" for m, o in self.graph.measure_owner.items() if o == model]
+            while stack:
+                for user in deps.get(stack.pop(), ()):
+                    if user.startswith("metric:") and user not in seen:
+                        seen.add(user)
+                        stack.append(user)
+            out[model] = [m for m in self.graph.metrics if f"metric:{m}" in seen]
+        return out
+
+    def model_map(self, principal: Principal) -> dict[str, Any]:
+        """Models as boxes and joins as lines, for the model map (metadata only, no values).
+
+        Each model carries its measures, the metrics it feeds and the business rules bound to
+        it, each with its health, plus whether it holds personal or sensitive dimensions and
+        whether row filters guard it. The row filter expressions are shown to admins only."""
+        from cosmos_semantic.knowledge import owner_of
+
+        g = self.graph
+        health = self._health()
+        admin = self.is_admin(principal)
+        labels: dict[str, dict[str, str]] = {}
+        for concept in g.project.glossary:
+            if concept.maps_to:
+                labels.setdefault(concept.maps_to, dict(concept.pref_label))
+
+        def state(member: str) -> dict[str, Any]:
+            item = health.get(member, {"state": "unchecked", "reasons": []})
+            return {"state": item["state"], "reasons": item["reasons"]}
+
+        models = []
+        for name, node in g.models.items():
+            spec = node.spec
+            keys = [e.name for e in node.entities.values() if e.type in ("primary", "unique")]
+            label = labels.get(f"model:{name}") or next(
+                (labels[f"entity:{k}"] for k in keys if f"entity:{k}" in labels), None
+            )
+            measures = [
+                {"name": m, "agg": measure.agg, "description": measure.description}
+                | state(f"measure:{m}")
+                for m, measure in node.measures.items()
+            ]
+            metrics = [
+                {
+                    "name": m,
+                    "type": g.metrics[m].type,
+                    "description": g.metrics[m].description,
+                }
+                | state(f"metric:{m}")
+                for m in self._metrics_by_model[name]
+            ]
+            rules = [
+                {"name": r, "kind": rule.kind, "description": rule.description} | state(f"rule:{r}")
+                for r, rule in g.rules.items()
+                if name in g.rule_models.get(r, [])
+            ]
+            levels = {d.sensitivity for d in node.dimensions.values() if d.sensitivity}
+            item: dict[str, Any] = {
+                "name": name,
+                "label": label,
+                "description": spec.description,
+                "table": spec.table,
+                "data_source": spec.data_source,
+                "owner": owner_of(g, f"model:{name}"),
+                # Rules bound to the model appear as dimensions too; they are counted as rules.
+                "dimensions": sum(1 for d in node.dimensions if d not in g.rules),
+                "measures": measures,
+                "metrics": metrics,
+                "rules": rules,
+                "personal_data": "personal" in levels,
+                "sensitive_data": "sensitive" in levels,
+                "row_filters": bool(spec.row_filters),
+                "state": _worst(*(x["state"] for x in metrics + measures + rules)),
+            }
+            if admin and spec.row_filters:
+                item["row_filter_rules"] = [
+                    {"name": f.name, "filter": f.filter} for f in spec.row_filters
+                ]
+            models.append(item)
+        joins = [
+            {
+                "from": e.source,
+                "to": e.target,
+                # The compiler only infers many-to-one joins: a foreign key to a primary or
+                # unique key, so each `from` row matches at most one `to` row.
+                "relationship": "many_to_one",
+                "entity": e.entity,
+                "keys": [{"from": e.source_expr, "to": e.target_expr}],
+            }
+            for edges in g.edges.values()
+            for e in edges
+        ]
+        return {"models": models, "joins": joins, "viewer": {"admin": admin}}
+
     def member(self, member_id: str, principal: Principal) -> dict[str, Any]:
         from cosmos_semantic.impact import analyze
 
