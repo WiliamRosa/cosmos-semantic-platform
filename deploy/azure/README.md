@@ -91,6 +91,26 @@ az group delete --name rg-cosmos-semantic-appdef --yes
 # plus the managed resource group an instance created, named after the instance (rg-cosmos-semantic-demo-<timestamp> or similar)
 ```
 
+## Offline checks of the package
+
+`tests/test_azure_package.py` checks the rules Partner Center certification enforced on this package, on every CI build, with no Azure account (DEC-70). Run it alone with:
+
+```bash
+uv run pytest tests/test_azure_package.py -q
+```
+
+It reads `createUiDefinition.json` as JSON and `main.bicep` as text, and fails when:
+
+- a `Microsoft.Common.TextBox` has no `constraints.validations` entry with a `regex`, even when the box is optional (the failure fixed in #138);
+- a TextBox puts `regex` or `validationMessage` directly under `constraints` instead of in `constraints.validations` entries with `regex` and `message` (fixed in #137);
+- a validation `message` is missing or empty, or a `regex` is empty, does not compile, uses syntax only Python understands (`(?P<...>)`, `\A`, `\Z`, inline flags), or has a top-level alternative not anchored with `^` and `$`;
+- an optional TextBox's `defaultValue` does not match its own regex;
+- two elements of the same step share a name;
+- a wizard output is not a `param` of `main.bicep`, or refers to a step or element that does not exist;
+- a `main.bicep` parameter without a default value is not supplied by a wizard output. Parameters with a default (`containerImage`, `registryServer`, ...) may be left out of the wizard on purpose: the publisher fixes them.
+
+These are offline approximations of the arm-ttk tests, not a replacement for them: a change to the wizard still needs the private Service Catalog test in step 4 before a Partner Center submission.
+
 ## 5. Package for Partner Center
 
 A Managed Application package is a `.zip` of exactly these two files at its root:

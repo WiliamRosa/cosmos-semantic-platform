@@ -208,6 +208,36 @@ const en = {
   "health.outcome.fail": "Diverges",
   "health.outcome.error": "Error",
   "health.outcome.skipped": "Skipped",
+  "health.details": "Details",
+  "health.detail.close": "Close",
+  "health.detail.latest": "Latest result",
+  "health.detail.stale": "Stale: older than {max_age}",
+  "health.detail.never": "This case has not run yet.",
+  "health.detail.tolerance": "Tolerance",
+  "health.detail.tolerance.metric": "declared by the metric",
+  "health.detail.tolerance.default": "default",
+  "health.detail.totals": "Totals",
+  "health.detail.governed": "Governed",
+  "health.detail.legacy": "Legacy",
+  "health.detail.rows": "Rows that do not match",
+  "health.detail.side": "Side",
+  "health.detail.side.both": "Both differ",
+  "health.detail.side.only_in_cosmos": "Only governed",
+  "health.detail.side.only_in_legacy": "Only legacy",
+  "health.detail.noRows": "Every row matches.",
+  "health.detail.truncated": "Showing the first {n} rows that do not match.",
+  "health.detail.withheld.not_kept":
+    "The rows are kept from runs through the API or MCP since the server started. Run the case again to see them.",
+  "health.detail.withheld.superseded":
+    "The latest result comes from a run whose rows were not kept. Run the case again to see them.",
+  "health.detail.withheld.case_changed": "The case changed since its last run. Run it again to see the rows.",
+  "health.detail.withheld.personal_data": "The rows are keyed by personal data; only console admins see them.",
+  "health.detail.withheld.row_filters":
+    "Row filters apply to this case; its rows are not shown in the console (run `cosmos check` as an operator).",
+  "health.detail.withheld.policy": "Your access policies do not allow this case's rows.",
+  "health.detail.runNow": "Run now",
+  "health.detail.running": "Running…",
+  "health.detail.ran": "Ran just now.",
   "usage.title": "Usage and estimated cost",
   "usage.lead": "From the audit log; costs use the rates in connections.yml and are estimates.",
   "usage.forbidden": "Only console admins (COSMOS_CONSOLE_ADMINS) see usage per person.",
@@ -272,6 +302,156 @@ const en = {
   "welcome.step2": "Open an audited answer and the evidence behind it",
   "welcome.step3": "Explore a business process as a graph colored by health",
   "welcome.dismiss": "Dismiss",
+  "model.nav": "Model map",
+  "model.title": "Model map",
+  "model.lead":
+    "Each data model as a box and each join as a line: what every model holds, the metrics it feeds and the business rules that apply to it.",
+  "model.legend":
+    "Lines point from many to one: many orders belong to one customer. Colors show the health of what a model feeds; click a box for its details.",
+  "model.pick": "Select a model on the map or in the list below to see its metrics, measures and rules.",
+  "model.empty": "The model declares no data models yet.",
+  "model.manyToOne": "many → one",
+  "model.dimension": "dimension",
+  "model.dimensions": "dimensions",
+  "model.measure": "measure",
+  "model.measures": "measures",
+  "model.metric": "metric",
+  "model.metrics": "metrics",
+  "model.rule": "rule",
+  "model.rules": "rules",
+  "model.metricsTitle": "Metrics it feeds",
+  "model.measuresTitle": "Measures",
+  "model.rulesTitle": "Business rules",
+  "model.noMetrics": "No metric reads this model yet.",
+  "model.noMeasures": "No measures.",
+  "model.noRules": "No business rule applies to it.",
+  "model.table": "Table",
+  "model.source": "Data source",
+  "model.defaultSource": "Default",
+  "model.personal": "Personal data",
+  "model.personalHint": "Holds personal data (LGPD): AI agents never receive its values.",
+  "model.sensitive": "Sensitive data",
+  "model.sensitiveHint": "Holds sensitive personal data (LGPD): AI agents never receive its values.",
+  "model.rowFilters": "Row filters",
+  "model.rowFiltersHint": "Each user sees only the rows their row filters allow.",
+  "model.joins": "Joins",
+  "model.joinTo": "{to}, by {keys}",
+  "model.joinedBy": "Joined by {from}",
+  "model.list": "All models",
+  "model.colModel": "Model",
+  "model.colContents": "Contents",
+  "model.colJoins": "Joins to",
+  "model.colProtection": "Data protection",
+  "model.show": "Show details",
+  // Get started page (app/start): keep these together.
+  "nav.start": "Get started",
+  "start.title": "Get started",
+  "start.lead":
+    "What this server already has, and the next step for each part. Everything here is read from the running server; nothing is changed.",
+  "start.checklist": "Checklist",
+  "start.progress": "{done} of {total} done",
+  "start.status.done": "Done",
+  "start.status.todo": "To do",
+  "start.status.unavailable": "Not available",
+  "start.docs": "Read the docs",
+  "start.openExplore": "Open the Query explorer",
+  "start.openCatalog": "Open the Catalog",
+  "start.connectBelow": "See Connect an agent",
+  "start.step.data_source": "Connect a data source",
+  "start.step.model": "Load a semantic model",
+  "start.step.identity": "Set up sign-in",
+  "start.step.first_answer": "Get a first audited answer",
+  "start.step.agent_connected": "Connect an AI agent",
+  "start.step.checks": "Record a check run",
+  "start.step.ownership": "Give every metric an owner and a description",
+  "start.code.data_source.no_source": "No data source in `connections.yml`.",
+  "start.code.data_source.no_default": "{sources} data sources, and none is the `default`.",
+  "start.code.data_source.file_missing": "The DuckDB file of `{source}` does not exist.",
+  "start.code.data_source.demo_data":
+    "You are on the demo data (`{source}`, DuckDB). Connect your own database.",
+  "start.code.data_source.not_verified":
+    "`{source}` ({type}) is configured, but no answer or check run has used it yet.",
+  "start.code.data_source.connected": "`{source}` ({type}) is connected.",
+  "start.code.model.loaded": "{models} models, {metrics} metrics and {rules} business rules.",
+  "start.code.model.no_metrics": "{models} models, but no metrics yet.",
+  "start.code.identity.oidc": "Sign-in through your identity provider: {issuer}",
+  "start.code.identity.api_keys": "Development API keys (`COSMOS_DEV_API_KEYS`).",
+  "start.code.identity.anonymous":
+    "Anyone who reaches this server can use it (`--allow-anonymous`).",
+  "start.code.identity.not_configured": "No sign-in is configured.",
+  "start.code.first_answer.answered": "{answers} audited answers.",
+  "start.code.first_answer.no_answers": "No audited answer yet.",
+  "start.code.first_answer.no_audit_log":
+    "The audit log is off (`COSMOS_AUDIT_LOG` is not set).",
+  "start.code.agent_connected.agent_answered": "{answers} answers to AI agents over MCP.",
+  "start.code.agent_connected.no_agent_answers": "No agent has asked over MCP yet.",
+  "start.code.agent_connected.no_audit_log":
+    "The audit log is off (`COSMOS_AUDIT_LOG` is not set).",
+  "start.code.checks.checked": "{runs} check runs recorded.",
+  "start.code.checks.no_runs": "No `cosmos check` run recorded yet.",
+  "start.code.checks.no_runs_log":
+    "Check runs are not recorded (`COSMOS_RUNS_LOG` is not set).",
+  "start.code.ownership.owned": "All {metrics} metrics have an owner and a description.",
+  "start.code.ownership.missing_owners":
+    "{complete} of {metrics} metrics have both an owner and a description.",
+  "start.how.data_source.no_source":
+    "Add a source to `connections.yml` and restart `cosmos serve`.",
+  "start.how.data_source.no_default":
+    "Set `default:` in `connections.yml` and restart `cosmos serve`.",
+  "start.how.data_source.file_missing":
+    "Load sample data with `cosmos demo-data`, or point `path` at your DuckDB file.",
+  "start.how.data_source.demo_data":
+    "Add your database to `connections.yml` (credentials from environment variables), then draft a model of it with `cosmos bootstrap`.",
+  "start.how.data_source.not_verified":
+    "Ask for a metric in the Query explorer, or run `cosmos check`.",
+  "start.how.model.no_metrics":
+    "Draft metrics from your tables with `cosmos bootstrap`, review the YAML and restart `cosmos serve`.",
+  "start.how.identity.api_keys":
+    "Fine for a pilot. For production, set `COSMOS_OIDC_ISSUER` and `COSMOS_OIDC_AUDIENCE` (Microsoft Entra ID or another OIDC provider).",
+  "start.how.identity.anonymous":
+    "Outside a demo, set `COSMOS_OIDC_ISSUER` and `COSMOS_OIDC_AUDIENCE` and restart without `--allow-anonymous`.",
+  "start.how.identity.not_configured":
+    "Set `COSMOS_OIDC_ISSUER` and `COSMOS_OIDC_AUDIENCE`, or `COSMOS_DEV_API_KEYS` for a pilot.",
+  "start.how.first_answer.no_answers": "Ask for a metric in the Query explorer.",
+  "start.how.first_answer.no_audit_log":
+    "Set `COSMOS_AUDIT_LOG=audit.jsonl` and restart `cosmos serve`.",
+  "start.how.agent_connected.no_agent_answers":
+    "Connect an agent with the settings below and ask it a question.",
+  "start.how.agent_connected.no_audit_log":
+    "Set `COSMOS_AUDIT_LOG=audit.jsonl` and restart `cosmos serve`.",
+  "start.how.checks.no_runs":
+    "Run `cosmos check --cases reconciliations.yml --log runs.jsonl` in CI or cron.",
+  "start.how.checks.no_runs_log":
+    "Set `COSMOS_RUNS_LOG=runs.jsonl` and run `cosmos check --log runs.jsonl`.",
+  "start.how.ownership.missing_owners":
+    "Add `owner` and `description` to each metric in the model; the Catalog shows which ones lack them.",
+  "start.connect.title": "Connect an agent",
+  "start.connect.lead":
+    "Point an AI agent or an application at this server. Each call runs as the user who owns the token, with their row filters, and is audited.",
+  "start.connect.clients": "Clients",
+  "start.auth.header":
+    "Send `Authorization: Bearer <token>`, with a token from your identity provider or a development API key. Keep real tokens out of shared files.",
+  "start.auth.anonymous":
+    "This server runs with `--allow-anonymous`, so no header is needed yet. Add it once sign-in is configured.",
+  "start.noMcp": "This server does not serve MCP. Start it with `cosmos serve` to connect agents.",
+  "start.demo":
+    "In the live demo the addresses point at an example server. Run `cosmos serve` to get yours.",
+  "start.tab.claude": "Claude",
+  "start.tab.vscode": "VS Code + GitHub Copilot",
+  "start.tab.foundry": "Azure AI Foundry",
+  "start.tab.rest": "REST",
+  "start.claude.code": "Claude Code: add the server from a terminal.",
+  "start.claude.desktop":
+    "Claude Desktop and claude.ai: in Settings, Connectors, add a custom connector with this URL. Claude finds your identity provider through `/.well-known/oauth-protected-resource` and signs you in; see Claude's docs for the providers it supports.",
+  "start.vscode.help":
+    "Save as `.vscode/mcp.json` in your workspace. VS Code asks for the token once and keeps it out of the file. Use the tools from Copilot Chat in agent mode.",
+  "start.foundry.help":
+    "Add an MCP tool to your agent with these values, and pass the header when the agent runs. Field names differ between the portal and the SDKs; see the Azure AI Foundry docs.",
+  "start.rest.help":
+    "List what you can ask for, then ask for a metric. Each answer carries its evidence.",
+  "start.copy": "Copy",
+  "start.copied": "Copied",
+  "start.copyLabel": "Copy: {name}",
 };
 
 type Key = keyof typeof en;
@@ -476,6 +656,36 @@ const pt: Record<Key, string> = {
   "health.outcome.fail": "Diverge",
   "health.outcome.error": "Erro",
   "health.outcome.skipped": "Pulado",
+  "health.details": "Detalhes",
+  "health.detail.close": "Fechar",
+  "health.detail.latest": "Último resultado",
+  "health.detail.stale": "Desatualizado: mais antigo que {max_age}",
+  "health.detail.never": "Este caso ainda não foi executado.",
+  "health.detail.tolerance": "Tolerância",
+  "health.detail.tolerance.metric": "declarada pela métrica",
+  "health.detail.tolerance.default": "padrão",
+  "health.detail.totals": "Totais",
+  "health.detail.governed": "Governado",
+  "health.detail.legacy": "Legado",
+  "health.detail.rows": "Linhas que não batem",
+  "health.detail.side": "Lado",
+  "health.detail.side.both": "Ambos diferem",
+  "health.detail.side.only_in_cosmos": "Só no governado",
+  "health.detail.side.only_in_legacy": "Só no legado",
+  "health.detail.noRows": "Todas as linhas batem.",
+  "health.detail.truncated": "Mostrando as primeiras {n} linhas que não batem.",
+  "health.detail.withheld.not_kept":
+    "As linhas são guardadas das execuções pela API ou MCP desde que o servidor iniciou. Execute o caso de novo para vê-las.",
+  "health.detail.withheld.superseded":
+    "O último resultado vem de uma execução cujas linhas não foram guardadas. Execute o caso de novo para vê-las.",
+  "health.detail.withheld.case_changed": "O caso mudou desde a última execução. Execute de novo para ver as linhas.",
+  "health.detail.withheld.personal_data": "As linhas são identificadas por dados pessoais; só administradores do console as veem.",
+  "health.detail.withheld.row_filters":
+    "Filtros de linha se aplicam a este caso; as linhas não aparecem no console (execute `cosmos check` como operador).",
+  "health.detail.withheld.policy": "Suas políticas de acesso não permitem ver as linhas deste caso.",
+  "health.detail.runNow": "Executar agora",
+  "health.detail.running": "Executando…",
+  "health.detail.ran": "Executado agora há pouco.",
   "usage.title": "Uso e custo estimado",
   "usage.lead": "A partir do log de auditoria; os custos usam as tarifas do connections.yml e são estimativas.",
   "usage.forbidden": "Só administradores do console (COSMOS_CONSOLE_ADMINS) veem o uso por pessoa.",
@@ -540,6 +750,155 @@ const pt: Record<Key, string> = {
   "welcome.step2": "Abra uma resposta auditada e a evidência por trás dela",
   "welcome.step3": "Explore um processo de negócio como um grafo colorido pela saúde",
   "welcome.dismiss": "Fechar",
+  "model.nav": "Mapa do modelo",
+  "model.title": "Mapa do modelo",
+  "model.lead":
+    "Cada modelo de dados como uma caixa e cada junção como uma linha: o que cada modelo contém, as métricas que alimenta e as regras de negócio que se aplicam a ele.",
+  "model.legend":
+    "As linhas vão de muitos para um: muitos pedidos pertencem a um cliente. As cores mostram a saúde do que o modelo alimenta; clique numa caixa para ver os detalhes.",
+  "model.pick": "Selecione um modelo no mapa ou na lista abaixo para ver suas métricas, medidas e regras.",
+  "model.empty": "O modelo ainda não declara modelos de dados.",
+  "model.manyToOne": "muitos → um",
+  "model.dimension": "dimensão",
+  "model.dimensions": "dimensões",
+  "model.measure": "medida",
+  "model.measures": "medidas",
+  "model.metric": "métrica",
+  "model.metrics": "métricas",
+  "model.rule": "regra",
+  "model.rules": "regras",
+  "model.metricsTitle": "Métricas que alimenta",
+  "model.measuresTitle": "Medidas",
+  "model.rulesTitle": "Regras de negócio",
+  "model.noMetrics": "Nenhuma métrica lê este modelo ainda.",
+  "model.noMeasures": "Sem medidas.",
+  "model.noRules": "Nenhuma regra de negócio se aplica a ele.",
+  "model.table": "Tabela",
+  "model.source": "Fonte de dados",
+  "model.defaultSource": "Padrão",
+  "model.personal": "Dados pessoais",
+  "model.personalHint": "Contém dados pessoais (LGPD): agentes de IA nunca recebem seus valores.",
+  "model.sensitive": "Dados sensíveis",
+  "model.sensitiveHint": "Contém dados pessoais sensíveis (LGPD): agentes de IA nunca recebem seus valores.",
+  "model.rowFilters": "Filtros de linha",
+  "model.rowFiltersHint": "Cada usuário vê só as linhas que seus filtros de linha permitem.",
+  "model.joins": "Junções",
+  "model.joinTo": "{to}, por {keys}",
+  "model.joinedBy": "Ligado a partir de {from}",
+  "model.list": "Todos os modelos",
+  "model.colModel": "Modelo",
+  "model.colContents": "Conteúdo",
+  "model.colJoins": "Liga-se a",
+  "model.colProtection": "Proteção de dados",
+  "model.show": "Ver detalhes",
+  // Get started page (app/start): keep these together.
+  "nav.start": "Começar",
+  "start.title": "Começar",
+  "start.lead":
+    "O que este servidor já tem e o próximo passo de cada parte. Tudo aqui é lido do servidor em execução; nada é alterado.",
+  "start.checklist": "Checklist",
+  "start.progress": "{done} de {total} concluídos",
+  "start.status.done": "Concluído",
+  "start.status.todo": "A fazer",
+  "start.status.unavailable": "Indisponível",
+  "start.docs": "Ler a documentação",
+  "start.openExplore": "Abrir o Explorador de consultas",
+  "start.openCatalog": "Abrir o Catálogo",
+  "start.connectBelow": "Veja Conectar um agente",
+  "start.step.data_source": "Conectar uma fonte de dados",
+  "start.step.model": "Carregar um modelo semântico",
+  "start.step.identity": "Configurar o login",
+  "start.step.first_answer": "Obter a primeira resposta auditada",
+  "start.step.agent_connected": "Conectar um agente de IA",
+  "start.step.checks": "Registrar uma verificação",
+  "start.step.ownership": "Dar dono e descrição a toda métrica",
+  "start.code.data_source.no_source": "Nenhuma fonte de dados em `connections.yml`.",
+  "start.code.data_source.no_default": "{sources} fontes de dados, e nenhuma é a `default`.",
+  "start.code.data_source.file_missing": "O arquivo DuckDB de `{source}` não existe.",
+  "start.code.data_source.demo_data":
+    "Você está nos dados de demonstração (`{source}`, DuckDB). Conecte o seu banco de dados.",
+  "start.code.data_source.not_verified":
+    "`{source}` ({type}) está configurada, mas nenhuma resposta ou verificação a usou ainda.",
+  "start.code.data_source.connected": "`{source}` ({type}) está conectada.",
+  "start.code.model.loaded": "{models} modelos, {metrics} métricas e {rules} regras de negócio.",
+  "start.code.model.no_metrics": "{models} modelos, mas nenhuma métrica ainda.",
+  "start.code.identity.oidc": "Login pelo seu provedor de identidade: {issuer}",
+  "start.code.identity.api_keys": "Chaves de API de desenvolvimento (`COSMOS_DEV_API_KEYS`).",
+  "start.code.identity.anonymous":
+    "Qualquer pessoa que alcance este servidor pode usá-lo (`--allow-anonymous`).",
+  "start.code.identity.not_configured": "Nenhum login está configurado.",
+  "start.code.first_answer.answered": "{answers} respostas auditadas.",
+  "start.code.first_answer.no_answers": "Nenhuma resposta auditada ainda.",
+  "start.code.first_answer.no_audit_log":
+    "O log de auditoria está desligado (`COSMOS_AUDIT_LOG` não está definida).",
+  "start.code.agent_connected.agent_answered": "{answers} respostas a agentes de IA via MCP.",
+  "start.code.agent_connected.no_agent_answers": "Nenhum agente perguntou via MCP ainda.",
+  "start.code.agent_connected.no_audit_log":
+    "O log de auditoria está desligado (`COSMOS_AUDIT_LOG` não está definida).",
+  "start.code.checks.checked": "{runs} verificações registradas.",
+  "start.code.checks.no_runs": "Nenhuma execução de `cosmos check` registrada ainda.",
+  "start.code.checks.no_runs_log":
+    "As verificações não são registradas (`COSMOS_RUNS_LOG` não está definida).",
+  "start.code.ownership.owned": "Todas as {metrics} métricas têm dono e descrição.",
+  "start.code.ownership.missing_owners": "{complete} de {metrics} métricas têm dono e descrição.",
+  "start.how.data_source.no_source":
+    "Adicione uma fonte a `connections.yml` e reinicie o `cosmos serve`.",
+  "start.how.data_source.no_default":
+    "Defina `default:` em `connections.yml` e reinicie o `cosmos serve`.",
+  "start.how.data_source.file_missing":
+    "Carregue dados de exemplo com `cosmos demo-data`, ou aponte `path` para o seu arquivo DuckDB.",
+  "start.how.data_source.demo_data":
+    "Adicione o seu banco a `connections.yml` (credenciais em variáveis de ambiente) e gere um rascunho do modelo com `cosmos bootstrap`.",
+  "start.how.data_source.not_verified":
+    "Peça uma métrica no Explorador de consultas, ou rode `cosmos check`.",
+  "start.how.model.no_metrics":
+    "Gere métricas a partir das suas tabelas com `cosmos bootstrap`, revise o YAML e reinicie o `cosmos serve`.",
+  "start.how.identity.api_keys":
+    "Serve para um piloto. Em produção, defina `COSMOS_OIDC_ISSUER` e `COSMOS_OIDC_AUDIENCE` (Microsoft Entra ID ou outro provedor OIDC).",
+  "start.how.identity.anonymous":
+    "Fora de uma demonstração, defina `COSMOS_OIDC_ISSUER` e `COSMOS_OIDC_AUDIENCE` e reinicie sem `--allow-anonymous`.",
+  "start.how.identity.not_configured":
+    "Defina `COSMOS_OIDC_ISSUER` e `COSMOS_OIDC_AUDIENCE`, ou `COSMOS_DEV_API_KEYS` para um piloto.",
+  "start.how.first_answer.no_answers": "Peça uma métrica no Explorador de consultas.",
+  "start.how.first_answer.no_audit_log":
+    "Defina `COSMOS_AUDIT_LOG=audit.jsonl` e reinicie o `cosmos serve`.",
+  "start.how.agent_connected.no_agent_answers":
+    "Conecte um agente com as configurações abaixo e faça uma pergunta a ele.",
+  "start.how.agent_connected.no_audit_log":
+    "Defina `COSMOS_AUDIT_LOG=audit.jsonl` e reinicie o `cosmos serve`.",
+  "start.how.checks.no_runs":
+    "Rode `cosmos check --cases reconciliations.yml --log runs.jsonl` no CI ou no cron.",
+  "start.how.checks.no_runs_log":
+    "Defina `COSMOS_RUNS_LOG=runs.jsonl` e rode `cosmos check --log runs.jsonl`.",
+  "start.how.ownership.missing_owners":
+    "Adicione `owner` e `description` a cada métrica do modelo; o Catálogo mostra quais não têm.",
+  "start.connect.title": "Conectar um agente",
+  "start.connect.lead":
+    "Aponte um agente de IA ou uma aplicação para este servidor. Cada chamada roda como o usuário dono do token, com os filtros de linha dele, e é auditada.",
+  "start.connect.clients": "Clientes",
+  "start.auth.header":
+    "Envie `Authorization: Bearer <token>`, com um token do seu provedor de identidade ou uma chave de API de desenvolvimento. Não coloque tokens reais em arquivos compartilhados.",
+  "start.auth.anonymous":
+    "Este servidor roda com `--allow-anonymous`, então nenhum cabeçalho é necessário por enquanto. Adicione-o quando o login estiver configurado.",
+  "start.noMcp": "Este servidor não serve MCP. Inicie com `cosmos serve` para conectar agentes.",
+  "start.demo":
+    "Na demonstração os endereços apontam para um servidor de exemplo. Rode `cosmos serve` para ter o seu.",
+  "start.tab.claude": "Claude",
+  "start.tab.vscode": "VS Code + GitHub Copilot",
+  "start.tab.foundry": "Azure AI Foundry",
+  "start.tab.rest": "REST",
+  "start.claude.code": "Claude Code: adicione o servidor pelo terminal.",
+  "start.claude.desktop":
+    "Claude Desktop e claude.ai: em Configurações, Conectores, adicione um conector personalizado com esta URL. O Claude encontra o seu provedor de identidade por `/.well-known/oauth-protected-resource` e faz o login; veja a documentação do Claude para os provedores suportados.",
+  "start.vscode.help":
+    "Salve como `.vscode/mcp.json` no seu workspace. O VS Code pede o token uma vez e o mantém fora do arquivo. Use as ferramentas no Copilot Chat em modo agente.",
+  "start.foundry.help":
+    "Adicione uma ferramenta MCP ao seu agente com estes valores e passe o cabeçalho quando o agente rodar. Os nomes dos campos variam entre o portal e os SDKs; veja a documentação do Azure AI Foundry.",
+  "start.rest.help":
+    "Liste o que você pode pedir e depois peça uma métrica. Cada resposta traz a sua evidência.",
+  "start.copy": "Copiar",
+  "start.copied": "Copiado",
+  "start.copyLabel": "Copiar: {name}",
 };
 
 const dictionaries: Record<Lang, Record<Key, string>> = { en, pt };

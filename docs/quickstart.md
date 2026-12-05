@@ -131,7 +131,7 @@ OIDC provider instead of development keys.
   `databricks`, `snowflake`, `bigquery`, `trino`; Trino is in preview) and
   run the same model there.
 - Draft a model of your own database with `cosmos bootstrap`, or import one with
-  `cosmos import dbt|cube|ossie|powerbi`.
+  `cosmos import dbt|cube|ossie|powerbi|databricks`.
 - Check the model on every pull request with `cosmos validate --github` and
   `cosmos check --github` ([CI](ci.md)).
 - Read the [semantic model reference](semantic-model.md) and the [architecture](architecture.md).
