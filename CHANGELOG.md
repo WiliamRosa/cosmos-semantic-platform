@@ -7,6 +7,18 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- `cosmos explain-change` (DEC-85): "why did this number change?" from the terminal, such as
+  `cosmos explain-change revenue --before 2026-10-01..2026-10-31 --after 2026-11-01..2026-11-30
+  --by customers.region`. It calls the same service code as the MCP tool `explain_change` and
+  `POST /v1/explain-change`, so the numbers are identical, and takes the options of
+  `cosmos query` (`-u`, `--agent`, `--where`, `--as-of`, `--rules-as-of`, `-m`, `-c`), so row
+  filters apply as there, plus `--time-dimension` and `--limit`. It prints a ranked table per
+  dimension, the `contributions_sum_to_total` check and the four `query_id`s; `--evidence` adds
+  each query's evidence, `--json` the full answer and `--csv` one row per value. A period that
+  is not `START..END` with ISO dates is refused with a clear message. See `docs/quickstart.md`.
+
 ## [0.6.0] - 2026-12-05
 
 This release adds rolling windows in months, over distinct counts and over averages, `metric_filters` on running totals, rolling windows and offsets, periods with no facts (`fill_periods`), opt-in data freshness in answers, reconciliation through MCP and REST, TPC-H reference cases on every container database, and a Databricks metric view export with descriptions, labels and synonyms. The console gains a Get started page and a model map. Date filters now choose the output rows of running totals and offsets without cutting the earlier period they read, expressions are read as standard SQL on every data source, and BigQuery gains safety guards and `TIMESTAMP` support.
