@@ -21,8 +21,9 @@ from typing import Any
 
 import pyarrow as pa
 
-from cosmos_semantic.compiler import SemanticGraph
-from cosmos_semantic.expressions import REF_RE
+from cosmos_semantic.compiler import Issue, SemanticGraph
+from cosmos_semantic.errors import QueryError
+from cosmos_semantic.expressions import REF_RE, USER_RE
 from cosmos_semantic.ontology import Glossary, rule_logic, run_rule_tests
 from cosmos_semantic.planner import CompiledQuery, Principal, QueryRequest, QueryTrace
 from cosmos_semantic.spec import (
@@ -238,6 +239,9 @@ class EvidenceBuilder:
             **({"filled_periods": filled} if filled else {}),
             "policies": {
                 "row_filters": merge_row_filters(trace.row_filters),
+                # Row filters the caller's claims activate that this query does not touch
+                # (DEC-83): they do not restrict the numbers.
+                "row_filters_not_applied": row_filters_not_applied(g, principal, trace.row_filters),
                 "sensitive_data_blocked_for_agents": principal.is_agent,
             },
             "lineage": {
@@ -253,6 +257,13 @@ class EvidenceBuilder:
             },
             "caveats": caveats,
         }
+        for item in envelope["policies"]["row_filters_not_applied"]:
+            caveats.append(
+                f"row_filter_not_applied: the row filter `{item['model']}.{item['name']}` "
+                "does not restrict this answer, because the query does not read "
+                f"`{item['model']}` (a row filter applies only where its model takes part). "
+                f"Group or filter by a dimension of `{item['model']}` to apply it."
+            )
         if freshness:
             # Only when a model the answer reads declares `freshness` (DEC-64), so the other
             # envelopes keep their shape.
@@ -262,6 +273,13 @@ class EvidenceBuilder:
             if warnings:
                 envelope["warnings"] = warnings
             for entry in entries:
+                for item in entry.get("row_filters_not_applied", []):
+                    # DEC-91: the freshness query applies the model's own row filters only.
+                    caveats.append(
+                        f"The data_through of `{entry['model']}` is checked under its own row "
+                        f"filters only: `{item['model']}.{item['name']}`, which restricts this "
+                        "answer through a join, does not apply to it."
+                    )
                 if entry["stale"]:
                     caveats.append(
                         f"stale_data: `{entry['model']}` has rows through "
@@ -611,7 +629,7 @@ def freshness_entry(item: dict[str, Any], as_of: dt.date | None) -> dict[str, An
         "age_days": age,
         "stale": None if age is None else age > item["max_age_days"],
     }
-    for key in ("error", "sql"):
+    for key in ("error", "sql", "row_filters_not_applied"):
         if key in item:
             entry[key] = item[key]
     return entry
@@ -639,6 +657,88 @@ def merge_row_filters(applied: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if item["applied_in"] not in entry["applied_in"]:
             entry["applied_in"].append(item["applied_in"])
     return list(merged.values())
+
+
+def row_filters_not_applied(
+    graph: SemanticGraph, principal: Principal, applied: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The row filters that ``principal``'s claims activate but that a query did not apply
+    (DEC-83), because their model takes no part in it: ``{"model", "name", "user_fields"}``
+    as in ``policies.row_filters``, in model order. A filter is activated when it reads at
+    least one `$user` field and the caller has a value for every field it reads, so the list
+    names only the caller's own restrictions, with the caller's own values: never a filter on
+    a claim the caller does not carry, a filter without `$user` fields, or a filter's text."""
+    done = {(item["model"], item["name"]) for item in applied}
+    out = []
+    for model, node in graph.models.items():
+        for row_filter in node.spec.row_filters:
+            fields = list(dict.fromkeys(USER_RE.findall(row_filter.filter)))
+            if not fields or (model, row_filter.name) in done:
+                continue
+            if any(principal.user.get(f) is None for f in fields):
+                continue
+            out.append(
+                {
+                    "model": model,
+                    "name": row_filter.name,
+                    "user_fields": {f: principal.user[f] for f in fields},
+                }
+            )
+    return out
+
+
+def row_filter_gaps(graph: SemanticGraph) -> list[Issue]:
+    """Warnings for `cosmos validate` (DEC-83): a model with measures joins a model with row
+    filters, and no row filter of its own brings that model into its queries. A query on it
+    that does not group or filter by the joined model is then not restricted by those filters,
+    since a row filter applies only where its model takes part. The fix is to declare the
+    filter on the model with measures, referencing the joined model's dimensions."""
+    issues = []
+    for name, node in graph.models.items():
+        if not node.measures:
+            continue
+        covered = _joined_by_own_filters(graph, name)
+        for target in sorted(graph.reachable(name) - covered):
+            filters = graph.models[target].spec.row_filters
+            if not filters:
+                continue
+            names = ", ".join(f"`{f.name}`" for f in filters)
+            example = REF_RE.sub(
+                lambda m, t=target: m.group(0) if "." in m.group(1) else f"{{{t}.{m.group(1)}}}",
+                filters[0].filter,
+            )
+            issues.append(
+                Issue(
+                    "warning",
+                    f"semantic_models.{name}",
+                    f"joins `{target}`, whose row filters ({names}) apply only when a query "
+                    f"reads `{target}`: a query on `{name}` that does not group or filter by "
+                    f"`{target}` is not restricted by them. To restrict `{name}` too, declare "
+                    f'the filter on `{name}` with `{target}` references, such as `filter: "'
+                    f'{example}"` (see docs/architecture.md)',
+                )
+            )
+    return issues
+
+
+def _joined_by_own_filters(graph: SemanticGraph, base: str) -> set[str]:
+    """``base`` and the models a query on it alone joins because of row filters: those its
+    own row filters reference, and so on through theirs, as the planner adds them."""
+    covered, pending = {base}, [base]
+    while pending:
+        model = pending.pop()
+        for row_filter in graph.models[model].spec.row_filters:
+            for ref in REF_RE.findall(row_filter.filter):
+                try:
+                    target = graph.resolve_dimension(ref, context=model).model
+                    path = graph.join_path(base, target)
+                except QueryError:
+                    continue
+                for edge in path:
+                    if edge.target not in covered:
+                        covered.add(edge.target)
+                        pending.append(edge.target)
+    return covered
 
 
 def new_query_id() -> str:
