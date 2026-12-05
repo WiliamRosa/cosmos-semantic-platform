@@ -430,6 +430,7 @@ class SemanticService:
                 table = self.engine.connector(compiled.data_source).execute(
                     compiled.sql, max_rows=request.limit
                 )
+                freshness = self._freshness(compiled, principal)
         except CosmosError as exc:
             self._audit(
                 {"request": request, "principal": principal, "compiled": compiled}, error=exc
@@ -442,6 +443,7 @@ class SemanticService:
             data_source=source,
             table=table,
             query_id=query_id or new_query_id(),
+            freshness=freshness,
         )
         rows = [{k: jsonable(v) for k, v in row.items()} for row in table.to_pylist()]
         truncated = max_rows is not None and len(rows) > max_rows
@@ -459,6 +461,54 @@ class SemanticService:
             "truncated": truncated,
             "evidence": evidence,
         }
+
+    def _freshness(self, compiled: CompiledQuery, principal: Principal) -> list[dict[str, Any]]:
+        """The latest day with rows of each model the answer reads that declares `freshness`
+        (DEC-64): one query per such model, the `dimension_values` time range of its time
+        dimension, so in the model's local days and under the model's own row filters for
+        ``principal`` (and those of models its own filters need), not under row filters that
+        reach the model only through joins from other models: a caller restricted by a
+        `customers` filter sees the latest order day across all customers, as
+        `dimension_values` already shows. It runs at the answer's ``as_of`` and
+        ``rules_as_of`` and reads no day after ``as_of``, so a past answer is judged against
+        the data it could have read. The request's filters do not apply: a filter on the
+        time dimension would make every answer about a past period look stale. Empty, and no
+        query runs, when no model read declares it. A failed freshness query, or a latest day
+        that cannot be read, does not fail the answer; its entry carries the error."""
+        out: list[dict[str, Any]] = []
+        graph = self.engine.graph
+        for name in compiled.models:
+            dim = graph.models[name].spec.freshness_dimension()
+            if dim is None or dim.freshness is None:
+                continue
+            member = f"{name}.{dim.name}"
+            entry: dict[str, Any] = {
+                "model": name,
+                "time_dimension": member,
+                "max_age": dim.freshness.max_age,
+                "max_age_days": dim.freshness.max_age_days(),
+            }
+            try:
+                ranged = self.engine.compile_time_range(
+                    member,
+                    principal,
+                    as_of=compiled.as_of,
+                    rules_as_of=compiled.rules_as_of,
+                )
+                table = self.engine.connector(ranged.data_source).execute(ranged.sql)
+                row = table.to_pylist()[0] if table.num_rows else {}
+                through = _iso_day(row.get("max_day"))
+            except CosmosError as exc:
+                out.append(entry | {"data_through": None, "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            except ValueError:
+                # A value the database returned that is not a day: the answer still stands.
+                out.append(entry | {"data_through": None, "error": "the latest day is not a date"})
+                continue
+            entry["data_through"] = through
+            entry["sql"] = {"text": ranged.sql, "hash": sql_hash(ranged.sql)}
+            out.append(entry)
+        return out
 
     def dimension_values(
         self,

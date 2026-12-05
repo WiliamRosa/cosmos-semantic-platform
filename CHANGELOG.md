@@ -27,6 +27,17 @@ format or the API; such changes are listed under **Changed**.
   data source. A "Connect an agent" section has copy-paste settings for Claude, VS Code with
   GitHub Copilot, Azure AI Foundry and REST, with the server's MCP and API addresses. New
   guide: [docs/connect-agents.md](docs/connect-agents.md).
+- Data freshness in every answer (DEC-64): a time dimension may declare
+  `freshness: {max_age: 1 day}` (days or weeks; one per model). The evidence of every answer
+  that reads that model, over REST and MCP, then carries a `freshness` entry with
+  `data_through`, the latest local day with rows of the model (one `MAX` query per model,
+  under the model's own row filters for the caller, not filters that reach it only through
+  joins, and not the request's filters; at the answer's `as_of` and `rules_as_of`, reading
+  no day after `as_of`), its `age_days` at the answer's `as_of` and `stale`; past
+  `max_age`, a `stale_data` warning in `warnings` and a caveat. Without `freshness` nothing
+  changes: no extra query, the same SQL, `sql_hash`, envelope and model hash. The console
+  badge comes in a later slice.
+
 - Offline checks of the Azure Marketplace package (DEC-70). `tests/test_azure_package.py`
   runs on every CI build, with no Azure account, and fails when a TextBox in
   `deploy/azure/createUiDefinition.json` lacks a `constraints.validations` entry with a
