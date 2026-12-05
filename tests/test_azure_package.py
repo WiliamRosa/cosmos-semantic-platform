@@ -332,6 +332,29 @@ def test_data_source_defaults_to_the_demo():
         assert elements[name].get("visible") == customer_only, name
 
 
+def test_own_database_requires_entra_id_in_the_wizard():
+    """The ingress is public, so "My database" cannot go on without an issuer and audience."""
+    ui = load_ui_definition()
+    steps = [s["name"] for s in ui["parameters"]["steps"]]
+    # A step can only refer to the steps before it.
+    assert steps.index("identity") < steps.index("dataSource")
+    elements = {e["name"]: e for e in _step(ui, "dataSource")["elements"]}
+    rules = [r for r in elements["dataSourceHost"]["constraints"]["validations"] if "isValid" in r]
+    assert len(rules) == 1
+    condition = rules[0]["isValid"].replace(" ", "")
+    assert condition == (
+        "[and(not(empty(steps('identity').oidcIssuer)),not(empty(steps('identity').oidcAudience)))]"
+    )
+    assert "Microsoft Entra ID" in rules[0]["message"]
+    # The rule lives on a field shown only for "My database", so the demo is not affected.
+    assert elements["dataSourceHost"]["visible"] == (
+        "[equals(steps('dataSource').dataSourceMode, 'customer')]"
+    )
+    identity = {e["name"] for e in _step(ui, "identity")["elements"]}
+    for _, field in _STEP_REF.findall(condition):
+        assert field in identity
+
+
 def test_data_source_password_is_secure():
     ui = load_ui_definition()
     elements = {e["name"]: e for e in _step(ui, "dataSource")["elements"]}

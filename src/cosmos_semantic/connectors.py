@@ -12,6 +12,7 @@ import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import unquote, urlsplit
 
 import pyarrow as pa
 import sqlglot
@@ -19,7 +20,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 from sqlglot import exp
 
-from cosmos_semantic.errors import ConnectorError, ModelError, QueryError
+from cosmos_semantic.errors import ConnectorError, CosmosError, ModelError, QueryError
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +115,35 @@ def _expand_env(value: Any) -> Any:
     return value
 
 
+_SECRET_OPTIONS = ("password", "access_token", "private_key_passphrase", "token")
+
+
+def _secrets(config: DataSourceConfig) -> set[str]:
+    """The secret values of a source: the password in its URI (as written and decoded) and
+    password-like options."""
+    found: set[str] = set()
+    if config.uri:
+        try:
+            password = urlsplit(config.uri).password
+        except ValueError:
+            password = None
+        if password:
+            found |= {password, unquote(password)}
+    for key in _SECRET_OPTIONS:
+        value = config.options.get(key)
+        if isinstance(value, str) and value:
+            found.add(value)
+    return found
+
+
+def redact_secrets(text: str, config: DataSourceConfig) -> str:
+    """Replaces every secret of the source in an error text with ``***``. No driver we use puts
+    the password in its errors today; this keeps it that way if one ever does."""
+    for secret in sorted(_secrets(config), key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
+
+
 def load_connections(path: str | Path) -> ConnectionsFile:
     with Path(path).open(encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or {}
@@ -155,7 +185,12 @@ class Connector(ABC):
         except ConnectorError:
             raise
         except Exception as exc:  # driver errors vary per source
-            raise ConnectorError(f"{type(exc).__name__}: {exc}") from exc
+            text = f"{type(exc).__name__}: {exc}"
+            safe = redact_secrets(text, self.config)
+            if safe != text:
+                # The driver's own exception holds the secret; do not chain it into tracebacks.
+                raise ConnectorError(safe) from None
+            raise ConnectorError(text) from exc
         if table.num_rows > limit:
             raise ConnectorError(
                 f"the result exceeded the {limit}-row limit; use filters, fewer dimensions or `limit`"
@@ -776,6 +811,21 @@ def _read_limited(reader: pa.RecordBatchReader, limit: int) -> pa.Table:
 
 
 def connect(config: DataSourceConfig) -> Connector:
+    """A connector for the source. A driver error that would show one of the source's secrets
+    is raised as a ConnectorError with the secret redacted and without the original exception."""
+    try:
+        return _connect(config)
+    except CosmosError:
+        raise
+    except Exception as exc:  # driver errors vary per source
+        text = f"{type(exc).__name__}: {exc}"
+        safe = redact_secrets(text, config)
+        if safe == text:
+            raise
+        raise ConnectorError(safe) from None
+
+
+def _connect(config: DataSourceConfig) -> Connector:
     driver = (
         config.driver
         or {

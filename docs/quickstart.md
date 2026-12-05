@@ -133,7 +133,8 @@ OIDC provider instead of development keys.
 - Draft a model of your own database with `cosmos bootstrap`, or import one with
   `cosmos import dbt|cube|ossie|powerbi|databricks`.
 - Deploying from the Azure Marketplace? The wizard's "Data source" step connects the
-  instance to your own PostgreSQL or Azure SQL Database, with the password in Key Vault
+  instance to your own PostgreSQL or Azure SQL Database, over an encrypted connection, with
+  the password in Key Vault and Microsoft Entra ID sign-in required
   ([deploy/azure](../deploy/azure/README.md#connect-your-own-database)).
 - Check the model on every pull request with `cosmos validate --github` and
   `cosmos check --github` ([CI](ci.md)).

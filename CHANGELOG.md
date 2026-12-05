@@ -15,12 +15,23 @@ format or the API; such changes are listed under **Changed**.
   and optional schema. `main.bicep` stores the password as the `data-source-password` secret
   in the deployment's Key Vault and hands it to the container only through a Container Apps
   Key Vault reference (the user-assigned identity) and a `secretRef`; the other fields are
-  plain `COSMOS_DATA_SOURCE_*` variables, and with the demo choice nothing is added.
+  plain `COSMOS_DATA_SOURCE_*` variables, and with the demo choice nothing is added. Your own
+  database requires Microsoft Entra ID: the wizard needs the Identity step's issuer and
+  audience, and the container refuses to start without `COSMOS_OIDC_ISSUER` and
+  `COSMOS_OIDC_AUDIENCE` and never runs anonymously with it. The connection is encrypted
+  (`sslmode=require` for PostgreSQL, `encryption=require` for SQL Server; explicit opt-outs
+  `COSMOS_DATA_SOURCE_SSLMODE` and `COSMOS_DATA_SOURCE_ENCRYPTION`), and host, port and schema
+  are validated at start-up.
   `entrypoint.sh` then writes a `connections.yml` that names `${COSMOS_DATA_SOURCE_URI}`
   (built in memory, never on disk) and an empty starter model to `/tmp/cosmos-semantic`, and
   prints the `cosmos bootstrap` command to draft a model; the console's overview says when the
   model is empty. The image now includes the `postgres` and `sqlserver` drivers. See
   `deploy/azure/README.md`, including how to rotate the password.
+- Connector errors never show a data source's secrets: when a driver error from connecting or
+  querying would contain the password in the URI (as written or decoded) or a password or token
+  option, it is raised as a `ConnectorError` with the secret replaced by `***` and without the
+  original exception chained. The PostgreSQL and SQL Server drivers were checked not to include
+  it today.
 - Offline checks of the Azure Marketplace package (DEC-70). `tests/test_azure_package.py`
   runs on every CI build, with no Azure account, and fails when a TextBox in
   `deploy/azure/createUiDefinition.json` lacks a `constraints.validations` entry with a

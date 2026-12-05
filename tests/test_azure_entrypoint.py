@@ -73,6 +73,8 @@ def customer(**overrides: str) -> dict[str, str]:
         "COSMOS_DATA_SOURCE_USER": "cosmos_reader",
         "COSMOS_DATA_SOURCE_SCHEMA": "",
         "COSMOS_DATA_SOURCE_PASSWORD": PASSWORD,
+        "COSMOS_OIDC_ISSUER": "https://login.microsoftonline.com/tenant/v2.0",
+        "COSMOS_OIDC_AUDIENCE": "api://cosmos-semantic",
         **overrides,
     }
 
@@ -107,6 +109,7 @@ def test_customer_database_postgres(tmp_path):
     connections, model = runtime / "connections.yml", runtime / "semantic"
     assert args[args.index("--connections") + 1] == str(connections)
     assert args[args.index("--model") + 1] == str(model)
+    assert "--allow-anonymous" not in args
 
     # The password is nowhere on disk, in the output, or as its own variable.
     for path in runtime.rglob("*"):
@@ -120,6 +123,7 @@ def test_customer_database_postgres(tmp_path):
     assert (
         uri
         == "postgresql://cosmos_reader:p%40ss%3Aw%2Frd%23%3F%25%2612345@db.example.com:5432/sales"
+        "?sslmode=require"
     )
     assert "${COSMOS_DATA_SOURCE_URI}" in connections.read_text(encoding="utf-8")
     os.environ["COSMOS_DATA_SOURCE_URI"] = uri
@@ -146,7 +150,9 @@ def test_customer_database_sqlserver(tmp_path):
     proc, _, seen = run(tmp_path, **env)
     assert proc.returncode == 0, proc.stderr
     assert seen["COSMOS_DATA_SOURCE_URI"].startswith("mssql+pymssql://cosmos_reader:")
-    assert seen["COSMOS_DATA_SOURCE_URI"].endswith("@srv.database.windows.net:1433/sales")
+    assert seen["COSMOS_DATA_SOURCE_URI"].endswith(
+        "@srv.database.windows.net:1433/sales?encryption=require"
+    )
     text = (tmp_path / "runtime" / "connections.yml").read_text(encoding="utf-8")
     assert "type: sqlserver" in text
     assert "--schema sales" in proc.stdout
@@ -154,7 +160,35 @@ def test_customer_database_sqlserver(tmp_path):
 
 def test_explicit_port(tmp_path):
     _, _, seen = run(tmp_path, **customer(COSMOS_DATA_SOURCE_PORT="6432"))
-    assert "@db.example.com:6432/sales" in seen["COSMOS_DATA_SOURCE_URI"]
+    assert "@db.example.com:6432/sales?" in seen["COSMOS_DATA_SOURCE_URI"]
+
+
+def test_postgres_tls_mode_is_explicit(tmp_path):
+    _, _, seen = run(tmp_path, **customer(COSMOS_DATA_SOURCE_SSLMODE="verify-full"))
+    assert seen["COSMOS_DATA_SOURCE_URI"].endswith("?sslmode=verify-full")
+
+
+def test_sqlserver_encryption_is_explicit(tmp_path):
+    env = customer(COSMOS_DATA_SOURCE_TYPE="sqlserver", COSMOS_DATA_SOURCE_ENCRYPTION="off")
+    _, _, seen = run(tmp_path, **env)
+    assert seen["COSMOS_DATA_SOURCE_URI"].endswith("?encryption=off")
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        {"COSMOS_OIDC_ISSUER": "", "COSMOS_OIDC_AUDIENCE": ""},
+        {"COSMOS_OIDC_AUDIENCE": ""},
+        {"COSMOS_OIDC_ISSUER": ""},
+        # Development API keys are not enough for a customer's database either.
+        {"COSMOS_OIDC_ISSUER": "", "COSMOS_OIDC_AUDIENCE": "", "COSMOS_DEV_API_KEYS": "k:alice"},
+    ],
+)
+def test_customer_database_requires_entra_id(tmp_path, missing):
+    proc, args, _ = run(tmp_path, **customer(**missing))
+    assert proc.returncode != 0
+    assert "requires Microsoft Entra ID" in proc.stderr
+    assert args == []
 
 
 @pytest.mark.parametrize(
@@ -163,6 +197,14 @@ def test_explicit_port(tmp_path):
         ({"COSMOS_DATA_SOURCE_PASSWORD": ""}, "COSMOS_DATA_SOURCE_PASSWORD is not set"),
         ({"COSMOS_DATA_SOURCE_HOST": ""}, "COSMOS_DATA_SOURCE_HOST is not set"),
         ({"COSMOS_DATA_SOURCE_TYPE": "oracle"}, "must be postgres or sqlserver"),
+        ({"COSMOS_DATA_SOURCE_HOST": "db.example.com/x?y"}, "COSMOS_DATA_SOURCE_HOST may only"),
+        ({"COSMOS_DATA_SOURCE_HOST": "db\nexample"}, "COSMOS_DATA_SOURCE_HOST may only"),
+        ({"COSMOS_DATA_SOURCE_PORT": "54a"}, "COSMOS_DATA_SOURCE_PORT must be a number"),
+        ({"COSMOS_DATA_SOURCE_PORT": "123456"}, "COSMOS_DATA_SOURCE_PORT must be a number"),
+        ({"COSMOS_DATA_SOURCE_SCHEMA": "9sales"}, "COSMOS_DATA_SOURCE_SCHEMA must be"),
+        ({"COSMOS_DATA_SOURCE_SCHEMA": "sales; drop"}, "COSMOS_DATA_SOURCE_SCHEMA must be"),
+        ({"COSMOS_DATA_SOURCE_SSLMODE": "bogus"}, "COSMOS_DATA_SOURCE_SSLMODE must be"),
+        ({"COSMOS_DATA_SOURCE_ENCRYPTION": "maybe"}, "COSMOS_DATA_SOURCE_ENCRYPTION must be"),
     ],
 )
 def test_incomplete_settings_fail_clearly(tmp_path, overrides, message):

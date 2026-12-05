@@ -29,13 +29,13 @@ param registryServer string = ''
 @description('Full ARM resource ID of the private registry (e.g. an Azure Container Registry), used only to grant AcrPull at its actual scope. Required whenever registryServer is set and the registry is an ACR in this same subscription; leave both empty for a public image.')
 param registryResourceId string = ''
 
-@description('Microsoft Entra ID issuer URL for COSMOS_OIDC_ISSUER (e.g. https://login.microsoftonline.com/<tenant-id>/v2.0). Leave empty to deploy in anonymous/test mode.')
+@description('Microsoft Entra ID issuer URL for COSMOS_OIDC_ISSUER (e.g. https://login.microsoftonline.com/<tenant-id>/v2.0). Leave empty to deploy the demo in anonymous/test mode; required when dataSourceMode is customer.')
 param oidcIssuer string = ''
 
-@description('Microsoft Entra ID application (client) ID or API audience for COSMOS_OIDC_AUDIENCE. Leave empty to deploy in anonymous/test mode.')
+@description('Microsoft Entra ID application (client) ID or API audience for COSMOS_OIDC_AUDIENCE. Leave empty to deploy the demo in anonymous/test mode; required when dataSourceMode is customer.')
 param oidcAudience string = ''
 
-@description('Data the app answers from: demo (the bundled e-commerce sample on DuckDB) or customer (your own database, below).')
+@description('Data the app answers from: demo (the bundled e-commerce sample on DuckDB) or customer (your own database, below). customer requires oidcIssuer and oidcAudience: ARM has no clean way to fail on that here, so the wizard requires them and the container refuses to start without them, never serving a customer database anonymously.')
 @allowed([
   'demo'
   'customer'
