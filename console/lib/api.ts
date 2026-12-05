@@ -57,6 +57,22 @@ export interface Overview {
   viewer: { subject: string | null; admin: boolean };
 }
 
+/** One step of the Get started checklist; `code` and `params` are worded in lib/i18n.tsx. */
+export interface OnboardingStep {
+  id: "data_source" | "model" | "identity" | "first_answer" | "agent_connected" | "checks" | "ownership";
+  state: "done" | "todo" | "unavailable";
+  code: string;
+  params: Record<string, string | number | boolean | null>;
+}
+
+/** `GET /v1/console/onboarding`: the checklist and the addresses agents connect to. */
+export interface Onboarding {
+  steps: OnboardingStep[];
+  api_url: string;
+  /** Null when the server does not mount MCP. */
+  mcp_url: string | null;
+}
+
 export interface Process {
   name: string;
   description: string | null;
@@ -388,6 +404,7 @@ function pageLocally<T>(items: T[], offset: number, limit: number): { items: T[]
 
 export const endpoints = {
   overview: () => api<Overview>("/v1/console/overview"),
+  onboarding: () => api<Onboarding>("/v1/console/onboarding"),
   processes: () => api<Process[]>("/v1/console/processes"),
   graph: (focus?: string) =>
     api<GraphData>(`/v1/console/graph${focus ? `?focus=${encodeURIComponent(focus)}` : ""}`),
