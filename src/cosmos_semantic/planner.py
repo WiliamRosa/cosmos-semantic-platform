@@ -233,8 +233,9 @@ class _Group:
     # dimension reach back to the start of the period of every row they keep.
     to_date: str | None = None
 
-    # The measure whose distinct values, by the requested dimensions, a rolling window
-    # recomputes from the facts (DEC-49): the CTE groups without aggregating.
+    # The measure a rolling window recomputes from the facts: its distinct values by the
+    # requested dimensions (DEC-49), grouped without aggregating, or for an average the sum and
+    # the count of its non-null values by the requested dimensions (DEC-60).
     facts: str | None = None
 
     @property
@@ -322,7 +323,7 @@ class Planner:
                 (windows if metric.window else cumulative)[name] = metric
         shifts = {grp.cte: grp.offset for grp in groups.values() if grp.offset is not None}
         time = self._offset_time(dims) if shifts else None
-        kept = self._metric_conditions(request, [*cumulative, *windows])
+        kept = self._metric_conditions(request)
 
         models = {g.measure_owner[i.measure] for grp in groups.values() for i in grp.inputs}
         data_sources = {g.models[m].spec.data_source for m in models}
@@ -362,8 +363,9 @@ class Planner:
             used_models |= joined
         # Rolling windows read their facts from a CTE of their own when the request filters
         # the time dimension (DEC-34); without such a filter the SQL is unchanged.
-        # A window over a distinct count (DEC-49) reads the distinct values of each day from a
-        # facts CTE, under the same filters, widened as above when they can be.
+        # A window over a distinct count (DEC-49) or an average (DEC-60) reads the distinct
+        # values, or the sum and count, of each day from a facts CTE, under the same filters,
+        # widened as above when they can be.
         lookbacks: dict[tuple[str, int, str], tuple[_Group, list[Template]]] = {}
         facts: dict[tuple[str, int | None], tuple[_Group, list[Template]]] = {}
         sources: dict[str, str] = {}
@@ -763,29 +765,17 @@ class Planner:
                 raise QueryError(f"`{use.metric}` reads `{use.input}` earlier: {problem}")
         return time
 
-    def _metric_conditions(
-        self, request: QueryRequest, running: list[str]
-    ) -> exp.Expression | None:
+    def _metric_conditions(self, request: QueryRequest) -> exp.Expression | None:
         """The request's ``metric_filters`` as one condition over the output columns (DEC-29),
         or None without them. Each filter is parsed strictly by ``parse_metric_filter``; only
         requested metrics are compared. Running totals, rolling windows and inputs read at an
-        earlier period are refused for now as a first-slice limit; they are computed inside
-        ``cosmos_result`` before the outer WHERE, so lifting it needs no change to the SQL."""
+        earlier period (DEC-58) are computed inside ``cosmos_result``, before the outer WHERE:
+        the window or the earlier period still sees every row the request's filters allow,
+        and the metric filters remove output rows only."""
         if not request.metric_filters:
             return None
         if len(request.metric_filters) > MAX_METRIC_FILTERS:
             raise QueryError(f"at most {MAX_METRIC_FILTERS} metric_filters are accepted")
-        if running:
-            raise QueryError(
-                f"metric_filters do not combine with cumulative metrics yet (`{running[0]}` "
-                "requested); request it without metric_filters"
-            )
-        if self._offset_uses:
-            use = self._offset_uses[0]
-            raise QueryError(
-                f"metric_filters do not combine with metrics that read an input at an earlier "
-                f"period yet (`{use.metric}` reads `{use.input}` {use.offset} earlier)"
-            )
         conditions: list[exp.Expression] = []
         for text in request.metric_filters:
             for item in parse_metric_filter(text):
@@ -923,10 +913,18 @@ class Planner:
                 else None
             )
             if group.facts is not None:
-                # The distinct values themselves, grouped with the dimensions (DEC-49).
                 value = qualify(measure.expr or measure.name, base, self.dialect)
                 if condition is not None:
                     value = exp.Case(ifs=[exp.If(this=condition, true=value)])
+                if measure.agg == "avg":
+                    # The sum and the count of the non-null values (DEC-60), which add up over
+                    # any window: a null value counts in neither, as in AVG. Cast as the daily
+                    # AVG is, so no database divides integers.
+                    total = exp.Sum(this=exp.Cast(this=value, to=exp.DataType.build("double")))
+                    projections.append(total.as_(_avg_part(alias, "sum")))
+                    projections.append(exp.Count(this=value.copy()).as_(_avg_part(alias, "count")))
+                    continue
+                # The distinct values themselves, grouped with the dimensions (DEC-49).
                 dim_exprs.append(value)
                 projections.append(value.copy().as_(alias))
                 continue
@@ -1383,6 +1381,11 @@ class Planner:
         facts CTE of the distinct values of each day, and the window counts the values of its
         days once each, so a customer seen on several days of the window counts once.
 
+        A window over an average (DEC-60) is recomputed the same way: ``prev`` is the facts CTE
+        of the sum and the count of the non-null values of each day, and the window divides
+        the sum of its days by their count, never averaging the daily averages. A window
+        without a non-null value (its count is 0) and a null day have a null value.
+
         A window of N months (DEC-59) is the same self-join of the monthly aggregate on the
         month range [cur - (N - 1) months, cur]: a month without facts is not a row but still
         a month of the window, which a frame of N rows would get wrong."""
@@ -1413,13 +1416,22 @@ class Planner:
         ] + [exp.NullSafeEQ(this=prev[d], expression=cur[d]) for d in dims if d != time]
         owner = self.graph.measure_owner[metric.measure]
         agg = self.graph.models[owner].measures[metric.measure].agg
-        if agg in RECOMPUTED_WINDOW_AGGS:
+        if agg == "avg":
+            assert lookback is not None
+            total, count = (
+                exp.Sum(this=exp.column(_avg_part(value.name, part), table="prev"))
+                for part in ("sum", "count")
+            )
+            combined: exp.Expression = exp.Div(
+                this=total, expression=exp.Nullif(this=count, expression=exp.Literal.number(0))
+            )
+        elif agg in RECOMPUTED_WINDOW_AGGS:
             assert lookback is not None
             distinct = exp.Count(
                 this=exp.Distinct(expressions=[exp.column(value.name, table="prev")])
             )
             # A null day matches no day, as in the other windows: its value is null, not 0.
-            combined: exp.Expression = exp.Case(
+            combined = exp.Case(
                 ifs=[
                     exp.If(
                         this=exp.Is(this=cur[time].copy(), expression=exp.null()),
@@ -1699,6 +1711,13 @@ def _widen(
 # metric; other aggregations are refused (DEC-21).
 _COMBINE_AGGS = {"sum": exp.Sum, "count": exp.Sum, "min": exp.Min, "max": exp.Max}
 assert tuple(_COMBINE_AGGS) == WINDOW_AGGS
+
+
+def _avg_part(alias: str, part: str) -> str:
+    """The column of a facts CTE holding the ``sum`` or the ``count`` of the non-null values of
+    an `avg` measure for a rolling window (DEC-60)."""
+    return f"{alias}_{part}"
+
 
 _LEVEL = {"personal": "personal", "sensitive": "sensitive personal"}
 

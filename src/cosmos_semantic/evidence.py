@@ -142,6 +142,15 @@ class EvidenceBuilder:
                 "aggregation at the requested grain): a sum of the returned rows is not the "
                 "metric's total. A comparison with a NULL value keeps no row."
             )
+            shifted = [m["name"] for m in metrics if m["time"] is not None]
+            if shifted:
+                # DEC-58: the filter removes output rows only, after the window or shift.
+                caveats.append(
+                    "The metric_filters apply after the running totals, rolling windows and "
+                    f"earlier periods of {', '.join(f'`{n}`' for n in shifted)} are computed: "
+                    "a row they remove still counts in the window or as the earlier period "
+                    "of the rows returned."
+                )
         rules = []
         for name, uses in sorted(trace.rules.items()):
             rule = g.rules[name]
@@ -297,9 +306,10 @@ class EvidenceBuilder:
         ``kind`` is ``grain_to_date`` (``period`` null for a running total over all time),
         ``window`` (``window`` as written and its ``days``, or, for a window in months, null
         ``days`` and its ``months``, DEC-59; with ``from_facts`` true when the
-        window is recomputed from the facts of each window, as a distinct count is, DEC-49,
-        rather than combined from daily values) or ``offset`` (each input read at
-        an earlier period, through nested metrics too). ``time_dimension`` and ``query_grain``
+        window is recomputed from the facts of each window, as a distinct count is, DEC-49, and
+        an average is, DEC-60, rather than combined from daily values) or ``offset`` (each
+        input read at an earlier period, through nested metrics too). ``time_dimension`` and
+        ``query_grain``
         are the request's time dimension and its grain. ``filters_applied`` says when the
         request's ``filters`` and the row filters restrict the rows: ``before`` the running
         total, so a filter on the time dimension also leaves out the earlier periods it would
@@ -311,7 +321,9 @@ class EvidenceBuilder:
         and for an offset (DEC-54): they choose the output rows and each shifted input still
         reads the whole earlier period. Each is ``before`` only when ``trace`` (the query's)
         shows a filter on its time dimension whose shape the planner could not split. A running
-        total over all time stays ``before``.
+        total over all time stays ``before``. With ``metric_filters`` in the request,
+        ``metric_filters_applied`` is ``after`` (DEC-58): they remove output rows once the
+        window or shift is computed, so a row they remove still feeds the others.
         """
         g = self.graph
         metric = g.metrics.get(name) if name not in g.measure_owner else None
@@ -345,14 +357,19 @@ class EvidenceBuilder:
         ):
             split = trace.window_filters.get(name) if trace else None
             applied = "before" if split and split["before"] else "time_after"
-        return time | {
+        time |= {
             "time_dimension": request.dimensions[refs.index(ref)] if ref else None,
             "query_grain": ref.grain if ref else None,
             "filters_applied": applied,
         }
+        if request.metric_filters:
+            # DEC-58: metric filters keep output rows after the window or shift is computed.
+            time["metric_filters_applied"] = "after"
+        return time
 
     def _recomputed(self, metric: CumulativeMetric) -> bool:
-        """Whether a rolling window is recomputed from the facts of each window (DEC-49)."""
+        """Whether a rolling window is recomputed from the facts of each window: a distinct
+        count (DEC-49) or an average (DEC-60)."""
         owner = self.graph.measure_owner.get(metric.measure)
         if owner is None:
             return False
@@ -462,6 +479,12 @@ class EvidenceBuilder:
             if metric.window:
                 each = "month" if metric.window_months() is not None else "day"
                 if self._recomputed(metric):
+                    owner = g.measure_owner[metric.measure]
+                    if g.models[owner].measures[metric.measure].agg == "avg":
+                        # The window's sum over its count of non-null values (DEC-60), never an
+                        # average of daily averages.
+                        column = inner.removeprefix("AVG(").removesuffix(")")
+                        inner = f"SUM({column}) / COUNT({column})"
                     return f"{inner} recomputed over the {metric.window} ending on each {each}"
                 return f"{inner} over the {metric.window} ending on each {each}"
             period = metric.grain_to_date or "all time"
