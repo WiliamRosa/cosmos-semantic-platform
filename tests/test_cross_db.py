@@ -5,7 +5,7 @@ and users, and requires DuckDB, Postgres and SQL Server to return exactly the sa
 Rolling-window metrics, valid only at day grain, get draws of their own so every run has them,
 also with a filter on their time dimension (DEC-34); so do grain-to-date metrics with a filter
 on their time dimension (DEC-48), and metrics that read an input at an earlier period, valid
-only at the grains it fits.
+only at the grains it fits, and requests that return periods with no facts (DEC-72).
 Also checks that a refused request is refused on every data source.
 """
 
@@ -484,7 +484,65 @@ def _metric_filter_requests(graph, count: int, seed: int):
     return produced
 
 
+def _fill_period_requests(graph, count: int, seed: int):
+    """Requests that return periods without facts (DEC-72): up to three metrics without
+    running totals or offsets, one time dimension at day, week or month grain, a range of days
+    before today with an exclusive or inclusive upper bound, on the column or at the grain, and
+    a request filter or none. Its own generator, as for rolling windows."""
+    rng = random.Random(seed)
+    plain = sorted(
+        name
+        for name in set(graph.metrics) | set(graph.measure_owner)
+        if not isinstance(graph.metrics.get(name), CumulativeMetric)
+        and not _offset_grains(graph, name)
+    )
+    times = sorted(
+        f"{m}.{d}"
+        for m, node in graph.models.items()
+        for d, spec in node.dimensions.items()
+        if spec.type == "time" and not spec.sensitivity
+    )
+    produced, attempts = [], 0
+    while len(produced) < count and attempts < count * 50:
+        attempts += 1
+        time = rng.choice(times)
+        grain = rng.choice(["day", "week", "month"])
+        bound = rng.choice([time, f"{time}__{grain}"])
+        start = rng.randint(20, 400)
+        end = rng.randint(0, start - 1)
+        upper = rng.choice(["<", "<="])
+        request = QueryRequest(
+            metrics=rng.sample(plain, rng.randint(1, 3)),
+            dimensions=[f"{time}__{grain}"],
+            filters=[
+                f"{{{bound}}} >= CURRENT_DATE - INTERVAL '{start}' DAY",
+                f"{{{bound}}} {upper} CURRENT_DATE - INTERVAL '{end}' DAY",
+                *rng.sample(FILTERS, rng.choice([0, 1])),
+            ],
+            fill_periods=True,
+        )
+        principal = Principal(
+            user={"region": rng.choice(REGIONS)}, channel=rng.choice(["api", "mcp"])
+        )
+        try:
+            for dialect in DIALECTS:
+                Planner(graph, dialect).plan(request, principal)
+        except CosmosError:
+            continue
+        produced.append((request, principal))
+    return produced
+
+
+def test_fill_period_draws_are_deterministic_and_vary(graph):
+    first = _fill_period_requests(graph, FILL_PERIODS_PER_RUN, seed=2026)
+    assert len(first) == FILL_PERIODS_PER_RUN
+    assert first == _fill_period_requests(graph, FILL_PERIODS_PER_RUN, seed=2026)
+    grains = {request.dimensions[0].rsplit("__", 1)[1] for request, _ in first}
+    assert grains == {"day", "week", "month"}
+
+
 REQUESTS_PER_RUN = 80
+FILL_PERIODS_PER_RUN = 10
 ROLLING_PER_RUN = 12
 ROLLING_DATE_FILTER_PER_RUN = 8
 TO_DATE_FILTER_PER_RUN = 8
@@ -602,6 +660,9 @@ def test_random_requests_give_the_same_numbers_everywhere(graph, connectors):
     monthly = _month_window_requests(graph, MONTH_WINDOW_PER_RUN, seed=2026)
     assert len(monthly) == MONTH_WINDOW_PER_RUN
     requests += monthly
+    filled = _fill_period_requests(graph, FILL_PERIODS_PER_RUN, seed=2026)
+    assert len(filled) == FILL_PERIODS_PER_RUN
+    requests += filled
     for i, (request, principal) in enumerate(requests):
         results = {}
         for name, connector in connectors.items():

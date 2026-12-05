@@ -279,7 +279,19 @@ def create_app(
             "data_source": compiled.data_source,
         }
 
-    _add_console(app, service, User)
+    @app.get(
+        "/v1/console/onboarding",
+        summary="Console: the Get started checklist and the addresses agents connect to",
+    )
+    def console_onboarding(_user: User, request: Request) -> dict[str, Any]:
+        return console.onboarding(
+            auth=authenticator.settings if authenticator else None,
+            allow_anonymous=allow_anonymous,
+            base_url=_base_url(request.scope, public_url),
+            mcp=mcp_app is not None,
+        )
+
+    console = _add_console(app, service, User)
     return app
 
 
@@ -307,7 +319,7 @@ def _console_files(directory: Path = CONSOLE_DIST):
     return ConsoleFiles(directory=directory, html=True)
 
 
-def _add_console(app: FastAPI, service: SemanticService, User: Any) -> None:
+def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
     """Read-only console views (ADR 0012) under /v1/console, and the built web app at /console."""
     from cosmos_semantic.console import Console
 
@@ -328,6 +340,10 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> None:
     @app.get("/v1/console/catalog", summary="Console: metrics, rules and concepts with status")
     def console_catalog(_user: User) -> dict[str, Any]:
         return console.catalog()
+
+    @app.get("/v1/console/model-map", summary="Console: models, joins and what each one feeds")
+    def console_model_map(user: User) -> dict[str, Any]:
+        return console.model_map(user)
 
     @app.get("/v1/console/members/{member_id:path}", summary="Console: one member in detail")
     def console_member(member_id: str, user: User) -> dict[str, Any]:
@@ -351,6 +367,16 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> None:
     def console_runs(_user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
         return console.runs(limit=min(limit, 500), offset=offset)
 
+    @app.get(
+        "/v1/console/reconciliations/{case}",
+        summary=(
+            "Console: one reconciliation case, its latest result and stored report "
+            "(rows that do not match, causes, tolerance)"
+        ),
+    )
+    def console_reconciliation(case: str, user: User) -> dict[str, Any]:
+        return console.reconciliation(case, user)
+
     if (CONSOLE_DIST / "index.html").exists():
         app.mount("/console", _console_files(), name="console")
     else:
@@ -373,3 +399,4 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> None:
             allow_methods=["GET", "POST"],
             allow_headers=["Authorization", "X-API-Key", "Content-Type"],
         )
+    return console

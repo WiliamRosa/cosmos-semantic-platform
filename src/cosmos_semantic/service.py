@@ -388,6 +388,10 @@ class SemanticService:
         # runs log and the time each case last ran.
         self._reconcile_lock = threading.Lock()
         self._last_reconciled: dict[str, float] = {}
+        # The latest report of each case run through the API or MCP, row diff included (at
+        # most MAX_RECONCILE_DIFF_ROWS rows), for the console's detail panel (DEC-65). Kept in
+        # memory only: the runs log, which every authenticated user reads, holds a summary.
+        self.reconcile_reports: dict[str, dict[str, Any]] = {}
         if reconcile_min_interval is None:
             raw = os.environ.get("COSMOS_RECONCILE_MIN_INTERVAL")
             try:
@@ -426,6 +430,7 @@ class SemanticService:
                 table = self.engine.connector(compiled.data_source).execute(
                     compiled.sql, max_rows=request.limit
                 )
+                freshness = self._freshness(compiled, principal)
         except CosmosError as exc:
             self._audit(
                 {"request": request, "principal": principal, "compiled": compiled}, error=exc
@@ -438,6 +443,7 @@ class SemanticService:
             data_source=source,
             table=table,
             query_id=query_id or new_query_id(),
+            freshness=freshness,
         )
         rows = [{k: jsonable(v) for k, v in row.items()} for row in table.to_pylist()]
         truncated = max_rows is not None and len(rows) > max_rows
@@ -455,6 +461,54 @@ class SemanticService:
             "truncated": truncated,
             "evidence": evidence,
         }
+
+    def _freshness(self, compiled: CompiledQuery, principal: Principal) -> list[dict[str, Any]]:
+        """The latest day with rows of each model the answer reads that declares `freshness`
+        (DEC-64): one query per such model, the `dimension_values` time range of its time
+        dimension, so in the model's local days and under the model's own row filters for
+        ``principal`` (and those of models its own filters need), not under row filters that
+        reach the model only through joins from other models: a caller restricted by a
+        `customers` filter sees the latest order day across all customers, as
+        `dimension_values` already shows. It runs at the answer's ``as_of`` and
+        ``rules_as_of`` and reads no day after ``as_of``, so a past answer is judged against
+        the data it could have read. The request's filters do not apply: a filter on the
+        time dimension would make every answer about a past period look stale. Empty, and no
+        query runs, when no model read declares it. A failed freshness query, or a latest day
+        that cannot be read, does not fail the answer; its entry carries the error."""
+        out: list[dict[str, Any]] = []
+        graph = self.engine.graph
+        for name in compiled.models:
+            dim = graph.models[name].spec.freshness_dimension()
+            if dim is None or dim.freshness is None:
+                continue
+            member = f"{name}.{dim.name}"
+            entry: dict[str, Any] = {
+                "model": name,
+                "time_dimension": member,
+                "max_age": dim.freshness.max_age,
+                "max_age_days": dim.freshness.max_age_days(),
+            }
+            try:
+                ranged = self.engine.compile_time_range(
+                    member,
+                    principal,
+                    as_of=compiled.as_of,
+                    rules_as_of=compiled.rules_as_of,
+                )
+                table = self.engine.connector(ranged.data_source).execute(ranged.sql)
+                row = table.to_pylist()[0] if table.num_rows else {}
+                through = _iso_day(row.get("max_day"))
+            except CosmosError as exc:
+                out.append(entry | {"data_through": None, "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            except ValueError:
+                # A value the database returned that is not a day: the answer still stands.
+                out.append(entry | {"data_through": None, "error": "the latest day is not a date"})
+                continue
+            entry["data_through"] = through
+            entry["sql"] = {"text": ranged.sql, "hash": sql_hash(ranged.sql)}
+            out.append(entry)
+        return out
 
     def dimension_values(
         self,
@@ -833,6 +887,9 @@ class SemanticService:
                         f"seconds ago; try again in {wait} seconds"
                     )
                 self._last_reconciled[case.id] = now
+                # This run replaces the kept report, even when it errors: without a runs log
+                # nothing else would tell the console that an older report is out of date.
+                self.reconcile_reports.pop(case.id, None)
                 run = run_checks(
                     graph,
                     model_hash=self.evidence.model_hash,
@@ -891,6 +948,21 @@ class SemanticService:
             },
         }
         self._audit(context, evidence=evidence, ms=time.perf_counter() - started, event="reconcile")
+        self.reconcile_reports[case.id] = {
+            "run_id": run["run_id"],
+            "at": run["at"],
+            # What the console checks before showing it to another viewer (DEC-65).
+            "cases_hash": cases_hash,
+            "dialect": compiled.dialect,
+            "status": report["status"],
+            "rows": report["rows"],
+            "totals": report["totals"],
+            "tolerance": report["tolerance"],
+            "causes": report["causes"],
+            "diff": [_diff_row(row) for row in diff[:MAX_RECONCILE_DIFF_ROWS]],
+            "diff_truncated": report["diff_truncated"] or len(diff) > MAX_RECONCILE_DIFF_ROWS,
+            "tolerated": [_diff_row(row) for row in report["tolerated"]],
+        }
         metric = report["metric"]
         try:
             states = self.health.states()

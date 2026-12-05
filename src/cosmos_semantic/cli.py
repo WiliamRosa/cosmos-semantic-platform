@@ -67,6 +67,7 @@ def _request(
     as_of,
     rules_as_of=None,
     metric_filters=None,
+    fill_periods: bool = False,
 ) -> QueryRequest:
     return QueryRequest(
         metrics=metrics,
@@ -77,6 +78,7 @@ def _request(
         limit=limit,
         as_of=dt.date.fromisoformat(as_of) if as_of else None,
         rules_as_of=dt.date.fromisoformat(rules_as_of) if rules_as_of else None,
+        fill_periods=fill_periods,
     )
 
 
@@ -89,6 +91,17 @@ MetricFilterOpt = Annotated[
         help=(
             "Keep only the rows where a requested metric meets a condition, after aggregation, "
             "such as `{revenue} > 1000`; repeatable (conditions are joined by AND)."
+        ),
+    ),
+]
+FillOpt = Annotated[
+    bool,
+    typer.Option(
+        "--fill-periods",
+        help=(
+            "Return every period between the bounds of the date filter, including periods "
+            "with no facts (counts 0, other metrics empty). Needs one time dimension at day, "
+            "week or month grain and --where filters with both bounds on it."
         ),
     ),
 ]
@@ -346,6 +359,7 @@ def sql(
     limit: LimitOpt = None,
     as_of: AsOfOpt = None,
     rules_as_of: RulesAsOfOpt = None,
+    fill_periods: FillOpt = False,
     user: UserOpt = None,
     agent: AgentOpt = False,
 ) -> None:
@@ -354,7 +368,15 @@ def sql(
         engine = Engine.from_paths(model, load_connections(connections))
         compiled = engine.compile(
             _request(
-                metrics, dimension, filter, order_by, limit, as_of, rules_as_of, metric_filter
+                metrics,
+                dimension,
+                filter,
+                order_by,
+                limit,
+                as_of,
+                rules_as_of,
+                metric_filter,
+                fill_periods,
             ),
             _principal(user, "mcp" if agent else "cli"),
         )
@@ -375,6 +397,7 @@ def query(
     limit: LimitOpt = None,
     as_of: AsOfOpt = None,
     rules_as_of: RulesAsOfOpt = None,
+    fill_periods: FillOpt = False,
     user: UserOpt = None,
     agent: AgentOpt = False,
     show_sql: Annotated[bool, typer.Option("--show-sql")] = False,
@@ -397,6 +420,9 @@ def query(
         cosmos query revenue average_order_value --by orders.status --csv
 
         cosmos query revenue --by customers.state --metric-filter "{revenue} > 1000"
+
+        cosmos query order_count --by orders.ordered_at__day --fill-periods
+        --where "{orders.ordered_at} >= '2026-01-01'" --where "{orders.ordered_at} < '2026-02-01'"
     """
     from cosmos_semantic.service import SemanticService
 
@@ -406,7 +432,15 @@ def query(
         engine = Engine.from_paths(model, load_connections(connections))
         result = SemanticService(engine).query(
             _request(
-                metrics, dimension, filter, order_by, limit, as_of, rules_as_of, metric_filter
+                metrics,
+                dimension,
+                filter,
+                order_by,
+                limit,
+                as_of,
+                rules_as_of,
+                metric_filter,
+                fill_periods,
             ),
             _principal(user, "mcp" if agent else "cli"),
         )
@@ -480,6 +514,9 @@ def _print_evidence(ev: dict, out=typer.echo) -> None:
         out(f"  policy  {f['model']}.{f['name']}: {f['filter']} {f['user_fields']}")
     for f in ev.get("metric_filters", []):
         out(f"  kept    {f['text']} (metric filter, after aggregation)")
+    if ev.get("filled_periods"):
+        filled = ev["filled_periods"]
+        out(f"  filled  every {filled['grain']} of {filled['dimension']} between the bounds")
     out(f"  lineage {', '.join(ev['lineage']['models'])}")
     out(
         f"  sql     {ev['sql']['hash'][:16]}  result {ev['result']['hash'][:16]} "
@@ -1426,14 +1463,26 @@ def export_databricks_cmd(
             ),
         ),
     ] = False,
+    yaml_version: Annotated[
+        str,
+        typer.Option(
+            "--yaml-version",
+            help=(
+                "Metric view YAML version: 1.1 (descriptions, labels and glossary synonyms) "
+                "or 0.1, for workspaces without 1.1 (no metadata)."
+            ),
+        ),
+    ] = "1.1",
 ) -> None:
-    """Exports the model as Databricks Unity Catalog metric view YAML (version 0.1): one view
-    per model with measures, with its one-step joins, its dimensions and those of the joined
-    models, its measures, and the simple, ratio and derived metrics over its own measures. The
-    documents are separated by `---`, each after a comment naming its model. What is not
-    exported is listed as warnings on standard error. A model with row filters or sensitivity
-    is refused unless --allow-policy-loss is given, and one with metrics a metric view cannot
-    carry here unless --allow-metric-loss is given."""
+    """Exports the model as Databricks Unity Catalog metric view YAML (version 1.1, or 0.1 with
+    --yaml-version 0.1): one view per model with measures, with its one-step joins, its
+    dimensions and those of the joined models, its measures, and the simple, ratio and derived
+    metrics over its own measures. In 1.1, descriptions are written as `comment`, metric
+    labels as `display_name` and the glossary's labels as `synonyms`. The documents are
+    separated by `---`, each after a comment naming its model. What is not exported is listed
+    as warnings on standard error. A model with row filters or sensitivity is refused unless
+    --allow-policy-loss is given, and one with metrics a metric view cannot carry here unless
+    --allow-metric-loss is given."""
     from cosmos_semantic.interchange.databricks import export_databricks
 
     try:
@@ -1442,6 +1491,7 @@ def export_databricks_cmd(
             catalog=catalog,
             allow_policy_loss=allow_policy_loss,
             allow_metric_loss=allow_metric_loss,
+            yaml_version=yaml_version,
         )
     except (errors.CosmosError, ValueError) as exc:
         _fail(exc)
@@ -1551,11 +1601,17 @@ def test_rules(model: ModelOpt = Path("semantic")) -> None:
 
 @app.command("import")
 def import_cmd(
-    kind: Annotated[str, typer.Argument(help="dbt, ossie, cube or powerbi (.bim or TMDL folder).")],
+    kind: Annotated[
+        str,
+        typer.Argument(
+            help="dbt, ossie, cube, powerbi (.bim or TMDL folder) or databricks (metric views)."
+        ),
+    ],
     source: Annotated[Path, typer.Argument(help="Source file or folder.")],
     output: Annotated[Path, typer.Option("--output", "-o", help="Output .yml file.")],
     schema_name: Annotated[
-        str | None, typer.Option("--schema", help="Table schema (dbt, Cube, Power BI fallback).")
+        str | None,
+        typer.Option("--schema", help="Table schema (dbt, Cube, Databricks, Power BI fallback)."),
     ] = None,
     allow_policy_loss: Annotated[
         bool,
@@ -1568,12 +1624,15 @@ def import_cmd(
         ),
     ] = False,
 ) -> None:
-    """Imports a model from dbt (latest and legacy), Apache Ossie, Cube (static YAML) or Power BI (.bim or TMDL).
+    """Imports a model from dbt (latest and legacy), Apache Ossie, Cube (static YAML), Power BI
+    (.bim or TMDL) or Databricks Unity Catalog metric views (YAML, version 0.1 and 1.1).
     A Cube access_policy Cosmos cannot express is refused unless --allow-policy-loss is given."""
     from cosmos_semantic.interchange import dump_project, import_model
 
     options: dict = (
-        {"schema": schema_name} if kind in ("dbt", "cube", "powerbi") and schema_name else {}
+        {"schema": schema_name}
+        if kind in ("dbt", "cube", "powerbi", "databricks") and schema_name
+        else {}
     )
     if kind == "cube" and allow_policy_loss:
         options["allow_policy_loss"] = True

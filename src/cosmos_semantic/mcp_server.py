@@ -47,6 +47,8 @@ Personal data (LGPD) never reaches agents: grouping or filtering by it is denied
 Always answer with the number the tool returned. Every `query` result has an `evidence`
 envelope: cite the metric formula, the business rules applied (with owner and test status),
 the reference date (`as_of`) and the `query_id`, so the answer can be audited and replayed.
+When the evidence has a `stale_data` warning, say that the data only runs through its
+`data_through` day.
 Call `replay` with a `query_id` the user ran to tell whether the model, the SQL or the data
 changed since then. Call `explain_change` to answer "why did this number change?": the
 change of a metric between two periods, split by the values of dimensions.
@@ -124,6 +126,11 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
             "only the rows where a requested metric meets a condition, after aggregation, such "
             "as `{revenue} > 1000`: a metric compared with a number (`=`, `<>`, `<`, `<=`, `>`, "
             "`>=`) or `IS NULL` / `IS NOT NULL`, joined by AND; `limit` applies after them. "
+            "`fill_periods: true` returns every period between the bounds of the date filter, "
+            "including periods with no facts (counts are 0 there, sums and ratios null): it "
+            "needs exactly one dimension, a time dimension at day, week or month grain, and "
+            "filters on it with a lower bound (`>=`) and an upper bound (`<` or `<=`); "
+            "cumulative metrics and offsets are refused with it. "
             f"Returns at most {MAX_ROWS_FOR_AGENTS} rows."
         )
     )
@@ -137,6 +144,7 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
         limit: int | None = None,
         as_of: str | None = None,
         rules_as_of: str | None = None,
+        fill_periods: bool = False,
     ) -> dict[str, Any]:
         def run():
             request = QueryRequest(
@@ -148,6 +156,7 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
                 limit=limit,
                 as_of=as_of,
                 rules_as_of=rules_as_of,
+                fill_periods=fill_periods,
             )
             return service.query(request, principal(ctx), max_rows=MAX_ROWS_FOR_AGENTS)
 

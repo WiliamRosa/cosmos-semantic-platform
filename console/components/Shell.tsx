@@ -14,8 +14,10 @@ import {
   MessageSquareText,
   Monitor,
   Moon,
+  Network,
   Search,
   Sun,
+  Rocket,
   Telescope,
   Workflow,
   X,
@@ -31,9 +33,11 @@ import { CommandPalette } from "./CommandPalette";
 import { Logo } from "./Logo";
 
 const NAV: { href: string; key: Key; icon: typeof Activity }[] = [
+  { href: "/start/", key: "nav.start", icon: Rocket },
   { href: "/", key: "nav.overview", icon: LayoutDashboard },
   { href: "/processes/", key: "nav.processes", icon: Workflow },
   { href: "/catalog/", key: "nav.catalog", icon: BookOpen },
+  { href: "/model/", key: "model.nav", icon: Network },
   { href: "/answers/", key: "nav.answers", icon: MessageSquareText },
   { href: "/explore/", key: "nav.explore", icon: Telescope },
   { href: "/health/", key: "nav.health", icon: Activity },
