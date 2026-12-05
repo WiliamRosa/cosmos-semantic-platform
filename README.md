@@ -59,7 +59,7 @@ rules, row filters, personal data and connecting an AI agent over MCP. Extras: `
 - every audited answer, with a button to reproduce it;
 - usage and cost per agent.
 
-`cosmos check` records rule tests and reconciliations against legacy reports, so the console shows health over time. With `--github`, `cosmos validate` and `cosmos check` report each problem as an annotation on its line of a pull request; see [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md).
+`cosmos check` records rule tests and reconciliations against legacy reports, so the console shows health over time. With `--github`, `cosmos validate` and `cosmos check` report each problem as an annotation on its line of a pull request, and `cosmos diff` shows what a model change does to metrics, SQL and owners; see [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md).
 
 ## Development
 
@@ -101,6 +101,11 @@ export COSMOS_AUDIT_LOG=data/audit.jsonl
 uv run cosmos query average_order_value --by customers.segment --where "{rule.active_customer}"   -u region=Northeast --evidence -m examples/ecommerce/semantic -c examples/ecommerce/connections.yml
 uv run cosmos replay <query_id> -m examples/ecommerce/semantic -c examples/ecommerce/connections.yml
 
+# Why revenue changed between two months, split by status and ranked by contribution
+# (the same answer as the MCP tool explain_change; --json or --csv for scripts)
+uv run cosmos explain-change revenue --before 2026-10-01..2026-10-31 --after 2026-11-01..2026-11-30 \
+  --by orders.status -m examples/ecommerce/semantic -c examples/ecommerce/connections.yml
+
 # Reconcile a governed metric with legacy SQL, another model or a report's exported numbers (CSV),
 # and explain the divergence
 uv run cosmos reconcile revenue --by orders.status --sql legacy_revenue.sql   -m examples/ecommerce/semantic -c examples/ecommerce/connections.yml
@@ -109,6 +114,9 @@ uv run cosmos reconcile --cases examples/ecommerce/divergence_zoo.yml   -m examp
 
 # What a change affects, and who queried it (also: --changes-from <previous model>)
 uv run cosmos impact rule:active_customer -m examples/ecommerce/semantic --audit data/audit.jsonl
+
+# What a model change does: members before and after, requests whose SQL changes, owners affected
+uv run cosmos diff --base origin/main -m examples/ecommerce/semantic --cases reference/queries.yml
 
 # Past numbers under the rule in effect then, or under today's rule
 uv run cosmos query customer_count -w "{rule.active_customer}" --as-of 2026-06-30 --rules-as-of 2026-10-23   -u region=Midwest -m examples/ecommerce/semantic -c examples/ecommerce/connections.yml
@@ -190,7 +198,7 @@ A request (`POST /v1/query`, `POST /v1/sql`, the MCP tool `query` and `cosmos qu
 
 `POST /v1/reconcile/{case}` (and the MCP tool `reconcile`) runs a reconciliation case the operator declared, so an agent can ask whether a number is still reconciled instead of only reading `last_reconciled_at` (DEC-45). Point `COSMOS_CHECK_CASES` at the same cases file `cosmos check --cases` reads, since health matches cases by id (each run records the file's sha256 as `cases_hash`); `GET /v1/reconcile` (the MCP tool without `case`) lists its cases by id and title only. The call compares the governed metric with the case's legacy SQL now and returns the `outcome` (`pass` or `fail`), the row counts and totals, the row diff (every row that does not match, at most 200, `max_rows` asks for fewer), the likely causes, the metric's updated `health` and the evidence (hashes of both SQL statements, never the legacy SQL itself). The evidence carries a `reconcile_id`, not a `query_id`: a reconciliation is not replayable; run the case again instead. It appends a partial check run to `COSMOS_RUNS_LOG`, so health updates for that case while the other cases keep the latest `cosmos check` result. It never takes SQL from the caller, runs with the caller's identity and is audited like a query (event `reconcile`). Row filters cannot be applied to hand-written SQL, so a case is refused (403) when a row filter applies to its governed side, or when its SQL reads anything other than tables of models without row filters (another table, a view, a table function, or a CTE named like a table). An unknown case is a 404 that does not repeat the id. A case runs at most once a minute (`COSMOS_RECONCILE_MIN_INTERVAL`, in seconds); a call sooner is a 429 and records no run. A case that cannot run is recorded with its error type only. The console's Checks page opens a case's latest result and kept row diff, and admins can run it again from there (`GET /v1/console/reconciliations/{case}`, DEC-65, see [the console guide](docs/console.md#open-a-reconciliation-case)).
 
-`POST /v1/explain-change` (and the MCP tool `explain_change`) answers "why did this number change?" (DEC-63): it takes a `metric`, two periods (`before` and `after`, each `{"start": "2026-10-01", "end": "2026-10-31"}`, days included) and one or more `dimensions`, and returns the change split by each dimension's values, largest contribution first, at most `limit` values (20 by default) with the rest summed into `other`. The numbers are four ordinary queries with the same filters, row filters, `as_of` and evidence: per period, one grouped by the dimensions and one ungrouped. The ungrouped one gives the period's value exactly as `query` returns it. The response's evidence carries the four `query_id`s and the check `contributions_sum_to_total`, which compares each split with the change of those totals and reports a mismatch with a caveat. Only simple metrics over `sum` and `count` measures are explained, so each split adds up to the total change; ratios, averages, distinct counts and other metrics are refused with the reason. See [contribution analysis](docs/architecture.md#contribution-analysis).
+`POST /v1/explain-change` (and the MCP tool `explain_change` and `cosmos explain-change`) answers "why did this number change?" (DEC-63): it takes a `metric`, two periods (`before` and `after`, each `{"start": "2026-10-01", "end": "2026-10-31"}`, days included) and one or more `dimensions`, and returns the change split by each dimension's values, largest contribution first, at most `limit` values (20 by default) with the rest summed into `other`. The numbers are four ordinary queries with the same filters, row filters, `as_of` and evidence: per period, one grouped by the dimensions and one ungrouped. The ungrouped one gives the period's value exactly as `query` returns it. The response's evidence carries the four `query_id`s and the check `contributions_sum_to_total`, which compares each split with the change of those totals and reports a mismatch with a caveat. Only simple metrics over `sum` and `count` measures are explained, so each split adds up to the total change; ratios, averages, distinct counts and other metrics are refused with the reason. See [contribution analysis](docs/architecture.md#contribution-analysis).
 
 To connect Claude, VS Code with GitHub Copilot, Azure AI Foundry or a REST client to a running server, see [Connect agents](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/connect-agents.md); the console's Get started page shows the same settings with the server's addresses filled in.
 
@@ -231,7 +239,7 @@ Editors validate and autocomplete model files through the JSON Schema in [schema
 | --- | --- |
 | [Quickstart](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md) | From `pip install` to a governed metric, business rules, policies and an AI agent over MCP |
 | [Console](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/console.md) | The read-only web console: views, `cosmos check`, access and development |
-| [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md) | Checking a model in its repository's CI: `cosmos validate --json`, `--github` annotations and a workflow to copy |
+| [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md) | Checking a model in its repository's CI: `cosmos validate --json`, `--github` annotations, `cosmos diff` and a workflow to copy |
 | [Product vision](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/product-vision.md) | Problem, audience, positioning, free and paid editions |
 | [Architecture](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/architecture.md) | Components, query planner, cross-database guarantees, security, deployment |
 | [Semantic model](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/semantic-model.md) | The authoring format, the generated SQL and the exports |
