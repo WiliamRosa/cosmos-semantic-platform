@@ -1463,14 +1463,26 @@ def export_databricks_cmd(
             ),
         ),
     ] = False,
+    yaml_version: Annotated[
+        str,
+        typer.Option(
+            "--yaml-version",
+            help=(
+                "Metric view YAML version: 1.1 (descriptions, labels and glossary synonyms) "
+                "or 0.1, for workspaces without 1.1 (no metadata)."
+            ),
+        ),
+    ] = "1.1",
 ) -> None:
-    """Exports the model as Databricks Unity Catalog metric view YAML (version 0.1): one view
-    per model with measures, with its one-step joins, its dimensions and those of the joined
-    models, its measures, and the simple, ratio and derived metrics over its own measures. The
-    documents are separated by `---`, each after a comment naming its model. What is not
-    exported is listed as warnings on standard error. A model with row filters or sensitivity
-    is refused unless --allow-policy-loss is given, and one with metrics a metric view cannot
-    carry here unless --allow-metric-loss is given."""
+    """Exports the model as Databricks Unity Catalog metric view YAML (version 1.1, or 0.1 with
+    --yaml-version 0.1): one view per model with measures, with its one-step joins, its
+    dimensions and those of the joined models, its measures, and the simple, ratio and derived
+    metrics over its own measures. In 1.1, descriptions are written as `comment`, metric
+    labels as `display_name` and the glossary's labels as `synonyms`. The documents are
+    separated by `---`, each after a comment naming its model. What is not exported is listed
+    as warnings on standard error. A model with row filters or sensitivity is refused unless
+    --allow-policy-loss is given, and one with metrics a metric view cannot carry here unless
+    --allow-metric-loss is given."""
     from cosmos_semantic.interchange.databricks import export_databricks
 
     try:
@@ -1479,6 +1491,7 @@ def export_databricks_cmd(
             catalog=catalog,
             allow_policy_loss=allow_policy_loss,
             allow_metric_loss=allow_metric_loss,
+            yaml_version=yaml_version,
         )
     except (errors.CosmosError, ValueError) as exc:
         _fail(exc)

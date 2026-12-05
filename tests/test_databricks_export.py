@@ -1,5 +1,5 @@
-"""Export to Databricks metric views (DEC-42): the YAML's structure, what fails closed, and the
-same numbers as the planner. On DuckDB each metric view is evaluated by a small emulator (the
+"""Export to Databricks metric views (DEC-42, DEC-73): the YAML's structure, its metadata in
+version 1.1, version 0.1 unchanged, what fails closed, and the same numbers as the planner. On DuckDB each metric view is evaluated by a small emulator (the
 view's measures grouped by a dimension over the source LEFT JOINed to its joins); on Databricks
 the views are created and queried with ``MEASURE()``, skipped without Databricks credentials."""
 
@@ -24,7 +24,10 @@ from cosmos_semantic.loader import load_project
 from cosmos_semantic.planner import Planner, QueryRequest
 from cosmos_semantic.spec import Project
 
-from .conftest import EXAMPLE
+from .conftest import EXAMPLE, ROOT
+
+FIXTURES = ROOT / "tests" / "fixtures" / "databricks"
+METADATA = ("comment", "display_name", "synonyms")
 
 LOSS_FLAGS = {"allow_policy_loss": True, "allow_metric_loss": True}
 # Metrics the export refuses in the example: running totals, rolling windows, offsets (and
@@ -78,7 +81,7 @@ def test_structure(project):
     views, warnings = metric_views(project, catalog="main", **LOSS_FLAGS)
     assert list(views) == ["customers", "products", "orders", "order_items", "payments"]
     orders = views["orders"]
-    assert orders["version"] == 0.1
+    assert orders["version"] == 1.1
     assert orders["source"] == "main.public.orders"
     assert orders["joins"] == [
         {
@@ -133,9 +136,136 @@ def test_text_is_one_document_per_view(project):
     assert [d["source"] for d in docs] == [
         f"public.{m}" for m in ("customers", "products", "orders", "order_items", "payments")
     ]
-    assert result.text.startswith("# Metric view for the model `customers`\nversion: 0.1\n")
+    assert result.text.startswith(
+        "# Metric view for the model `customers`\nversion: 1.1\ncomment: Customers\n"
+    )
     # `on` is quoted, so a YAML 1.1 reader keeps it a key rather than the boolean true.
     assert "  'on': source.customer_id = customers.customer_id\n" in result.text
+
+
+def test_version_0_1_is_unchanged(project):
+    """``--yaml-version 0.1`` writes, byte for byte, what the export wrote before DEC-73, with
+    the same warnings (descriptions and labels among them)."""
+    result = export_databricks(project, catalog="main", yaml_version="0.1", **LOSS_FLAGS)
+    assert result.text == (FIXTURES / "ecommerce_0_1.yml").read_text(encoding="utf-8")
+    expected = (FIXTURES / "ecommerce_0_1_warnings.txt").read_text(encoding="utf-8")
+    assert result.warnings == expected.splitlines()
+    assert export_databricks(project, yaml_version=0.1, **LOSS_FLAGS).text == (
+        export_databricks(project, yaml_version="0.1", **LOSS_FLAGS).text
+    )
+
+
+def _without_metadata(views: dict) -> dict:
+    out = {}
+    for name, view in views.items():
+        view = {k: v for k, v in view.items() if k not in ("version", "comment")}
+        for key in ("dimensions", "measures"):
+            if key in view:
+                view[key] = [{k: v for k, v in m.items() if k not in METADATA} for m in view[key]]
+        out[name] = view
+    return out
+
+
+@pytest.mark.parametrize("example", [EXAMPLE, ROOT / "examples" / "tpch" / "semantic"])
+def test_expressions_same_in_both_versions(example):
+    """Version 1.1 only adds metadata: the sources, joins, names and every dimension and
+    measure expression are the same strings as in 0.1."""
+    project = load_project(example)
+    old, old_warnings = metric_views(project, catalog="main", yaml_version="0.1", **LOSS_FLAGS)
+    new, new_warnings = metric_views(project, catalog="main", yaml_version="1.1", **LOSS_FLAGS)
+    assert _without_metadata(new) == _without_metadata(old)
+    assert list(new) == list(old)
+    for name in old:
+        for key in ("dimensions", "measures"):
+            assert [(m["name"], m["expr"]) for m in new[name].get(key, [])] == [
+                (m["name"], m["expr"]) for m in old[name].get(key, [])
+            ]
+    assert {v["version"] for v in old.values()} == {0.1}
+    assert {v["version"] for v in new.values()} == {1.1}
+    # Only the metadata warnings differ.
+    metadata = ("descriptions, labels and owners:", "owners:", "glossary:")
+    assert [w for w in old_warnings if not w.startswith(metadata)] == [
+        w for w in new_warnings if not w.startswith(metadata)
+    ]
+
+
+def test_metadata_version_1_1(project):
+    views, warnings = metric_views(project, catalog="main", **LOSS_FLAGS)
+    orders = views["orders"]
+    # The model's description is the view's comment, written before its source.
+    assert list(orders)[:3] == ["version", "comment", "source"]
+    assert orders["comment"] == "Sales orders, one row per order"
+    assert "comment" not in views["products"]  # only fields that are set
+    dims = {d["name"]: d for d in orders["dimensions"]}
+    assert dims["status"] == {
+        "name": "status",
+        "expr": "source.status",
+        "comment": "completed, canceled or pending",
+    }
+    assert dims["customers_state"] == {"name": "customers_state", "expr": "customers.state"}
+    # A joined model's dimension carries its description, and the glossary's labels of
+    # `dimension:customers.region` (on its own view, without the label equal to its name).
+    assert dims["customers_segment"]["comment"] == "Consumer, SMB or Enterprise"
+    assert dims["customers_region"]["synonyms"] == [
+        "Customer region",
+        "Região do cliente",
+        "região",
+        "region",
+    ]
+    region = next(d for d in views["customers"]["dimensions"] if d["name"] == "region")
+    assert region["synonyms"] == ["Customer region", "Região do cliente", "região"]
+    measures = {m["name"]: m for m in orders["measures"]}
+    assert measures["revenue"] == {
+        "name": "revenue",
+        "expr": "SUM(source.amount)",
+        "comment": "Gross order value",
+        "synonyms": ["Gross revenue", "Receita bruta", "faturamento bruto", "vendas", "sales"],
+    }
+    assert measures["discounts"] == {"name": "discounts", "expr": "SUM(source.discount)"}
+    assert measures["net_revenue"]["comment"] == "Gross revenue minus discounts"
+    assert measures["net_revenue"]["synonyms"][:2] == ["Net revenue", "Receita líquida"]
+    joined = "\n".join(warnings)
+    assert "descriptions, labels" not in joined
+    assert "owners: not exported to Databricks; a metric view has no owner field" in joined
+    assert (
+        "glossary: the labels of 4 concepts are exported as synonyms of the dimensions and "
+        "measures they map to; their definitions, broader and related concepts are not exported "
+        "to Databricks, nor 2 concepts that map to no exported dimension or measure (customer, "
+        "active_customer)"
+    ) in warnings
+
+
+def test_metadata_labels_and_synonym_limit(project):
+    data = _ungoverned(project).model_dump(mode="json", exclude_none=True)
+    for metric in data["metrics"]:
+        if metric["name"] == "net_revenue":
+            metric["label"] = "Net revenue"
+    data["glossary"].append(
+        {
+            "concept": "many_names",
+            "pref_label": {"en": "Order count"},
+            "alt_labels": {"en": [f"name {n}" for n in range(12)], "pt": ["ORDER_COUNT", " "]},
+            "maps_to": "measure:order_count",
+        }
+    )
+    views, warnings = metric_views(Project.model_validate(data), **LOSS_FLAGS)
+    measures = {m["name"]: m for m in views["orders"]["measures"]}
+    # A metric's label is its display name, and is not repeated among the synonyms.
+    net = measures["net_revenue"]
+    assert list(net) == ["name", "expr", "comment", "display_name", "synonyms"]
+    assert net["display_name"] == "Net revenue"
+    assert net["synonyms"] == ["Receita líquida", "faturamento líquido", "net sales"]
+    # At most ten synonyms, the rest named in a warning; the name and blanks are not synonyms.
+    assert measures["order_count"]["synonyms"] == ["Order count", *(f"name {n}" for n in range(9))]
+    assert (
+        "semantic_models.orders.measures.order_count: 13 glossary labels, and a metric view "
+        "takes at most 10 synonyms; not exported: name 9, name 10, name 11"
+    ) in warnings
+
+
+def test_unknown_version(project):
+    with pytest.raises(ValueError, match="version `2.0` is not written"):
+        export_databricks(project, yaml_version="2.0", **LOSS_FLAGS)
 
 
 def test_fails_closed(project):
@@ -233,6 +363,18 @@ def test_cli_export_databricks(tmp_path):
     assert result.exit_code == 0, result.output
     assert "Databricks metric views written to" in result.stdout
     assert yaml.safe_load_all(out.read_text(encoding="utf-8"))
+    assert "\nversion: 1.1\n" in out.read_text(encoding="utf-8")
+    old = runner.invoke(
+        app, ["export", "databricks", "-m", str(EXAMPLE), "--yaml-version", "0.1", *flags]
+    )
+    assert old.exit_code == 0, old.output
+    assert old.stdout == (FIXTURES / "ecommerce_0_1.yml").read_text(encoding="utf-8")
+    assert "warning: descriptions, labels and owners: not exported" in old.stderr
+    bad = runner.invoke(
+        app, ["export", "databricks", "-m", str(EXAMPLE), "--yaml-version", "2.0", *flags]
+    )
+    assert bad.exit_code == 1
+    assert "version `2.0` is not written (only 0.1 and 1.1)" in bad.stderr
 
 
 # -- same numbers --------------------------------------------------------------------------
@@ -310,11 +452,15 @@ def _compare(views: dict, graph, connector, run) -> int:
     return checked
 
 
-def test_same_numbers_duckdb(project, duckdb_connector):
+VERSIONS = pytest.mark.parametrize("version", ["1.1", "0.1"])
+
+
+@VERSIONS
+def test_same_numbers_duckdb(project, duckdb_connector, version):
     """Each exported measure, evaluated as a metric view evaluates it, returns the planner's
     numbers in total, by the model's own dimension and by a joined model's dimension."""
     plain = _ungoverned(project)
-    views, _ = metric_views(plain, **LOSS_FLAGS)
+    views, _ = metric_views(plain, yaml_version=version, **LOSS_FLAGS)
 
     def run(model, view, measure, dim):
         rows = duckdb_connector.execute(_emulated_sql(view, measure, dim)).to_pylist()
@@ -323,12 +469,14 @@ def test_same_numbers_duckdb(project, duckdb_connector):
     assert _compare(views, compile_project(plain), duckdb_connector, run) == 57
 
 
-def test_same_numbers_databricks(project, databricks_connector):
+@VERSIONS
+def test_same_numbers_databricks(project, databricks_connector, version):
     """The exported YAML, created as metric views on Databricks and queried with
-    ``MEASURE()``, returns the planner's numbers on the same warehouse."""
+    ``MEASURE()``, returns the planner's numbers on the same warehouse; in version 1.1 with
+    its comments and synonyms, which Databricks has to accept."""
     catalog = os.environ.get("DATABRICKS_CATALOG", "cosmos_demo")
     plain = _ungoverned(project)
-    views, _ = metric_views(plain, catalog=catalog, **LOSS_FLAGS)
+    views, _ = metric_views(plain, catalog=catalog, yaml_version=version, **LOSS_FLAGS)
     suffix = uuid.uuid4().hex[:8]
     names = {m: f"{catalog}.public.cosmos_mv_{m}_{suffix}" for m in views}
     cursor = databricks_connector._con.cursor()
