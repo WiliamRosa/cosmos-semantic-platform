@@ -28,8 +28,13 @@ from cosmos_semantic.expressions import describe_filter
 from cosmos_semantic.health import RANK, Health, _parse_at
 
 if TYPE_CHECKING:
+    from cosmos_semantic.auth import AuthSettings
     from cosmos_semantic.planner import Principal
     from cosmos_semantic.service import SemanticService
+
+
+# The DuckDB file `cosmos demo-data` fills by default, which the Azure Marketplace image ships.
+DEMO_DUCKDB = "ecommerce.duckdb"
 
 
 def _worst(*states: str) -> str:
@@ -170,6 +175,129 @@ class Console:
             "viewer": {"subject": principal.subject, "admin": self.is_admin(principal)},
         }
 
+    def onboarding(
+        self,
+        *,
+        auth: AuthSettings | None,
+        allow_anonymous: bool,
+        base_url: str,
+        mcp: bool = True,
+    ) -> dict[str, Any]:
+        """The "Get started" checklist: each step's state from what the server knows now.
+
+        Read-only and cheap: no data source is queried (a probe could start a paid warehouse,
+        wait for a timeout or lock a DuckDB file that ``cosmos check`` needs). A source counts
+        as verified when an audited answer or a check run used it, or, for DuckDB, when its
+        file exists. Only booleans and counts are returned, never who asked what, and nothing
+        about credentials beyond the identity mode and the OIDC issuer URL, which
+        ``/.well-known/oauth-protected-resource`` already publishes.
+
+        Each step is ``{id, state, code, params}``: ``state`` is ``done``, ``todo`` or
+        ``unavailable``, and ``code`` with ``params`` let the console word it in en and pt.
+        """
+        g = self.graph
+        audit = self._audit() if self.service.audit_path is not None else None
+        runs = [r for r in self._runs() if not r.get("partial")] if self.runs_path else None
+        steps = [
+            self._step_data_source(audit, runs),
+            _step(
+                "model",
+                "done" if g.metrics else "todo",
+                "loaded" if g.metrics else "no_metrics",
+                models=len(g.models),
+                metrics=len(g.metrics),
+                rules=len(g.rules),
+            ),
+            _step_identity(auth, allow_anonymous),
+        ]
+        if audit is None:
+            steps += [
+                _step("first_answer", "unavailable", "no_audit_log"),
+                _step("agent_connected", "unavailable", "no_audit_log"),
+            ]
+        else:
+            ok = [r for r in audit if r.get("outcome") == "ok"]
+            agent = sum(1 for r in ok if (r.get("principal") or {}).get("channel") == "mcp")
+            steps += [
+                _step(
+                    "first_answer",
+                    "done" if ok else "todo",
+                    "answered" if ok else "no_answers",
+                    answers=len(ok),
+                ),
+                _step(
+                    "agent_connected",
+                    "done" if agent else "todo",
+                    "agent_answered" if agent else "no_agent_answers",
+                    answers=agent,
+                ),
+            ]
+        if runs is None:
+            steps.append(_step("checks", "unavailable", "no_runs_log"))
+        else:
+            steps.append(
+                _step(
+                    "checks",
+                    "done" if runs else "todo",
+                    "checked" if runs else "no_runs",
+                    runs=len(runs),
+                    latest_ok=run_ok(runs[-1]) if runs else None,
+                )
+            )
+        total = len(g.metrics)
+        owned = {m for m in g.metrics if f"metric:{m}" in self._owners}
+        described = {n for n, m in g.metrics.items() if m.description}
+        complete = len(owned & described)
+        steps.append(
+            _step(
+                "ownership",
+                "done" if total and complete == total else "todo",
+                "owned" if total and complete == total else "missing_owners",
+                metrics=total,
+                with_owner=len(owned),
+                described=len(described),
+                complete=complete,
+            )
+        )
+        return {
+            "steps": steps,
+            "api_url": base_url,
+            "mcp_url": f"{base_url}/mcp/" if mcp else None,
+        }
+
+    def _step_data_source(
+        self, audit: list[dict[str, Any]] | None, runs: list[dict[str, Any]] | None
+    ) -> dict[str, Any]:
+        engine = self.service.engine
+        sources = engine.connections.data_sources
+        if not sources:
+            return _step("data_source", "todo", "no_source", sources=0)
+        try:
+            name = engine._source_name(None)
+        except CosmosError:
+            return _step("data_source", "todo", "no_default", sources=len(sources))
+        config = sources[name]
+        params: dict[str, Any] = {"source": name, "type": config.type, "sources": len(sources)}
+        # The Azure Marketplace image and `cosmos demo-data` load the example into this file.
+        demo = config.type == "duckdb" and Path(config.path or "").name == DEMO_DUCKDB
+        params["demo"] = demo
+        if any(r.get("outcome") == "ok" and r.get("data_source") == name for r in audit or []):
+            verified = "answers"
+        elif any(r.get("data_source") == name for r in runs or []):
+            verified = "checks"
+        elif config.type == "duckdb" and config.path and Path(config.path).exists():
+            verified = "file"
+        else:
+            verified = None
+        params["verified_by"] = verified
+        if config.type == "duckdb" and config.path and not Path(config.path).exists():
+            return _step("data_source", "todo", "file_missing", **params)
+        if demo:
+            return _step("data_source", "todo", "demo_data", **params)
+        if verified is None:
+            return _step("data_source", "todo", "not_verified", **params)
+        return _step("data_source", "done", "connected", **params)
+
     def processes(self) -> list[dict[str, Any]]:
         health = self._health()
         out = []
@@ -285,6 +413,109 @@ class Console:
             for c in g.project.glossary
         ]
         return {"items": items}
+
+    @cached_property
+    def _metrics_by_model(self) -> dict[str, list[str]]:
+        """The metrics each model feeds: those that read one of its measures, directly or
+        through other metrics (ratios, derived, cumulative and offset metrics)."""
+        from cosmos_semantic.impact import DependencyGraph
+
+        deps = DependencyGraph(self.graph).dependents
+        out: dict[str, list[str]] = {}
+        for model in self.graph.models:
+            seen: set[str] = set()
+            stack = [f"measure:{m}" for m, o in self.graph.measure_owner.items() if o == model]
+            while stack:
+                for user in deps.get(stack.pop(), ()):
+                    if user.startswith("metric:") and user not in seen:
+                        seen.add(user)
+                        stack.append(user)
+            out[model] = [m for m in self.graph.metrics if f"metric:{m}" in seen]
+        return out
+
+    def model_map(self, principal: Principal) -> dict[str, Any]:
+        """Models as boxes and joins as lines, for the model map (metadata only, no values).
+
+        Each model carries its measures, the metrics it feeds and the business rules bound to
+        it, each with its health, plus whether it holds personal or sensitive dimensions and
+        whether row filters guard it. The row filter expressions are shown to admins only."""
+        from cosmos_semantic.knowledge import owner_of
+
+        g = self.graph
+        health = self._health()
+        admin = self.is_admin(principal)
+        labels: dict[str, dict[str, str]] = {}
+        for concept in g.project.glossary:
+            if concept.maps_to:
+                labels.setdefault(concept.maps_to, dict(concept.pref_label))
+
+        def state(member: str) -> dict[str, Any]:
+            item = health.get(member, {"state": "unchecked", "reasons": []})
+            return {"state": item["state"], "reasons": item["reasons"]}
+
+        models = []
+        for name, node in g.models.items():
+            spec = node.spec
+            keys = [e.name for e in node.entities.values() if e.type in ("primary", "unique")]
+            label = labels.get(f"model:{name}") or next(
+                (labels[f"entity:{k}"] for k in keys if f"entity:{k}" in labels), None
+            )
+            measures = [
+                {"name": m, "agg": measure.agg, "description": measure.description}
+                | state(f"measure:{m}")
+                for m, measure in node.measures.items()
+            ]
+            metrics = [
+                {
+                    "name": m,
+                    "type": g.metrics[m].type,
+                    "description": g.metrics[m].description,
+                }
+                | state(f"metric:{m}")
+                for m in self._metrics_by_model[name]
+            ]
+            rules = [
+                {"name": r, "kind": rule.kind, "description": rule.description} | state(f"rule:{r}")
+                for r, rule in g.rules.items()
+                if name in g.rule_models.get(r, [])
+            ]
+            levels = {d.sensitivity for d in node.dimensions.values() if d.sensitivity}
+            item: dict[str, Any] = {
+                "name": name,
+                "label": label,
+                "description": spec.description,
+                "table": spec.table,
+                "data_source": spec.data_source,
+                "owner": owner_of(g, f"model:{name}"),
+                # Rules bound to the model appear as dimensions too; they are counted as rules.
+                "dimensions": sum(1 for d in node.dimensions if d not in g.rules),
+                "measures": measures,
+                "metrics": metrics,
+                "rules": rules,
+                "personal_data": "personal" in levels,
+                "sensitive_data": "sensitive" in levels,
+                "row_filters": bool(spec.row_filters),
+                "state": _worst(*(x["state"] for x in metrics + measures + rules)),
+            }
+            if admin and spec.row_filters:
+                item["row_filter_rules"] = [
+                    {"name": f.name, "filter": f.filter} for f in spec.row_filters
+                ]
+            models.append(item)
+        joins = [
+            {
+                "from": e.source,
+                "to": e.target,
+                # The compiler only infers many-to-one joins: a foreign key to a primary or
+                # unique key, so each `from` row matches at most one `to` row.
+                "relationship": "many_to_one",
+                "entity": e.entity,
+                "keys": [{"from": e.source_expr, "to": e.target_expr}],
+            }
+            for edges in g.edges.values()
+            for e in edges
+        ]
+        return {"models": models, "joins": joins, "viewer": {"admin": admin}}
 
     def member(self, member_id: str, principal: Principal) -> dict[str, Any]:
         from cosmos_semantic.impact import analyze
@@ -502,6 +733,23 @@ class Console:
         if compiled.trace.row_filters or row_filter_conflicts(case, self.graph, dialect):
             return "row_filters"
         return None
+
+
+def _step(step_id: str, state: str, code: str, **params: Any) -> dict[str, Any]:
+    return {"id": step_id, "state": state, "code": code, "params": params}
+
+
+def _step_identity(auth: AuthSettings | None, allow_anonymous: bool) -> dict[str, Any]:
+    """The identity mode only: never keys, subjects, audiences or tokens."""
+    issuer = auth.issuer if auth else None
+    api_keys = bool(auth and auth.dev_keys)
+    if issuer:
+        return _step("identity", "done", "oidc", issuer=issuer, api_keys=api_keys)
+    if api_keys:
+        return _step("identity", "todo", "api_keys")
+    if allow_anonymous:
+        return _step("identity", "todo", "anonymous")
+    return _step("identity", "todo", "not_configured")
 
 
 def _subject(record: dict[str, Any]) -> str | None:

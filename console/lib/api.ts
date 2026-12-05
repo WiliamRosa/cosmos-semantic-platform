@@ -57,6 +57,22 @@ export interface Overview {
   viewer: { subject: string | null; admin: boolean };
 }
 
+/** One step of the Get started checklist; `code` and `params` are worded in lib/i18n.tsx. */
+export interface OnboardingStep {
+  id: "data_source" | "model" | "identity" | "first_answer" | "agent_connected" | "checks" | "ownership";
+  state: "done" | "todo" | "unavailable";
+  code: string;
+  params: Record<string, string | number | boolean | null>;
+}
+
+/** `GET /v1/console/onboarding`: the checklist and the addresses agents connect to. */
+export interface Onboarding {
+  steps: OnboardingStep[];
+  api_url: string;
+  /** Null when the server does not mount MCP. */
+  mcp_url: string | null;
+}
+
 export interface Process {
   name: string;
   description: string | null;
@@ -104,6 +120,54 @@ export interface CatalogItem {
   label?: Labels;
   synonyms?: Record<string, string[]>;
   maps_to?: string | null;
+}
+
+/** A metric, measure or business rule on the model map, with its health. */
+export interface ModelMapMember {
+  name: string;
+  description: string | null;
+  state: State;
+  reasons: Reason[];
+  /** Metric type, measure aggregation or rule kind. */
+  type?: string;
+  agg?: string;
+  kind?: string;
+}
+
+export interface ModelMapModel {
+  name: string;
+  /** From the glossary concept that maps to the model or to its key. */
+  label: Labels | null;
+  description: string | null;
+  table: string;
+  data_source: string | null;
+  owner: string | null;
+  dimensions: number;
+  measures: ModelMapMember[];
+  /** Metrics that read this model's measures, directly or through other metrics. */
+  metrics: ModelMapMember[];
+  rules: ModelMapMember[];
+  personal_data: boolean;
+  sensitive_data: boolean;
+  row_filters: boolean;
+  /** Admins only: the row filter expressions. */
+  row_filter_rules?: { name: string; filter: string }[];
+  state: State;
+}
+
+export interface ModelMapJoin {
+  from: string;
+  to: string;
+  relationship: "many_to_one";
+  entity: string;
+  keys: { from: string; to: string }[];
+}
+
+/** `GET /v1/console/model-map`: models as boxes, joins as lines (metadata only). */
+export interface ModelMap {
+  models: ModelMapModel[];
+  joins: ModelMapJoin[];
+  viewer: { admin: boolean };
 }
 
 export interface AnswerRow {
@@ -340,10 +404,12 @@ function pageLocally<T>(items: T[], offset: number, limit: number): { items: T[]
 
 export const endpoints = {
   overview: () => api<Overview>("/v1/console/overview"),
+  onboarding: () => api<Onboarding>("/v1/console/onboarding"),
   processes: () => api<Process[]>("/v1/console/processes"),
   graph: (focus?: string) =>
     api<GraphData>(`/v1/console/graph${focus ? `?focus=${encodeURIComponent(focus)}` : ""}`),
   catalog: () => api<{ items: CatalogItem[] }>("/v1/console/catalog"),
+  modelMap: () => api<ModelMap>("/v1/console/model-map"),
   member: (id: string) => api<Member>(`/v1/console/members/${encodeURIComponent(id)}`),
   answers: async ({
     metric,
