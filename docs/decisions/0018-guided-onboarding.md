@@ -1,8 +1,8 @@
 # ADR 0018: Guided onboarding: the UI guides and drafts, Git stays the source of truth
 
-- **Status:** proposed
+- **Status:** accepted (2026-12-05)
 - **Date:** 2026-12-05
-- **Amends:** [ADR 0012](0012-read-only-console.md) (read-only console), once accepted
+- **Amends:** [ADR 0012](0012-read-only-console.md) (read-only console)
 
 ## Context
 
@@ -38,9 +38,11 @@ Rules for every phase:
 
 ## Open questions for the maintainer
 
-1. **Where the customer's model lives in Azure** in phase 2: in the customer's Git repository (best for governance), in versioned Azure storage (simplest for teams without Git), or both, with Git as the recommended option.
-2. **Open core:** ADR 0012 kept "editing with approval flows" as a candidate for a commercial edition. Decide whether phases 2 and 3 belong in the Apache 2.0 core or in the Marketplace offer.
-3. **Sign-in:** phase 2 writes on the user's behalf, so the browser OIDC login (Microsoft Entra ID) that ADR 0012 deferred becomes a prerequisite.
+Answered on 2026-12-05, when the ADR was accepted:
+
+1. **Where the customer's model lives in Azure** in phase 2: **both.** The customer's Git repository is the recommended option, because it is best for governance. Versioned Azure storage is the fallback for teams without Git.
+2. **Open core:** ADR 0012 kept "editing with approval flows" as a candidate for a commercial edition. **Still open.** It must be decided before phase 2 starts: phases 2 and 3 go either in the Apache 2.0 core or in the Marketplace offer.
+3. **Sign-in:** **yes.** Phase 2 writes on the user's behalf, so browser OIDC sign-in (Microsoft Entra ID), which ADR 0012 deferred, is a prerequisite of phase 2.
 
 ## Alternatives considered
 
