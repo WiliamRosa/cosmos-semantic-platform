@@ -7,9 +7,9 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
-## [0.6.0] - 2026-12-01
+## [0.6.0] - 2026-12-05
 
-This release adds rolling windows in months and over distinct counts, reconciliation through MCP and REST, TPC-H reference cases on every container database, and a Databricks metric view export. Date filters now choose the output rows of running totals and offsets without cutting the earlier period they read, expressions are read as standard SQL on every data source, and BigQuery gains safety guards and `TIMESTAMP` support.
+This release adds rolling windows in months, over distinct counts and over averages, `metric_filters` on running totals, rolling windows and offsets, periods with no facts (`fill_periods`), opt-in data freshness in answers, reconciliation through MCP and REST, TPC-H reference cases on every container database, and a Databricks metric view export with descriptions, labels and synonyms. The console gains a Get started page and a model map. Date filters now choose the output rows of running totals and offsets without cutting the earlier period they read, expressions are read as standard SQL on every data source, and BigQuery gains safety guards and `TIMESTAMP` support.
 
 ### Added
 
