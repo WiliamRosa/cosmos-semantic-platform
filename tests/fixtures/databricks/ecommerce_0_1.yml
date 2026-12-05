@@ -1,0 +1,151 @@
+# Metric view for the model `customers`
+version: 0.1
+source: main.public.customers
+dimensions:
+- name: region
+  expr: source.region
+- name: state
+  expr: source.state
+- name: segment
+  expr: source.segment
+- name: created_at
+  expr: source.created_at
+- name: last_order_at
+  expr: source.last_order_at
+- name: email
+  expr: source.email
+- name: tax_id
+  expr: source.tax_id
+- name: health_plan
+  expr: source.health_plan
+measures:
+- name: customer_count
+  expr: COUNT(DISTINCT source.customer_id)
+- name: customer_records
+  expr: COUNT(*)
+---
+# Metric view for the model `products`
+version: 0.1
+source: main.public.products
+dimensions:
+- name: category
+  expr: source.category
+measures:
+- name: product_count
+  expr: COUNT(*)
+---
+# Metric view for the model `orders`
+version: 0.1
+source: main.public.orders
+joins:
+- name: customers
+  source: main.public.customers
+  'on': source.customer_id = customers.customer_id
+dimensions:
+- name: ordered_at
+  expr: source.ordered_at
+- name: status
+  expr: source.status
+- name: has_discount
+  expr: source.discount > 0
+- name: customers_region
+  expr: customers.region
+- name: customers_state
+  expr: customers.state
+- name: customers_segment
+  expr: customers.segment
+- name: customers_created_at
+  expr: customers.created_at
+- name: customers_last_order_at
+  expr: customers.last_order_at
+- name: customers_email
+  expr: customers.email
+- name: customers_tax_id
+  expr: customers.tax_id
+- name: customers_health_plan
+  expr: customers.health_plan
+measures:
+- name: order_count
+  expr: COUNT(*)
+- name: revenue
+  expr: SUM(source.amount)
+- name: discounts
+  expr: SUM(source.discount)
+- name: buyers
+  expr: COUNT(DISTINCT source.customer_id)
+- name: smallest_order
+  expr: MIN(source.amount)
+- name: max_order_value
+  expr: MAX(source.amount)
+- name: completed_revenue
+  expr: SUM(CASE WHEN source.status = 'completed' THEN source.amount END)
+- name: average_order_value
+  expr: CAST(SUM(source.amount) AS DOUBLE) / NULLIF(COUNT(*), 0)
+- name: net_revenue
+  expr: (SUM(source.amount) - SUM(source.discount))
+- name: discount_rate
+  expr: CAST(SUM(source.discount) AS DOUBLE) / NULLIF(SUM(source.amount), 0)
+- name: orders_per_buyer
+  expr: (CAST(COUNT(*) AS DOUBLE) / NULLIF(COUNT(DISTINCT source.customer_id), 0))
+---
+# Metric view for the model `order_items`
+version: 0.1
+source: main.public.order_items
+joins:
+- name: orders
+  source: main.public.orders
+  'on': source.order_id = orders.order_id
+- name: products
+  source: main.public.products
+  'on': source.product_id = products.product_id
+- name: sellers
+  source: main.public.sellers
+  'on': source.seller_id = sellers.seller_id
+dimensions:
+- name: orders_ordered_at
+  expr: orders.ordered_at
+- name: orders_status
+  expr: orders.status
+- name: orders_has_discount
+  expr: orders.discount > 0
+- name: products_category
+  expr: products.category
+- name: sellers_region
+  expr: sellers.region
+- name: sellers_state
+  expr: sellers.state
+measures:
+- name: items_sold
+  expr: SUM(source.quantity)
+- name: item_revenue
+  expr: SUM(source.quantity * source.unit_price)
+- name: avg_quantity
+  expr: AVG(CAST(source.quantity AS DOUBLE))
+- name: line_count
+  expr: COUNT(*)
+---
+# Metric view for the model `payments`
+version: 0.1
+source: main.public.payments
+joins:
+- name: orders
+  source: main.public.orders
+  'on': source.order_id = orders.order_id
+dimensions:
+- name: method
+  expr: source.method
+- name: installments
+  expr: source.installments
+- name: paid_at
+  expr: source.paid_at
+- name: orders_ordered_at
+  expr: orders.ordered_at
+- name: orders_status
+  expr: orders.status
+- name: orders_has_discount
+  expr: orders.discount > 0
+measures:
+- name: paid_value
+  expr: SUM(source.value)
+- name: payment_count
+  expr: COUNT(*)
