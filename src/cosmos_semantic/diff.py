@@ -234,8 +234,12 @@ def model_at(ref: str, model: Path, into: Path) -> Path:
     ]
     if not files:
         raise errors.ModelError(f"`{rel}` has no model files at `{ref}`")
+    base = into.resolve()
     for name in files:
         target = into / name
+        # A crafted tree entry such as `semantic/../../x.yml` must not write outside `into`.
+        if ".." in Path(name).parts or not target.resolve().is_relative_to(base):
+            raise errors.ModelError(f"`{name}` at `{ref}` is not a safe model path")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(git("-C", str(root), "show", f"{ref}:{name}"))
     return into / rel

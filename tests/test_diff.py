@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from cosmos_semantic import diff as diff_module
+from cosmos_semantic import errors
 from cosmos_semantic.cli import app
 from cosmos_semantic.compiler import compile_project
 from cosmos_semantic.diff import diff, load_requests
@@ -250,3 +252,24 @@ def test_base_compares_with_a_git_reference(tmp_path, monkeypatch):
     for ref in ("no-such-ref", "--output=x"):
         result = _run("diff", "--base", ref, "-m", "semantic")
         assert result.exit_code == 1
+
+
+def test_base_refuses_a_tree_entry_outside_the_model(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    shutil.copytree(EXAMPLE, repo / "semantic")
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "model")
+    real_run = diff_module.subprocess.run
+
+    def crafted(args, **kwargs):
+        done = real_run(args, **kwargs)
+        if "ls-tree" in args:
+            done.stdout = b"semantic/../../escaped.yml\0" + done.stdout
+        return done
+
+    monkeypatch.setattr(diff_module.subprocess, "run", crafted)
+    into = tmp_path / "out"
+    with pytest.raises(errors.ModelError, match="not a safe model path"):
+        diff_module.model_at("HEAD", repo / "semantic", into)
+    assert not (tmp_path / "escaped.yml").exists()
