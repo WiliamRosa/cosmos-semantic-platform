@@ -9,6 +9,42 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: a model map. A new page after Catalog draws each data model as a box and each
+  join as a line labelled with its cardinality (many → one), with the number of metrics,
+  measures, dimensions and rules per model and marks for personal or sensitive data and row
+  filters. Selecting a model lists the metrics it feeds, its measures and its business rules,
+  each with its health and a link to its catalog page; a table under the drawing carries the
+  same content for screen readers and small screens. It reads the new read-only
+  `GET /v1/console/model-map`, which returns metadata only and shows row filter expressions to
+  admins only. The public demo includes it. See `docs/console.md`.
+- Console: a **Get started** page, first in the menu, for new deployments such as the Azure
+  Marketplace one. A checklist computed from the running server by the new read-only
+  `GET /v1/console/onboarding` (any signed-in user): the data source (and whether it is still
+  the bundled demo DuckDB), the model's size, the identity mode (OIDC, development API keys or
+  `--allow-anonymous`), a first audited answer, an answer over MCP, a recorded `cosmos check`
+  run, and metrics with an owner and a description. Each step to do says what to run. It
+  returns counts and yes or no only, never who asked what or any credential, and queries no
+  data source. A "Connect an agent" section has copy-paste settings for Claude, VS Code with
+  GitHub Copilot, Azure AI Foundry and REST, with the server's MCP and API addresses. New
+  guide: [docs/connect-agents.md](docs/connect-agents.md).
+- Data freshness in every answer (DEC-64): a time dimension may declare
+  `freshness: {max_age: 1 day}` (days or weeks; one per model). The evidence of every answer
+  that reads that model, over REST and MCP, then carries a `freshness` entry with
+  `data_through`, the latest local day with rows of the model (one `MAX` query per model,
+  under the model's own row filters for the caller, not filters that reach it only through
+  joins, and not the request's filters; at the answer's `as_of` and `rules_as_of`, reading
+  no day after `as_of`), its `age_days` at the answer's `as_of` and `stale`; past
+  `max_age`, a `stale_data` warning in `warnings` and a caveat. Without `freshness` nothing
+  changes: no extra query, the same SQL, `sql_hash`, envelope and model hash. The console
+  badge comes in a later slice.
+
+- Offline checks of the Azure Marketplace package (DEC-70). `tests/test_azure_package.py`
+  runs on every CI build, with no Azure account, and fails when a TextBox in
+  `deploy/azure/createUiDefinition.json` lacks a `constraints.validations` entry with a
+  well-formed, anchored `regex` and a non-empty `message` (the certification failures fixed by
+  hand in #137 and #138), when a wizard output is not a parameter of `main.bicep`, or when a
+  `main.bicep` parameter without a default is not supplied by the wizard. See
+  `deploy/azure/README.md`.
 - Console: open a failed or stale reconciliation and run it again (DEC-65). On the Checks
   page, "Details" on a case opens a panel with its latest result, whether it is stale under
   `health.max_age`, the likely causes, the tolerance that applied and the rows that do not
@@ -99,6 +135,34 @@ format or the API; such changes are listed under **Changed**.
   refused at query time; now no imported metric changes meaning. The randomized cross-database
   test draws month windows at month grain, with and without a date filter. Requests without a
   window in months keep their SQL and `sql_hash`.
+
+- `metric_filters` on running totals, rolling windows and offsets (DEC-58): a request with a
+  cumulative metric or a metric that reads an input at an earlier period now accepts
+  `metric_filters` instead of refusing them, as in "the months where revenue grew more than
+  10% over the month before" (`{revenue_mom_growth} > 0.1`). They keep output rows only,
+  after the window or shift is computed: a day or month they remove still counts in the
+  window, the running total or as the earlier period of the rows returned, and date filters
+  keep their DEC-34, DEC-48 and DEC-54 behaviour. `order_by` and `limit` apply to the rows
+  kept. The evidence says so in each such metric's `time.metric_filters_applied` (`after`)
+  and in `caveats`. Requests without `metric_filters` get the same SQL as before. Reference
+  cases A73 to A75 and A80 check the numbers against hand-written SQL, A80 with a date
+  filter on an offset; A42, which checked the refusal, now checks a month-to-date by day
+  with a metric filter.
+- Rolling windows over an average (DEC-60, second slice of DEC-49): a cumulative metric with a
+  `window` over an `avg` measure ("7-day average order value") is now valid, and is recomputed
+  over each window from the facts as the window's sum over its count of values, never as an
+  average of daily averages. As in SQL `AVG`, a NULL value counts in neither, and a window
+  without a non-null value is NULL; the values are summed as floating point, as the daily
+  `avg` is, so no database divides integers. Each output day is joined to the facts CTE
+  (`<measure>_facts`) of DEC-49, which holds each day's sum and count under the same filters
+  and row filters; a filter on the time dimension still chooses the output days without
+  cutting the windows short (DEC-34), and windows in weeks (DEC-27) work too. The evidence
+  marks such a window with `time.from_facts: true`, and its formula reads `SUM(...) /
+  COUNT(...) recomputed over the 7 days ending on each day`. The dbt and Cube exports refuse
+  it as metric loss, and the dbt, Cube and Power BI imports skip it with a warning, until
+  their numbers are checked against the engine's. Reference cases A70 to A72 check the
+  numbers against hand-written SQL on every database. Requests without such a window keep
+  their SQL and `sql_hash` on every dialect.
 
 - TPC-H on the container databases (DEC-47): the `examples/tpch` reference cases run on
   Postgres, SQL Server, MySQL, MariaDB and Oracle as well as DuckDB. `tests/test_tpch.py`
