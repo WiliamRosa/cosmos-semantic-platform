@@ -213,6 +213,75 @@ def test_member_detail_for_a_rule(setup):
     assert body["impact"]["affected"]["metrics"] or body["impact"]["affected"]["rules"]
 
 
+def test_model_map_shows_models_joins_and_what_they_feed(setup):
+    client, _, _ = setup
+    assert client.get("/v1/console/model-map").status_code == 401
+    body = client.get("/v1/console/model-map", headers=ANALYST).json()
+    models = {m["name"]: m for m in body["models"]}
+    assert set(models) == {"customers", "sellers", "products", "orders", "order_items", "payments"}
+    joins = {(j["from"], j["to"]): j for j in body["joins"]}
+    assert set(joins) == {
+        ("orders", "customers"),
+        ("order_items", "orders"),
+        ("order_items", "products"),
+        ("order_items", "sellers"),
+        ("payments", "orders"),
+    }
+    assert joins[("orders", "customers")]["relationship"] == "many_to_one"
+    assert joins[("orders", "customers")]["keys"] == [{"from": "customer_id", "to": "customer_id"}]
+
+    customers, orders = models["customers"], models["orders"]
+    assert customers["table"] == "public.customers"
+    assert customers["label"] == {"en": "Customer", "pt": "Cliente"}  # glossary, via the entity
+    assert customers["personal_data"] and customers["sensitive_data"]
+    assert not orders["personal_data"] and not orders["sensitive_data"]
+    assert customers["dimensions"] == 8  # the bound rule `active_customer` counts as a rule
+    assert [r["name"] for r in customers["rules"]] == ["active_customer"]
+    assert {"order_count", "revenue"} <= {m["name"] for m in orders["measures"]}
+    # Metrics fed by a model, directly or through other metrics; a metric reading two models
+    # (collection_gap: payments and orders) appears under both.
+    fed = {m["name"] for m in orders["metrics"]}
+    assert {"completed_revenue", "net_revenue", "revenue_mom_growth", "collection_gap"} <= fed
+    assert "collection_gap" in {m["name"] for m in models["payments"]["metrics"]}
+    assert models["sellers"]["metrics"] == []
+    catalog = {
+        i["id"]: i for i in client.get("/v1/console/catalog", headers=ANALYST).json()["items"]
+    }
+    for model in body["models"]:
+        for metric in model["metrics"]:
+            assert metric["state"] == catalog[f"metric:{metric['name']}"]["state"]
+        for rule in model["rules"]:
+            assert rule["state"] == catalog[f"rule:{rule['name']}"]["state"]
+
+
+def test_model_map_hides_row_filter_expressions_from_non_admins(setup):
+    client, _, _ = setup
+    analyst = client.get("/v1/console/model-map", headers=ANALYST).json()
+    customers = next(m for m in analyst["models"] if m["name"] == "customers")
+    assert customers["row_filters"] is True
+    assert "row_filter_rules" not in customers
+    assert "$user.region" not in str(analyst)
+    assert analyst["viewer"] == {"admin": False}
+
+    lead = client.get("/v1/console/model-map", headers=ADMIN).json()
+    customers = next(m for m in lead["models"] if m["name"] == "customers")
+    assert customers["row_filter_rules"] == [
+        {"name": "by_region", "filter": "{region} = $user.region"}
+    ]
+    assert lead["viewer"] == {"admin": True}
+
+
+def test_model_map_returns_no_data_values(setup, duckdb_connector):
+    client, _, _ = setup
+    text = client.get("/v1/console/model-map", headers=ADMIN).text
+    con = duckdb_connector.connection
+    rows = con.sql("SELECT email, tax_id FROM public.customers").fetchall()
+    personal = [value for row in rows for value in row if value]
+    regions = {r for (r,) in con.sql("SELECT DISTINCT region FROM public.customers").fetchall()}
+    assert personal and not any(value in text for value in personal)
+    assert not any(f'"{value}"' in text for value in regions if value)
+
+
 def test_runs_log_ignores_other_events(tmp_path):
     path = tmp_path / "runs.jsonl"
     path.write_text('{"event": "query"}\n\n', encoding="utf-8")

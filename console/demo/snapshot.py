@@ -106,6 +106,7 @@ def main(out: Path) -> None:
         "/v1/console/processes": console.processes(),
         "/v1/console/graph": console.graph_view(None),
         "/v1/console/catalog": console.catalog(),
+        "/v1/console/model-map": console.model_map(VIEWER),
         # Every answer and run: the static demo pages through them in the browser.
         "/v1/console/answers": console.answers(VIEWER, limit=500),
         "/v1/console/runs": console.runs(limit=500),

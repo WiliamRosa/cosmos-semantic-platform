@@ -341,6 +341,10 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
     def console_catalog(_user: User) -> dict[str, Any]:
         return console.catalog()
 
+    @app.get("/v1/console/model-map", summary="Console: models, joins and what each one feeds")
+    def console_model_map(user: User) -> dict[str, Any]:
+        return console.model_map(user)
+
     @app.get("/v1/console/members/{member_id:path}", summary="Console: one member in detail")
     def console_member(member_id: str, user: User) -> dict[str, Any]:
         return console.member(member_id, user)

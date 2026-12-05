@@ -122,6 +122,54 @@ export interface CatalogItem {
   maps_to?: string | null;
 }
 
+/** A metric, measure or business rule on the model map, with its health. */
+export interface ModelMapMember {
+  name: string;
+  description: string | null;
+  state: State;
+  reasons: Reason[];
+  /** Metric type, measure aggregation or rule kind. */
+  type?: string;
+  agg?: string;
+  kind?: string;
+}
+
+export interface ModelMapModel {
+  name: string;
+  /** From the glossary concept that maps to the model or to its key. */
+  label: Labels | null;
+  description: string | null;
+  table: string;
+  data_source: string | null;
+  owner: string | null;
+  dimensions: number;
+  measures: ModelMapMember[];
+  /** Metrics that read this model's measures, directly or through other metrics. */
+  metrics: ModelMapMember[];
+  rules: ModelMapMember[];
+  personal_data: boolean;
+  sensitive_data: boolean;
+  row_filters: boolean;
+  /** Admins only: the row filter expressions. */
+  row_filter_rules?: { name: string; filter: string }[];
+  state: State;
+}
+
+export interface ModelMapJoin {
+  from: string;
+  to: string;
+  relationship: "many_to_one";
+  entity: string;
+  keys: { from: string; to: string }[];
+}
+
+/** `GET /v1/console/model-map`: models as boxes, joins as lines (metadata only). */
+export interface ModelMap {
+  models: ModelMapModel[];
+  joins: ModelMapJoin[];
+  viewer: { admin: boolean };
+}
+
 export interface AnswerRow {
   query_id: string;
   at: string;
@@ -361,6 +409,7 @@ export const endpoints = {
   graph: (focus?: string) =>
     api<GraphData>(`/v1/console/graph${focus ? `?focus=${encodeURIComponent(focus)}` : ""}`),
   catalog: () => api<{ items: CatalogItem[] }>("/v1/console/catalog"),
+  modelMap: () => api<ModelMap>("/v1/console/model-map"),
   member: (id: string) => api<Member>(`/v1/console/members/${encodeURIComponent(id)}`),
   answers: async ({
     metric,

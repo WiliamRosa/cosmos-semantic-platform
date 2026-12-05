@@ -9,6 +9,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: a model map. A new page after Catalog draws each data model as a box and each
+  join as a line labelled with its cardinality (many → one), with the number of metrics,
+  measures, dimensions and rules per model and marks for personal or sensitive data and row
+  filters. Selecting a model lists the metrics it feeds, its measures and its business rules,
+  each with its health and a link to its catalog page; a table under the drawing carries the
+  same content for screen readers and small screens. It reads the new read-only
+  `GET /v1/console/model-map`, which returns metadata only and shows row filter expressions to
+  admins only. The public demo includes it. See `docs/console.md`.
 - Console: a **Get started** page, first in the menu, for new deployments such as the Azure
   Marketplace one. A checklist computed from the running server by the new read-only
   `GET /v1/console/onboarding` (any signed-in user): the data source (and whether it is still
