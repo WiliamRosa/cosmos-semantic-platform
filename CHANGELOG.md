@@ -27,6 +27,23 @@ format or the API; such changes are listed under **Changed**.
   data source. A "Connect an agent" section has copy-paste settings for Claude, VS Code with
   GitHub Copilot, Azure AI Foundry and REST, with the server's MCP and API addresses. New
   guide: [docs/connect-agents.md](docs/connect-agents.md).
+- Periods with no facts (DEC-72, first slice): a request with `fill_periods: true` (REST
+  `/v1/query` and `/v1/sql`, the MCP tool `query`, `cosmos query --fill-periods` and
+  `cosmos sql --fill-periods`) returns every day, week or month between the bounds of its date
+  filter, including periods with no facts, ordered by period unless `order_by` says otherwise.
+  There, a `count` or `count_distinct` input is 0 and the other inputs are NULL, and ratio and
+  derived metrics are computed from them as over no facts (`average_order_value` is NULL). It
+  needs exactly one dimension, a time dimension at day, week or month grain, and filters on it
+  with a lower bound (`>=`) and an upper bound (`<` or `<=`), or a `BETWEEN`, against ISO dates
+  or `CURRENT_DATE` plus or minus an interval; at most 10,000 periods. Other dimensions, other
+  grains, cumulative metrics (running totals, grain-to-date and rolling windows), offsets and a
+  missing bound are refused with an error that says why. The series is a cross join of a digits
+  CTE, the same on every dialect, LEFT JOINed to the aggregates on the period. The evidence
+  records `filled_periods`. The default is off: the SQL, and `sql_hash`, of every request
+  without it is unchanged (pinned for every reference query on nine dialects). Reference cases
+  A85 to A89 (days, ISO weeks with bounds at the grain, months emptied by a filter with
+  payments from another model, two refusals) and new draws in the cross-database test check
+  the numbers.
 - Data freshness in every answer (DEC-64): a time dimension may declare
   `freshness: {max_age: 1 day}` (days or weeks; one per model). The evidence of every answer
   that reads that model, over REST and MCP, then carries a `freshness` entry with

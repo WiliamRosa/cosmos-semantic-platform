@@ -151,6 +151,14 @@ class EvidenceBuilder:
                     "a row they remove still counts in the window or as the earlier period "
                     "of the rows returned."
                 )
+        filled = trace.filled_periods
+        if filled:
+            caveats.append(
+                f"Every {filled['grain']} of `{filled['dimension']}` between the bounds of the "
+                "date filter is returned (fill_periods), periods with no facts included: count "
+                "metrics are 0 there and the other metrics null, and a ratio or derived metric "
+                "is computed from those values."
+            )
         rules = []
         for name, uses in sorted(trace.rules.items()):
             rule = g.rules[name]
@@ -226,6 +234,8 @@ class EvidenceBuilder:
             "rules": rules,
             # Conditions on metric values (DEC-29), after the row filters and aggregation.
             "metric_filters": trace.metric_filters,
+            # Periods with no facts (DEC-72); absent without `fill_periods`.
+            **({"filled_periods": filled} if filled else {}),
             "policies": {
                 "row_filters": merge_row_filters(trace.row_filters),
                 "sensitive_data_blocked_for_agents": principal.is_agent,

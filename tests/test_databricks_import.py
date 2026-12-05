@@ -36,7 +36,7 @@ TIME_DIMENSIONS = ("ordered_at", "created_at", "last_order_at", "paid_at")
 # The reference queries the re-imported model answers as it comes in, and those it also answers
 # once its time dimensions are typed, as the import's warning asks.
 UNTYPED_CASES = ("R05", "R08", "A01", "A02", "A13", "A17", "A19", "A25", "A26", "A28")
-TYPED_CASES = (*UNTYPED_CASES, "R03", "R06", "R07", "A06", "A07")
+TYPED_CASES = (*UNTYPED_CASES, "R03", "R06", "R07", "A06", "A07", "A86")
 
 
 @pytest.fixture(scope="module")

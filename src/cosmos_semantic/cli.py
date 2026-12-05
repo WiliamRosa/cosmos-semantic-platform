@@ -67,6 +67,7 @@ def _request(
     as_of,
     rules_as_of=None,
     metric_filters=None,
+    fill_periods: bool = False,
 ) -> QueryRequest:
     return QueryRequest(
         metrics=metrics,
@@ -77,6 +78,7 @@ def _request(
         limit=limit,
         as_of=dt.date.fromisoformat(as_of) if as_of else None,
         rules_as_of=dt.date.fromisoformat(rules_as_of) if rules_as_of else None,
+        fill_periods=fill_periods,
     )
 
 
@@ -89,6 +91,17 @@ MetricFilterOpt = Annotated[
         help=(
             "Keep only the rows where a requested metric meets a condition, after aggregation, "
             "such as `{revenue} > 1000`; repeatable (conditions are joined by AND)."
+        ),
+    ),
+]
+FillOpt = Annotated[
+    bool,
+    typer.Option(
+        "--fill-periods",
+        help=(
+            "Return every period between the bounds of the date filter, including periods "
+            "with no facts (counts 0, other metrics empty). Needs one time dimension at day, "
+            "week or month grain and --where filters with both bounds on it."
         ),
     ),
 ]
@@ -346,6 +359,7 @@ def sql(
     limit: LimitOpt = None,
     as_of: AsOfOpt = None,
     rules_as_of: RulesAsOfOpt = None,
+    fill_periods: FillOpt = False,
     user: UserOpt = None,
     agent: AgentOpt = False,
 ) -> None:
@@ -354,7 +368,15 @@ def sql(
         engine = Engine.from_paths(model, load_connections(connections))
         compiled = engine.compile(
             _request(
-                metrics, dimension, filter, order_by, limit, as_of, rules_as_of, metric_filter
+                metrics,
+                dimension,
+                filter,
+                order_by,
+                limit,
+                as_of,
+                rules_as_of,
+                metric_filter,
+                fill_periods,
             ),
             _principal(user, "mcp" if agent else "cli"),
         )
@@ -375,6 +397,7 @@ def query(
     limit: LimitOpt = None,
     as_of: AsOfOpt = None,
     rules_as_of: RulesAsOfOpt = None,
+    fill_periods: FillOpt = False,
     user: UserOpt = None,
     agent: AgentOpt = False,
     show_sql: Annotated[bool, typer.Option("--show-sql")] = False,
@@ -397,6 +420,9 @@ def query(
         cosmos query revenue average_order_value --by orders.status --csv
 
         cosmos query revenue --by customers.state --metric-filter "{revenue} > 1000"
+
+        cosmos query order_count --by orders.ordered_at__day --fill-periods
+        --where "{orders.ordered_at} >= '2026-01-01'" --where "{orders.ordered_at} < '2026-02-01'"
     """
     from cosmos_semantic.service import SemanticService
 
@@ -406,7 +432,15 @@ def query(
         engine = Engine.from_paths(model, load_connections(connections))
         result = SemanticService(engine).query(
             _request(
-                metrics, dimension, filter, order_by, limit, as_of, rules_as_of, metric_filter
+                metrics,
+                dimension,
+                filter,
+                order_by,
+                limit,
+                as_of,
+                rules_as_of,
+                metric_filter,
+                fill_periods,
             ),
             _principal(user, "mcp" if agent else "cli"),
         )
@@ -480,6 +514,9 @@ def _print_evidence(ev: dict, out=typer.echo) -> None:
         out(f"  policy  {f['model']}.{f['name']}: {f['filter']} {f['user_fields']}")
     for f in ev.get("metric_filters", []):
         out(f"  kept    {f['text']} (metric filter, after aggregation)")
+    if ev.get("filled_periods"):
+        filled = ev["filled_periods"]
+        out(f"  filled  every {filled['grain']} of {filled['dimension']} between the bounds")
     out(f"  lineage {', '.join(ev['lineage']['models'])}")
     out(
         f"  sql     {ev['sql']['hash'][:16]}  result {ev['result']['hash'][:16]} "

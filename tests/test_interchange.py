@@ -964,7 +964,7 @@ def test_ossie_export_same_numbers(graph, tmp_path, source, request):
     other = compile_project(back.project)
     resolver = _glossary_resolver(other)
     assert {"R17", "R18", "A22", "A24"} <= {c.id for c in REFERENCE}
-    assert len(REFERENCE) == 88
+    assert len(REFERENCE) == 93
     for case in REFERENCE:
         result = run_case(case, other, connector, resolver=resolver)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -1409,7 +1409,7 @@ def test_cube_export_same_numbers(graph, tmp_path, source, request):
     assert {"A08", "A09", "A29", "A30", "A34"} <= {c.id for c in cases}
     assert {"A35", "A36", "A37", "A49", "A50", "A51"} <= {c.id for c in cases}
     assert {"A66", "A67", "A68", "A69"} <= {c.id for c in cases}
-    assert len(cases) == 52
+    assert len(cases) == 55
     for case in cases:
         result = run_case(case, other, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -1421,7 +1421,7 @@ def test_cube_export_same_numbers(graph, tmp_path, source, request):
     # re-imported model too; A33 is the 30-day window of customers by segment.
     assert {"R17", "R18", "A08", "A09", "A32", "A33", "A39", "A40", "A41"} <= {c.id for c in cases}
     assert "A38" in {c.id for c in cases}
-    assert len(cases) == 76
+    assert len(cases) == 81
     for case in cases:
         result = run_case(case, governed, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -1507,7 +1507,7 @@ def test_cube_round_trip_keeps_labels_owners_and_data_source(graph, tmp_path, du
         Project.model_validate(_without_policies(back.project.model_dump(mode="json")))
     )
     cases = _cube_cases(project, policies=False, lost=CUBE_LOST)
-    assert len(cases) == 52
+    assert len(cases) == 55
     for case in cases:
         result = run_case(case, other, duckdb_connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -3450,7 +3450,7 @@ def test_dbt_export_same_numbers(graph, tmp_path, source, request):
         c.id for c in cases
     }
     assert {"A66", "A67", "A68", "A69"} <= {c.id for c in cases}
-    assert len(cases) == 52
+    assert len(cases) == 55
     for case in cases:
         result = run_case(case, other, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -3461,7 +3461,7 @@ def test_dbt_export_same_numbers(graph, tmp_path, source, request):
     governed = compile_project(_with_policies(back.project, graph.project))
     cases = _cube_cases(graph.project, policies=True, lost=DBT_LOST)
     assert {"R17", "R18", "A32", "A33", "A38", "A39", "A40", "A41", "A42"} <= {c.id for c in cases}
-    assert len(cases) == 76
+    assert len(cases) == 81
     for case in cases:
         result = run_case(case, governed, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
