@@ -7,6 +7,10 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-05
+
+This release adds rolling windows in months, over distinct counts and over averages, `metric_filters` on running totals, rolling windows and offsets, periods with no facts (`fill_periods`), opt-in data freshness in answers, reconciliation through MCP and REST, TPC-H reference cases on every container database, and a Databricks metric view export with descriptions, labels and synonyms. The console gains a Get started page and a model map. Date filters now choose the output rows of running totals and offsets without cutting the earlier period they read, expressions are read as standard SQL on every data source, and BigQuery gains safety guards and `TIMESTAMP` support.
+
 ### Added
 
 - Console: a model map. A new page after Catalog draws each data model as a box and each
@@ -1144,7 +1148,8 @@ and on the lowest dependency versions this release allows.
   `GET /v1/glossary`.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
-[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/releases/tag/v0.3.0
