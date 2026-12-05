@@ -279,7 +279,19 @@ def create_app(
             "data_source": compiled.data_source,
         }
 
-    _add_console(app, service, User)
+    @app.get(
+        "/v1/console/onboarding",
+        summary="Console: the Get started checklist and the addresses agents connect to",
+    )
+    def console_onboarding(_user: User, request: Request) -> dict[str, Any]:
+        return console.onboarding(
+            auth=authenticator.settings if authenticator else None,
+            allow_anonymous=allow_anonymous,
+            base_url=_base_url(request.scope, public_url),
+            mcp=mcp_app is not None,
+        )
+
+    console = _add_console(app, service, User)
     return app
 
 
@@ -307,7 +319,7 @@ def _console_files(directory: Path = CONSOLE_DIST):
     return ConsoleFiles(directory=directory, html=True)
 
 
-def _add_console(app: FastAPI, service: SemanticService, User: Any) -> None:
+def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
     """Read-only console views (ADR 0012) under /v1/console, and the built web app at /console."""
     from cosmos_semantic.console import Console
 
@@ -383,3 +395,4 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> None:
             allow_methods=["GET", "POST"],
             allow_headers=["Authorization", "X-API-Key", "Content-Type"],
         )
+    return console

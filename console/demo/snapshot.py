@@ -67,6 +67,7 @@ QUESTIONS = [
 # The demo shows everything, as the local user of `cosmos serve --allow-anonymous` sees it. Admin
 # rights come from how a principal was created, never from its name (see service.py).
 VIEWER = Principal(subject="anonymous", channel="api", local_anonymous=True)
+DEMO_SERVER = "https://cosmos.example.com"
 
 
 def slug(path: str) -> str:
@@ -109,6 +110,10 @@ def main(out: Path) -> None:
         "/v1/console/answers": console.answers(VIEWER, limit=500),
         "/v1/console/runs": console.runs(limit=500),
         "/v1/console/usage": console.usage(VIEWER),
+        # The demo has no server: the snippets point at a placeholder address.
+        "/v1/console/onboarding": console.onboarding(
+            auth=None, allow_anonymous=True, base_url=DEMO_SERVER
+        ),
     }
     for process in graph.project.processes:
         focus = f"process:{process.name}"
