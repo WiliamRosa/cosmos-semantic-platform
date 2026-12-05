@@ -91,6 +91,76 @@ az group delete --name rg-cosmos-semantic-appdef --yes
 # plus the managed resource group an instance created, named after the instance (rg-cosmos-semantic-demo-<timestamp> or similar)
 ```
 
+## Connect your own database
+
+The wizard's **Data source** step chooses what the deployed instance answers from:
+
+- **Demo data (e-commerce sample)**, the default: the bundled e-commerce model on the DuckDB file baked into the image, with no database to set up. With this choice the deployment is exactly the demo deployment it has always been: no Key Vault secret, no Container Apps secret, no extra environment variable.
+- **My database**: your own **PostgreSQL** (including Azure Database for PostgreSQL) or **Azure SQL Database / SQL Server**. The step asks for the type, host, port (empty means 5432 or 1433), database, user, password and, optionally, the schema to model (empty means `public` or `dbo`).
+
+Use a dedicated read-only login. Cosmos Semantic only runs read-only queries, but the login is what actually limits what it can read. The wizard asks for a password of at least 12 characters (the Marketplace rule for password boxes); if the login you would use has a shorter one, that is one more reason to create a dedicated login.
+
+The database must accept connections from the Container App. It has no virtual network in this slice, so it connects over the public internet from the environment's outbound IP addresses (`az containerapp show -n <app> -g <managed-rg> --query properties.outboundIpAddresses`): add a firewall rule for them, or, on Azure, allow access from Azure services. Private endpoints are not supported yet.
+
+### What is stored where
+
+| Value | Where it goes |
+| --- | --- |
+| Password | A secret named `data-source-password` in the deployment's own Key Vault (`<namePrefix>kv<suffix>` in the managed resource group). The Container App reads it through a [Key Vault reference](https://learn.microsoft.com/azure/container-apps/manage-secrets#reference-secret-from-key-vault) with its user-assigned managed identity, which has only "Key Vault Secrets User" on that vault, and passes it to the container as `COSMOS_DATA_SOURCE_PASSWORD` (a `secretRef`). It is a `@secure()` parameter, so it is not kept in the deployment history; it is never a plain environment variable, an output or a log line. |
+| Type, host, port, database, user, schema | Plain environment variables of the container: `COSMOS_DATA_SOURCE_TYPE`, `_HOST`, `_PORT`, `_DATABASE`, `_USER`, `_SCHEMA`. |
+| `connections.yml` and the model | Written by `entrypoint.sh` at start-up to `/tmp/cosmos-semantic` (`COSMOS_RUNTIME_DIR`), never over the demo files in `/app`. The connection URI, built with every part URL-encoded, lives only in the process environment as `COSMOS_DATA_SOURCE_URI`; the file names it as `${COSMOS_DATA_SOURCE_URI}`, so the password is never written to disk. |
+
+When `COSMOS_DATA_SOURCE_TYPE` is set and the host, database, user or password is missing, the container stops at start-up with a message naming the missing variable instead of silently serving the demo.
+
+To try the same thing locally, without Azure:
+
+```bash
+read -rs COSMOS_DATA_SOURCE_PASSWORD && export COSMOS_DATA_SOURCE_PASSWORD
+docker run --rm -p 8080:8080 \
+  -e COSMOS_DATA_SOURCE_TYPE=postgres -e COSMOS_DATA_SOURCE_HOST=host.docker.internal \
+  -e COSMOS_DATA_SOURCE_DATABASE=sales -e COSMOS_DATA_SOURCE_USER=cosmos_reader \
+  -e COSMOS_DATA_SOURCE_PASSWORD \
+  cosmos-semantic-demo:local
+```
+
+### Rotate the password
+
+Change the password on the database, then store it as a new version of the same secret and restart the app so the container reads it again. The Key Vault reference names no version, so it always takes the latest one:
+
+```bash
+read -rs NEW_PASSWORD   # not on the command line, so not in your shell history
+printf '%s' "$NEW_PASSWORD" > /dev/shm/pw && \
+  az keyvault secret set --vault-name <vault> --name data-source-password --file /dev/shm/pw; \
+  rm -f /dev/shm/pw; unset NEW_PASSWORD
+az containerapp revision restart -n <app> -g <managed-rg> \
+  --revision "$(az containerapp show -n <app> -g <managed-rg> --query properties.latestRevisionName -o tsv)"
+```
+
+Writing the secret needs a data-plane role on the vault, such as "Key Vault Secrets Officer", which the deployment does not grant to anyone. In a Managed Application, whether you can grant it yourself depends on the offer's lock level on the managed resource group.
+
+### From connected to a first model
+
+The bundled e-commerce model does not match your tables, so with **My database** the instance starts with an empty model (one file, `version: 1`). It serves, `/healthz` answers, and the console's overview says that there is no model yet. The next step is to draft one with `cosmos bootstrap` (keys, joins, dimensions and measures from the catalog, without AI), from a machine that reaches the database:
+
+```bash
+pip install "cosmos-semantic[postgres]"        # or [sqlserver]
+cat > connections.yml <<'EOF'
+default: database
+data_sources:
+  database:
+    type: postgres                             # or sqlserver
+    uri: ${COSMOS_DATA_SOURCE_URI}
+EOF
+export COSMOS_DATA_SOURCE_URI='postgresql://cosmos_reader:<url-encoded password>@<host>:5432/<database>'
+cosmos bootstrap --connections connections.yml --schema public --output semantic/model.yml
+cosmos validate semantic
+cosmos serve --model semantic --connections connections.yml --allow-anonymous   # review it locally
+```
+
+For SQL Server the URI is `mssql+pymssql://<user>:<url-encoded password>@<host>:1433/<database>` and the schema is usually `dbo`. The container prints the same `cosmos bootstrap` command, with your schema, in its log at start-up.
+
+Review every inference in the draft before trusting its numbers. Serving the reviewed model from the deployed instance is the next slice: the container image is fixed by the publisher and its file system does not persist, so the model will need a home outside the image (such as a storage share or a Git repository the app reads at start-up).
+
 ## Offline checks of the package
 
 `tests/test_azure_package.py` checks the rules Partner Center certification enforced on this package, on every CI build, with no Azure account (DEC-70). Run it alone with:
@@ -106,8 +176,13 @@ It reads `createUiDefinition.json` as JSON and `main.bicep` as text, and fails w
 - a validation `message` is missing or empty, or a `regex` is empty, does not compile, uses syntax only Python understands (`(?P<...>)`, `\A`, `\Z`, inline flags), or has a top-level alternative not anchored with `^` and `$`;
 - an optional TextBox's `defaultValue` does not match its own regex;
 - two elements of the same step share a name;
+- a `Microsoft.Common.PasswordBox` has no anchored `constraints.regex` requiring at least 12 characters, or no `validationMessage`;
+- a PasswordBox feeds a parameter that is not `@secure()`, or a `@secure()` parameter is fed by anything but a PasswordBox;
+- the data source password is used in `main.bicep` anywhere but the Key Vault secret, reaches the container other than as a Key Vault reference and a `secretRef`, or appears in an output; or the demo choice would add a secret or a data source variable;
 - a wizard output is not a `param` of `main.bicep`, or refers to a step or element that does not exist;
 - a `main.bicep` parameter without a default value is not supplied by a wizard output. Parameters with a default (`containerImage`, `registryServer`, ...) may be left out of the wizard on purpose: the publisher fixes them.
+
+`tests/test_azure_entrypoint.py` runs `entrypoint.sh` with a fake `cosmos` on `PATH` and checks that the demo arguments are unchanged, that with the `COSMOS_DATA_SOURCE_*` variables the generated `connections.yml` and starter model are in `COSMOS_RUNTIME_DIR` with no password in them, and that incomplete settings stop the container.
 
 These are offline approximations of the arm-ttk tests, not a replacement for them: a change to the wizard still needs the private Service Catalog test in step 4 before a Partner Center submission.
 

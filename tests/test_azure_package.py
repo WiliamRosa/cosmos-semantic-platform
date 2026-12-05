@@ -12,7 +12,9 @@ enforce on every CI build, with no Azure account and no extra dependency:
 
 The module also checks that the wizard's outputs and the parameters of
 ``main.bicep`` agree: every output names a parameter, and every parameter
-without a default value is supplied by an output.
+without a default value is supplied by an output. A PasswordBox feeds only an
+``@secure()`` parameter and the other way round, and the data source password
+reaches the container only as a Key Vault reference, never as a plain value.
 """
 
 from __future__ import annotations
@@ -29,6 +31,10 @@ UI_DEFINITION = AZURE / "createUiDefinition.json"
 MAIN_BICEP = AZURE / "main.bicep"
 
 TEXTBOX = "Microsoft.Common.TextBox"
+PASSWORDBOX = "Microsoft.Common.PasswordBox"
+
+# arm-ttk "Password Boxes Must Have Min Length": a PasswordBox regex with a minimum length.
+MIN_PASSWORD_LENGTH = 12
 
 # Constructs Python's ``re`` accepts but a JavaScript RegExp (what the portal
 # evaluates) does not, or reads differently. A pattern must stay in the subset
@@ -43,6 +49,10 @@ PYTHON_ONLY = [
 _PARAM = re.compile(r"^[ \t]*param[ \t]+([A-Za-z_]\w*)[ \t]+([^\s=]+)[ \t]*(=)?", re.MULTILINE)
 _STEP_REF = re.compile(r"steps\('([^']+)'\)\.([A-Za-z_]\w*)")
 _BASICS_REF = re.compile(r"basics\('([A-Za-z_]\w*)'\)")
+_SECURE_PARAM = re.compile(
+    r"^[ \t]*@secure\(\)[ \t]*\n(?:[ \t]*@.*\n)*[ \t]*param[ \t]+([A-Za-z_]\w*)", re.MULTILINE
+)
+_LENGTH = re.compile(r"\{(\d+),(\d*)\}")
 
 
 # --------------------------------------------------------------------------- helpers
@@ -56,6 +66,12 @@ def bicep_parameters(text: str) -> dict[str, bool]:
     """Map each ``param`` declared in a Bicep file to whether it has a default."""
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
     return {m.group(1): m.group(3) is not None for m in _PARAM.finditer(text)}
+
+
+def bicep_secure_parameters(text: str) -> set[str]:
+    """The parameters of a Bicep file marked ``@secure()``."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    return set(_SECURE_PARAM.findall(text))
 
 
 def iter_elements(elements: list[dict]):
@@ -166,6 +182,24 @@ def textbox_problems(element: dict) -> list[str]:
     return problems
 
 
+def passwordbox_problems(element: dict) -> list[str]:
+    """A PasswordBox needs an anchored regex with a minimum length (arm-ttk)."""
+    name = element.get("name", "<unnamed>")
+    constraints = element.get("constraints")
+    if not isinstance(constraints, dict) or not constraints.get("regex"):
+        return [f"{name}: a PasswordBox needs constraints.regex with a minimum length"]
+    problems = [f"{name}: {p}" for p in regex_problems(constraints["regex"])]
+    if not str(constraints.get("validationMessage", "")).strip():
+        problems.append(f"{name}: constraints.validationMessage is missing or empty")
+    length = _LENGTH.search(constraints["regex"])
+    if not length or int(length.group(1)) < MIN_PASSWORD_LENGTH:
+        problems.append(
+            f"{name}: the regex must require at least {MIN_PASSWORD_LENGTH} characters, "
+            "such as ^.{12,128}$"
+        )
+    return problems
+
+
 def package_problems(ui: dict, bicep_text: str) -> list[str]:
     """Every rule of this module applied to one wizard and one template."""
     problems = []
@@ -177,8 +211,11 @@ def package_problems(ui: dict, bicep_text: str) -> list[str]:
         for element in items:
             if element.get("type") == TEXTBOX:
                 problems += textbox_problems(element)
+            elif element.get("type") == PASSWORDBOX:
+                problems += passwordbox_problems(element)
 
     params = bicep_parameters(bicep_text)
+    secure = bicep_secure_parameters(bicep_text)
     outputs = ui["parameters"].get("outputs", {})
     for key, value in outputs.items():
         if key not in params:
@@ -191,6 +228,20 @@ def package_problems(ui: dict, bicep_text: str) -> list[str]:
         for field in _BASICS_REF.findall(str(value)):
             if field not in {e.get("name") for e in elements["basics"]}:
                 problems.append(f"output {key!r} refers to unknown basics element {field!r}")
+        # A password typed in the wizard must land in a @secure() parameter, or the deployment
+        # history shows it; and a @secure() parameter is typed in a PasswordBox.
+        from_password = any(
+            e.get("type") == PASSWORDBOX
+            for step, field in _STEP_REF.findall(str(value))
+            for e in elements.get(step, [])
+            if e.get("name") == field
+        )
+        if from_password and key not in secure:
+            problems.append(
+                f"output {key!r} comes from a PasswordBox; its parameter needs @secure()"
+            )
+        if key in secure and not from_password:
+            problems.append(f"@secure() parameter {key!r} is not typed in a PasswordBox")
     for name, has_default in params.items():
         if not has_default and name not in outputs:
             problems.append(f"main.bicep parameter {name!r} has no default and no wizard output")
@@ -232,6 +283,105 @@ def test_bicep_parameters_are_found():
 def test_outputs_and_bicep_parameters_agree():
     problems = package_problems(load_ui_definition(), MAIN_BICEP.read_text(encoding="utf-8"))
     assert problems == []
+
+
+# --------------------------------------------------------------------------- the data source step
+
+DATA_SOURCE_PARAMS = [
+    "dataSourceMode",
+    "dataSourceType",
+    "dataSourceHost",
+    "dataSourcePort",
+    "dataSourceDatabase",
+    "dataSourceUser",
+    "dataSourcePassword",
+    "dataSourceSchema",
+]
+
+
+def _step(ui: dict, name: str) -> dict:
+    return next(s for s in ui["parameters"]["steps"] if s["name"] == name)
+
+
+def test_data_source_step_maps_to_bicep():
+    ui = load_ui_definition()
+    elements = {e["name"]: e for e in _step(ui, "dataSource")["elements"]}
+    outputs = ui["parameters"]["outputs"]
+    params = bicep_parameters(MAIN_BICEP.read_text(encoding="utf-8"))
+    for name in DATA_SOURCE_PARAMS:
+        assert outputs[name] == f"[steps('dataSource').{name}]"
+        assert name in elements
+        # Optional for a direct deployment: the defaults are the demo.
+        assert params[name] is True, f"{name} needs a default value"
+
+
+def test_data_source_defaults_to_the_demo():
+    ui = load_ui_definition()
+    elements = {e["name"]: e for e in _step(ui, "dataSource")["elements"]}
+    mode = elements["dataSourceMode"]
+    values = {o["label"]: o["value"] for o in mode["constraints"]["allowedValues"]}
+    assert values == {"Demo data (e-commerce sample)": "demo", "My database": "customer"}
+    assert values[mode["defaultValue"]] == "demo"
+    types = {o["value"] for o in elements["dataSourceType"]["constraints"]["allowedValues"]}
+    assert types == {"postgres", "sqlserver"}
+    bicep = MAIN_BICEP.read_text(encoding="utf-8")
+    assert re.search(r"param dataSourceMode string = 'demo'", bicep)
+    # Every field of "My database" is hidden, and so not validated, in demo mode.
+    customer_only = "[equals(steps('dataSource').dataSourceMode, 'customer')]"
+    for name in DATA_SOURCE_PARAMS[1:]:
+        assert elements[name].get("visible") == customer_only, name
+
+
+def test_data_source_password_is_secure():
+    ui = load_ui_definition()
+    elements = {e["name"]: e for e in _step(ui, "dataSource")["elements"]}
+    assert elements["dataSourcePassword"]["type"] == PASSWORDBOX
+    assert passwordbox_problems(elements["dataSourcePassword"]) == []
+    bicep = MAIN_BICEP.read_text(encoding="utf-8")
+    assert "dataSourcePassword" in bicep_secure_parameters(bicep)
+
+
+def test_data_source_password_reaches_the_container_only_through_key_vault():
+    bicep = MAIN_BICEP.read_text(encoding="utf-8")
+    code = re.sub(r"//.*", "", bicep)
+    # Used in exactly two places: its declaration and the Key Vault secret's value.
+    uses = [
+        line.strip() for line in code.splitlines() if re.search(r"\bdataSourcePassword\b", line)
+    ]
+    assert uses == ["param dataSourcePassword string = ''", "value: dataSourcePassword"]
+    secret = re.search(
+        r"resource dataSourcePasswordSecret 'Microsoft\.KeyVault/vaults/secrets@[\w-]+' = "
+        r"if \(customerDatabase\) \{(.*?)\n\}",
+        code,
+        re.DOTALL,
+    )
+    assert secret and "parent: keyVault" in secret.group(1)
+    assert "value: dataSourcePassword" in secret.group(1)
+    # The Container Apps secret is a Key Vault reference read with the user-assigned identity.
+    reference = re.search(r"secrets: \[\s*\{(.*?)\}", code, re.DOTALL)
+    assert reference
+    assert "keyVaultUrl:" in reference.group(1)
+    assert "identity: identity.id" in reference.group(1)
+    assert "value:" not in reference.group(1)
+    # The environment variable takes it by secretRef, never as a plain value.
+    env = re.search(r"name: 'COSMOS_DATA_SOURCE_PASSWORD'\s*\n\s*(\w+):", code)
+    assert env and env.group(1) == "secretRef"
+    # No output mentions the password or its secret.
+    for output in re.findall(r"^output .*$", code, re.MULTILINE):
+        assert "assword" not in output
+
+
+def test_demo_mode_adds_nothing():
+    """With the defaults, the Container App gets no secret and no data source variable."""
+    code = re.sub(r"//.*", "", MAIN_BICEP.read_text(encoding="utf-8"))
+    assert "var customerDatabase = dataSourceMode == 'customer'" in code
+    assert re.search(
+        r"var dataSourceConfiguration = customerDatabase \? \{.*?\} : \{\}", code, re.S
+    )
+    assert re.search(r"var dataSourceEnv = customerDatabase \? \[.*?\] : \[\]", code, re.S)
+    assert "configuration: union(appConfiguration, dataSourceConfiguration)" in code
+    assert "env: concat(identityEnv, dataSourceEnv)" in code
+    assert "COSMOS_DATA_SOURCE_" not in code.split("var dataSourceEnv", 1)[0]
 
 
 # --------------------------------------------------------------------------- the checks themselves
@@ -383,6 +533,53 @@ def test_required_bicep_parameter_without_output_is_caught():
     bicep += "\n@description('A new required value.')\nparam tenantName string\n"
     problems = package_problems(ui, bicep)
     assert "main.bicep parameter 'tenantName' has no default and no wizard output" in problems
+
+
+def test_password_into_a_plain_parameter_is_caught():
+    ui, bicep = _package()
+    bicep = bicep.replace("@secure()\nparam dataSourcePassword", "param dataSourcePassword")
+    problems = package_problems(ui, bicep)
+    assert (
+        "output 'dataSourcePassword' comes from a PasswordBox; its parameter needs @secure()"
+        in (problems)
+    )
+
+
+def test_secure_parameter_from_a_textbox_is_caught():
+    ui, bicep = _package()
+    bicep = bicep.replace("param dataSourceUser string", "@secure()\nparam dataSourceUser string")
+    assert "@secure() parameter 'dataSourceUser' is not typed in a PasswordBox" in (
+        package_problems(ui, bicep)
+    )
+
+
+@pytest.mark.parametrize(
+    ("constraints", "expected"),
+    [
+        ({"required": True}, "needs constraints.regex"),
+        ({"regex": "^.{8,128}$", "validationMessage": "x"}, "at least 12 characters"),
+        ({"regex": "^.+$", "validationMessage": "x"}, "at least 12 characters"),
+        ({"regex": ".{12,128}", "validationMessage": "x"}, "not anchored"),
+        ({"regex": "^.{12,128}$"}, "validationMessage is missing"),
+    ],
+)
+def test_passwordbox_rule_catches(constraints, expected):
+    element = {"name": "pw", "type": PASSWORDBOX, "constraints": constraints}
+    assert any(expected in p for p in passwordbox_problems(element))
+
+
+def test_bicep_secure_parameter_parser():
+    text = """
+    @secure()
+    param a string
+    @description('x')
+    @secure()
+    param b string = ''
+    param c string
+    // @secure()
+    param d string
+    """
+    assert bicep_secure_parameters(text) == {"a", "b"}
 
 
 def test_bicep_parameter_parser():

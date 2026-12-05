@@ -1,8 +1,10 @@
 # Demo image for the Azure Marketplace Managed Application offer (ADR 0010).
 # Bakes in the e-commerce example model and a DuckDB demo dataset, so the
 # Managed Application deploys into a working `cosmos serve` with no external
-# database. Production connections replace `connections.yml` with a customer's
-# own data source; see deploy/azure/README.md.
+# database. With the deployment wizard's "My database", entrypoint.sh writes a
+# connections.yml for the customer's own PostgreSQL or SQL Server at start-up
+# instead, which is why those two drivers are installed too; see
+# deploy/azure/README.md.
 #
 # Builds from this repository checkout rather than the published PyPI package:
 # the example model under examples/ecommerce follows the engine's current
@@ -22,7 +24,7 @@ WORKDIR /app
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
 
-RUN pip install --no-cache-dir ".[server,duckdb,testdata]"
+RUN pip install --no-cache-dir ".[server,duckdb,postgres,sqlserver,testdata]"
 
 COPY examples/ecommerce/semantic ./semantic
 COPY examples/ecommerce/connections.yml ./connections.yml

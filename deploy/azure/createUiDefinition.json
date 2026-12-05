@@ -49,12 +49,177 @@
             }
           }
         ]
+      },
+      {
+        "name": "dataSource",
+        "label": "Data source",
+        "elements": [
+          {
+            "name": "dataSourceInfo",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "Choose the data Cosmos Semantic answers from. The demo serves a bundled e-commerce sample, with no database to set up. With your own database, the password is stored as a secret in this deployment's Key Vault and read by the app's managed identity; it is never a plain setting. The app then starts with an empty model: the next step is to draft one with cosmos bootstrap against your database."
+            }
+          },
+          {
+            "name": "dataSourceMode",
+            "type": "Microsoft.Common.OptionsGroup",
+            "label": "Data",
+            "defaultValue": "Demo data (e-commerce sample)",
+            "toolTip": "Demo data needs no database. My database connects to your own PostgreSQL, Azure SQL Database or SQL Server.",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "Demo data (e-commerce sample)",
+                  "value": "demo"
+                },
+                {
+                  "label": "My database",
+                  "value": "customer"
+                }
+              ],
+              "required": true
+            }
+          },
+          {
+            "name": "dataSourceType",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Database type",
+            "defaultValue": "PostgreSQL",
+            "toolTip": "PostgreSQL (including Azure Database for PostgreSQL), or Azure SQL Database and SQL Server.",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "PostgreSQL",
+                  "value": "postgres"
+                },
+                {
+                  "label": "Azure SQL Database or SQL Server",
+                  "value": "sqlserver"
+                }
+              ],
+              "required": true
+            },
+            "visible": "[equals(steps('dataSource').dataSourceMode, 'customer')]"
+          },
+          {
+            "name": "dataSourceHost",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Host",
+            "toolTip": "Server host name or IP address, such as myserver.postgres.database.azure.com or myserver.database.windows.net. The container must be able to reach it over the network.",
+            "defaultValue": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$",
+                  "message": "A host name or IPv4 address: letters, digits, dots and hyphens, starting and ending with a letter or digit."
+                }
+              ]
+            },
+            "visible": "[equals(steps('dataSource').dataSourceMode, 'customer')]"
+          },
+          {
+            "name": "dataSourcePort",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Port (optional)",
+            "toolTip": "Leave empty for the default: 5432 for PostgreSQL, 1433 for Azure SQL Database or SQL Server.",
+            "defaultValue": "",
+            "constraints": {
+              "required": false,
+              "validations": [
+                {
+                  "regex": "^$|^[0-9]{1,5}$",
+                  "message": "Must be empty, or a port number."
+                }
+              ]
+            },
+            "visible": "[equals(steps('dataSource').dataSourceMode, 'customer')]"
+          },
+          {
+            "name": "dataSourceDatabase",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Database",
+            "toolTip": "The name of the database to read.",
+            "defaultValue": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[^\\s]{1,128}$",
+                  "message": "1 to 128 characters, without spaces."
+                }
+              ]
+            },
+            "visible": "[equals(steps('dataSource').dataSourceMode, 'customer')]"
+          },
+          {
+            "name": "dataSourceUser",
+            "type": "Microsoft.Common.TextBox",
+            "label": "User",
+            "toolTip": "A login that can read the tables to model. Cosmos Semantic only runs read-only queries; a dedicated read-only login is still recommended.",
+            "defaultValue": "",
+            "constraints": {
+              "required": true,
+              "validations": [
+                {
+                  "regex": "^[^\\s]{1,128}$",
+                  "message": "1 to 128 characters, without spaces."
+                }
+              ]
+            },
+            "visible": "[equals(steps('dataSource').dataSourceMode, 'customer')]"
+          },
+          {
+            "name": "dataSourcePassword",
+            "type": "Microsoft.Common.PasswordBox",
+            "label": {
+              "password": "Password",
+              "confirmPassword": "Confirm password"
+            },
+            "toolTip": "Stored only as a secret in this deployment's Key Vault. At least 12 characters: if the login's password is shorter, create a dedicated read-only login for Cosmos Semantic.",
+            "constraints": {
+              "required": true,
+              "regex": "^.{12,128}$",
+              "validationMessage": "The password must be 12 to 128 characters long."
+            },
+            "options": {
+              "hideConfirmation": false
+            },
+            "visible": "[equals(steps('dataSource').dataSourceMode, 'customer')]"
+          },
+          {
+            "name": "dataSourceSchema",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Schema (optional)",
+            "toolTip": "The schema whose tables to model. Leave empty for the default: public for PostgreSQL, dbo for SQL Server.",
+            "defaultValue": "",
+            "constraints": {
+              "required": false,
+              "validations": [
+                {
+                  "regex": "^$|^[A-Za-z_][A-Za-z0-9_$]{0,127}$",
+                  "message": "Must be empty, or a schema name: letters, digits, underscores and $, not starting with a digit."
+                }
+              ]
+            },
+            "visible": "[equals(steps('dataSource').dataSourceMode, 'customer')]"
+          }
+        ]
       }
     ],
     "outputs": {
       "location": "[location()]",
       "oidcIssuer": "[steps('identity').oidcIssuer]",
-      "oidcAudience": "[steps('identity').oidcAudience]"
+      "oidcAudience": "[steps('identity').oidcAudience]",
+      "dataSourceMode": "[steps('dataSource').dataSourceMode]",
+      "dataSourceType": "[steps('dataSource').dataSourceType]",
+      "dataSourceHost": "[steps('dataSource').dataSourceHost]",
+      "dataSourcePort": "[steps('dataSource').dataSourcePort]",
+      "dataSourceDatabase": "[steps('dataSource').dataSourceDatabase]",
+      "dataSourceUser": "[steps('dataSource').dataSourceUser]",
+      "dataSourcePassword": "[steps('dataSource').dataSourcePassword]",
+      "dataSourceSchema": "[steps('dataSource').dataSourceSchema]"
     }
   }
 }
