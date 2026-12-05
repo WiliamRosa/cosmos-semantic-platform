@@ -507,6 +507,16 @@ class SemanticService:
                 continue
             entry["data_through"] = through
             entry["sql"] = {"text": ranged.sql, "hash": sql_hash(ranged.sql)}
+            # DEC-91: the row filters this answer applies that its freshness query does not,
+            # because they reach the model only through a join.
+            reached = {(f["model"], f["name"]) for f in ranged.trace.row_filters}
+            missed = [
+                {k: f[k] for k in ("model", "name", "user_fields")}
+                for f in merge_row_filters(compiled.trace.row_filters)
+                if (f["model"], f["name"]) not in reached
+            ]
+            if missed:
+                entry["row_filters_not_applied"] = missed
             out.append(entry)
         return out
 

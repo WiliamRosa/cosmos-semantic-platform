@@ -303,6 +303,10 @@ def validate(
                 raise typer.Exit(1) from exc
             _print_annotations(issues)
         _fail(exc)
+    from cosmos_semantic.evidence import row_filter_gaps
+
+    # Row filters a model with measures does not reach (DEC-83): warnings, never errors.
+    graph.issues.extend(row_filter_gaps(graph))
     ok = not any(i.severity == "error" for i in graph.issues)
     if as_json:
         report = {

@@ -12,9 +12,13 @@ from typer.testing import CliRunner
 
 from cosmos_semantic.cli import _annotation, _locate_cases, _print_check_annotations, app
 from cosmos_semantic.compiler import compile_project
+from cosmos_semantic.evidence import row_filter_gaps
 from cosmos_semantic.loader import load_project, locate_members, member_source
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "ecommerce" / "semantic"
+# The models with measures that the example's `customers` row filter does not reach (DEC-83):
+# `cosmos validate` warns about them.
+ROW_FILTER_GAPS = ["orders", "order_items", "payments"]
 
 
 @pytest.fixture
@@ -60,8 +64,13 @@ def test_validate_json_on_a_valid_model(model):
     result = _run("validate", "-m", str(model), "--json")
     assert result.exit_code == text.exit_code == 0, result.output
     report = json.loads(result.output)
-    assert report == {"ok": True, "models": 6, "measures": 15, "metrics": 20, "issues": []}
-    assert text.output == "ok: 6 models, 15 measures, 20 metrics\n"
+    issues = report.pop("issues")
+    assert report == {"ok": True, "models": 6, "measures": 15, "metrics": 20}
+    assert [(i["severity"], i["member"]) for i in issues] == [
+        ("warning", f"semantic_models.{m}") for m in ROW_FILTER_GAPS
+    ]
+    assert text.output.endswith("\nok: 6 models, 15 measures, 20 metrics\n")
+    assert text.output.count("[warning] semantic_models.") == len(ROW_FILTER_GAPS)
 
 
 def test_validate_json_lists_issues_with_their_file_and_line(model):
@@ -113,8 +122,9 @@ def test_validate_text_output_and_exit_code_are_unchanged(model):
     _break(model)
     result = _run("validate", "-m", str(model))
     graph = compile_project(load_project(model), strict=False)
+    issues = graph.issues + row_filter_gaps(graph)
     assert result.exit_code == 1
-    assert result.output == "".join(f"{issue}\n" for issue in graph.issues)
+    assert result.output == "".join(f"{issue}\n" for issue in issues)
 
 
 def test_validate_json_on_a_file_that_does_not_load(model):
@@ -165,7 +175,13 @@ def test_validate_github_prints_annotations_with_the_same_exit_code(model):
 def test_validate_github_on_a_valid_model_keeps_the_summary(model):
     result = _run("validate", "-m", str(model), "--github")
     assert result.exit_code == 0
-    assert result.output == "ok: 6 models, 15 measures, 20 metrics\n"
+    *warnings, summary = result.output.splitlines()
+    assert summary == "ok: 6 models, 15 measures, 20 metrics"
+    # The example's only warnings: the `customers` row filter does not reach these models
+    # (DEC-83).
+    titles = [w.split("title=", 1)[1].split("::", 1)[0] for w in warnings]
+    assert all(w.startswith("::warning file=semantic/sales.yml,line=") for w in warnings)
+    assert titles == [f"semantic_models.{m}" for m in ROW_FILTER_GAPS]
 
 
 def test_validate_github_on_a_file_that_does_not_load(model):

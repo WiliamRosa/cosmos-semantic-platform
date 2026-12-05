@@ -7,6 +7,22 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- Row filters that do not reach a metric are reported (DEC-83). A row filter applies only
+  where its model takes part in the query, so a user restricted to the Midwest by the
+  `customers` filter who asks for revenue alone gets every region's revenue. The evidence of
+  every answer now carries `policies.row_filters_not_applied`: the row filters the caller's
+  own claims activate that the query does not touch (`model`, `name` and the caller's
+  `user_fields`), with a `row_filter_not_applied:` caveat; it never names another user's
+  filter or a filter's text. `cosmos validate` warns about each model with measures that
+  joins a model with row filters while none of its own filters reaches it, and names the
+  filter to declare (`{customers.region} = $user.region` on `orders`); the e-commerce example
+  now shows three such warnings, and still validates. A freshness entry (DEC-64) lists, in
+  its own `row_filters_not_applied`, the filters the answer applies that reach the model only
+  through a join, with a caveat (DEC-91). Numbers, SQL and `sql_hash` are unchanged. See
+  `docs/architecture.md`.
+
 ## [0.6.0] - 2026-12-05
 
 This release adds rolling windows in months, over distinct counts and over averages, `metric_filters` on running totals, rolling windows and offsets, periods with no facts (`fill_periods`), opt-in data freshness in answers, reconciliation through MCP and REST, TPC-H reference cases on every container database, and a Databricks metric view export with descriptions, labels and synonyms. The console gains a Get started page and a model map. Date filters now choose the output rows of running totals and offsets without cutting the earlier period they read, expressions are read as standard SQL on every data source, and BigQuery gains safety guards and `TIMESTAMP` support.

@@ -148,7 +148,7 @@ A `foreign` entity in model A and the same `primary` or `unique` entity in model
           max_age: 1 day      # whole days or weeks
 ```
 
-Every answer that reads the model then carries, in its evidence, `data_through`: the latest day with rows of the model, in the model's time zone, under the model's own row filters for the caller (and those of models its own filters need). Row filters that reach the model only through joins from other models do not apply: a caller restricted by a `customers` row filter sees the latest order day across all customers, as `dimension_values` already shows. Only days up to the answer's `as_of` count. When `data_through` is more than `max_age` before the answer's `as_of`, the evidence adds a `stale_data` warning and caveat; the numbers are returned as usual. With `max_age: 1 day`, data through yesterday is fresh and data through the day before is stale. Without `freshness`, answers run no extra query and their evidence is unchanged. See [the evidence envelope](architecture.md#evidence-envelope).
+Every answer that reads the model then carries, in its evidence, `data_through`: the latest day with rows of the model, in the model's time zone, under the model's own row filters for the caller (and those of models its own filters need). Row filters that reach the model only through joins from other models do not apply: a caller restricted by a `customers` row filter sees the latest order day across all customers, as `dimension_values` already shows; when the answer applies such a filter, the entry lists it in `row_filters_not_applied` with a caveat (DEC-91). Only days up to the answer's `as_of` count. When `data_through` is more than `max_age` before the answer's `as_of`, the evidence adds a `stale_data` warning and caveat; the numbers are returned as usual. With `max_age: 1 day`, data through yesterday is fresh and data through the day before is stale. Without `freshness`, answers run no extra query and their evidence is unchanged. See [the evidence envelope](architecture.md#evidence-envelope).
 
 Time dimensions accept a grain suffix in requests: `orders.ordered_at__day`, `__week` (ISO, starting on Monday), `__month`, `__quarter`, `__year` and `__hour`.
 
@@ -315,7 +315,7 @@ An expression that does not parse is an error with the expression's text (`cosmo
 
 ### Row filters
 
-`row_filters` use `{dimension}` or `{model.dimension}` for model members and `$user.<field>` for the user's token claims. All of a model's filters apply whenever the model participates in a query.
+`row_filters` use `{dimension}` or `{model.dimension}` for model members and `$user.<field>` for the user's token claims. All of a model's filters apply whenever the model participates in a query, and only then: a `customers` filter does not restrict revenue alone, which reads `orders` only. Declare the filter on `orders` too (`{customers.region} = $user.region`) to restrict it; the engine adds the join. `cosmos validate` warns about each model with measures that joins a model with row filters while none of its own filters reaches it, and the evidence of an answer lists the caller's row filters it does not touch in `policies.row_filters_not_applied` (DEC-83, [architecture](architecture.md#engine-behaviors-the-model-must-take-into-account)).
 
 ### User context
 
