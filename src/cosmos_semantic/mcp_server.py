@@ -47,6 +47,8 @@ Personal data (LGPD) never reaches agents: grouping or filtering by it is denied
 Always answer with the number the tool returned. Every `query` result has an `evidence`
 envelope: cite the metric formula, the business rules applied (with owner and test status),
 the reference date (`as_of`) and the `query_id`, so the answer can be audited and replayed.
+When the evidence has a `stale_data` warning, say that the data only runs through its
+`data_through` day.
 Call `replay` with a `query_id` the user ran to tell whether the model, the SQL or the data
 changed since then. Call `explain_change` to answer "why did this number change?": the
 change of a metric between two periods, split by the values of dimensions.

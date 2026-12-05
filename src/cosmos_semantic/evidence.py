@@ -119,6 +119,7 @@ class EvidenceBuilder:
         data_source: str | None,
         table: pa.Table,
         query_id: str | None = None,
+        freshness: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         g = self.graph
         trace = compiled.trace
@@ -213,7 +214,7 @@ class EvidenceBuilder:
                     "rule": ref.name if ref.name in trace.rules else None,
                 }
             )
-        return {
+        envelope = {
             "query_id": query_id or new_query_id(),
             "generated_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
             "engine_version": engine_version(),
@@ -252,6 +253,28 @@ class EvidenceBuilder:
             },
             "caveats": caveats,
         }
+        if freshness:
+            # Only when a model the answer reads declares `freshness` (DEC-64), so the other
+            # envelopes keep their shape.
+            entries = [freshness_entry(item, compiled.as_of) for item in freshness]
+            envelope["freshness"] = entries
+            warnings = [stale_warning(e) for e in entries if e["stale"]]
+            if warnings:
+                envelope["warnings"] = warnings
+            for entry in entries:
+                if entry["stale"]:
+                    caveats.append(
+                        f"stale_data: `{entry['model']}` has rows through "
+                        f"{entry['data_through']}, {entry['age_days']} days before as_of "
+                        f"{compiled.as_of}, older than its freshness max_age of "
+                        f"{entry['max_age']}."
+                    )
+                elif entry.get("error"):
+                    caveats.append(
+                        f"The freshness of `{entry['model']}` could not be checked: "
+                        f"{entry['error']}."
+                    )
+        return envelope
 
     # -- definitions -----------------------------------------------------------
 
@@ -536,7 +559,10 @@ def change_evidence(
             "totals; the split does not fully explain the change."
         )
     first = grids["before"]
-    return {
+    warnings: list[dict[str, Any]] = []
+    for envelope in queries.values():
+        warnings += [w for w in envelope.get("warnings", []) if w not in warnings]
+    out = {
         "query_ids": {side: envelope["query_id"] for side, envelope in queries.items()},
         "model_hash": first["model_hash"],
         "as_of": first["as_of"],
@@ -555,6 +581,50 @@ def change_evidence(
         },
         "queries": queries,
         "caveats": caveats,
+    }
+    if warnings:
+        # The `stale_data` warnings of the four queries (DEC-64), each listed once.
+        out["warnings"] = warnings
+    return out
+
+
+def freshness_entry(item: dict[str, Any], as_of: dt.date | None) -> dict[str, Any]:
+    """A model's freshness in the evidence (DEC-64): ``data_through`` (the latest local day
+    with rows of the model under its own row filters for the caller, ISO date), ``age_days``
+    (days from it to ``as_of``) and ``stale`` (``age_days`` above ``max_age``). Both are null
+    when no row passes those filters or the freshness query failed (``error``). The query
+    reads no day after ``as_of``; a later ``data_through`` is reported as an error rather
+    than as a negative age."""
+    item = dict(item)
+    through = item.get("data_through")
+    age = None
+    if through is not None and as_of is not None:
+        age = (as_of - dt.date.fromisoformat(through)).days
+        if age < 0:
+            item["error"] = f"data_through {through} is after as_of {as_of}"
+            through = age = None
+    entry = {
+        "model": item["model"],
+        "time_dimension": item["time_dimension"],
+        "max_age": item["max_age"],
+        "data_through": through,
+        "age_days": age,
+        "stale": None if age is None else age > item["max_age_days"],
+    }
+    for key in ("error", "sql"):
+        if key in item:
+            entry[key] = item[key]
+    return entry
+
+
+def stale_warning(entry: dict[str, Any]) -> dict[str, Any]:
+    """The ``stale_data`` warning of a stale model, as a code with parameters (DEC-64)."""
+    return {
+        "code": "stale_data",
+        "model": entry["model"],
+        "data_through": entry["data_through"],
+        "age_days": entry["age_days"],
+        "max_age": entry["max_age"],
     }
 
 

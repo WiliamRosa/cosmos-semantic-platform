@@ -139,6 +139,17 @@ A `foreign` entity in model A and the same `primary` or `unique` entity in model
 
 `column_type` (time dimensions only) accepts `timestamp`, for a column that holds an instant in UTC rather than a date or a date and time without a time zone. It matters on BigQuery, where a `TIMESTAMP` does not compare with a `DATE` or `DATETIME`: the engine reads such a column as its date and time in UTC, `DATETIME(column, 'UTC')`, before any grain, filter, window or offset, so a `__day` grouping is a UTC day. `cosmos bootstrap` sets it on BigQuery `TIMESTAMP` columns; a BigQuery `DATETIME` or `DATE` column needs nothing. Other data sources ignore it (DEC-57).
 
+`freshness` (time dimensions only, at most one per model, never on personal or sensitive data) states how recent the model's data must be (DEC-64):
+
+```yaml
+      - name: ordered_at
+        type: time
+        freshness:
+          max_age: 1 day      # whole days or weeks
+```
+
+Every answer that reads the model then carries, in its evidence, `data_through`: the latest day with rows of the model, in the model's time zone, under the model's own row filters for the caller (and those of models its own filters need). Row filters that reach the model only through joins from other models do not apply: a caller restricted by a `customers` row filter sees the latest order day across all customers, as `dimension_values` already shows. Only days up to the answer's `as_of` count. When `data_through` is more than `max_age` before the answer's `as_of`, the evidence adds a `stale_data` warning and caveat; the numbers are returned as usual. With `max_age: 1 day`, data through yesterday is fresh and data through the day before is stale. Without `freshness`, answers run no extra query and their evidence is unchanged. See [the evidence envelope](architecture.md#evidence-envelope).
+
 Time dimensions accept a grain suffix in requests: `orders.ordered_at__day`, `__week` (ISO, starting on Monday), `__month`, `__quarter`, `__year` and `__hour`.
 
 ### Measures
