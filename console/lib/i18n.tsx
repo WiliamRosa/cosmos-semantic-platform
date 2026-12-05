@@ -80,6 +80,9 @@ const en = {
   "overview.usage": "Questions answered",
   "overview.noAudit":
     "No audit log is configured (COSMOS_AUDIT_LOG), so usage is not shown.",
+  "overview.emptyModelTitle": "Connected, with no model yet",
+  "overview.emptyModel":
+    "This instance has no data models yet. Draft one from your database with `cosmos bootstrap`, from a machine that reaches it over an encrypted connection, review it, then serve it; access stays behind Microsoft Entra ID sign-in. See the Azure deployment guide (deploy/azure/README.md).",
   "overview.answers": "Answers",
   "overview.byAgents": "by AI agents",
   "overview.errors": "errors or denials",
@@ -378,6 +381,9 @@ const pt: Record<Key, string> = {
   "overview.usage": "Perguntas respondidas",
   "overview.noAudit":
     "Nenhum log de auditoria está configurado (COSMOS_AUDIT_LOG), então o uso não aparece.",
+  "overview.emptyModelTitle": "Conectado, ainda sem modelo",
+  "overview.emptyModel":
+    "Esta instância ainda não tem modelos de dados. Gere um rascunho a partir do seu banco com `cosmos bootstrap`, de uma máquina que o alcance por uma conexão criptografada, revise e sirva o modelo; o acesso continua protegido pelo login do Microsoft Entra ID. Veja o guia de implantação no Azure (deploy/azure/README.md).",
   "overview.answers": "Respostas",
   "overview.byAgents": "por agentes de IA",
   "overview.errors": "erros ou recusas",
