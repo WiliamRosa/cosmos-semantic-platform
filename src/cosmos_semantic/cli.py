@@ -988,6 +988,206 @@ def impact(
             )
 
 
+@app.command("diff")
+def diff_cmd(
+    old: Annotated[
+        Path | None, typer.Argument(help="Previous model version (file or folder).")
+    ] = None,
+    new: Annotated[Path | None, typer.Argument(help="New model version (file or folder).")] = None,
+    base: Annotated[
+        str | None,
+        typer.Option(
+            "--base",
+            help="Compare --model with its version at this Git reference, such as origin/main.",
+        ),
+    ] = None,
+    model: ModelOpt = Path("semantic"),
+    cases: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--cases",
+            help=(
+                "Cases file whose requests are planned on both versions (reference queries, "
+                "reconciliation cases); repeatable."
+            ),
+        ),
+    ] = None,
+    dialect: Annotated[
+        str, typer.Option("--dialect", help="Data source type whose SQL is compared.")
+    ] = "duckdb",
+    as_of: AsOfOpt = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the report as JSON.")] = False,
+    github: Annotated[
+        bool,
+        typer.Option("--github", help="Print each change as a GitHub Actions annotation (for CI)."),
+    ] = False,
+) -> None:
+    """Shows what a model change does: members added, removed or changed with their
+    definition before and after, requests whose SQL changes, and the owners affected.
+    Exits with 0 whether or not the versions differ; 1 when a version cannot be read."""
+    import tempfile
+
+    from cosmos_semantic.connectors import DIALECTS
+    from cosmos_semantic.diff import diff, load_requests, model_at
+
+    _exclusive(as_json, github)
+    if dialect not in DIALECTS:
+        raise typer.BadParameter(f"use one of {', '.join(DIALECTS)}", param_hint="--dialect")
+    if base is not None and old is not None:
+        raise typer.BadParameter("give two model versions or --base, not both")
+    if base is None and (old is None or new is None):
+        raise typer.BadParameter("give two model versions, or --base <git-ref>")
+    with tempfile.TemporaryDirectory(prefix="cosmos-diff-") as tmp:
+        try:
+            if base is not None:
+                new_path = model
+                old_path = model_at(base, model, Path(tmp))
+            else:
+                old_path, new_path = old, new
+            old_graph = compile_project(load_project(old_path))
+            new_graph = compile_project(load_project(new_path))
+            requests = [r for file in cases or [] for r in load_requests(file)]
+            report = diff(
+                old_graph,
+                new_graph,
+                cases=requests,
+                dialect=DIALECTS[dialect],
+                as_of=dt.date.fromisoformat(as_of) if as_of else None,
+            )
+        except (errors.CosmosError, ValueError) as exc:
+            _fail(exc)
+    for item in report["requests"]["changed"]:
+        item["file"] = _display_path(item["file"])
+    if as_json:
+        typer.echo(json.dumps(report, default=str, ensure_ascii=False, indent=2))
+        return
+    if github:
+        _print_diff_annotations(report, new_path)
+        typer.echo(_diff_summary(report))
+        return
+    _print_diff(report)
+
+
+def _diff_summary(report: dict) -> str:
+    from cosmos_semantic.diff import summary
+
+    if not report["changed"]:
+        return "no changes between the two model versions"
+    return f"model diff: {summary(report)}"
+
+
+def _diff_member_key(item: dict, members: dict) -> str | None:
+    """The key under which ``locate_members`` finds a member of the new version."""
+    kind, name = item["kind"], item["name"]
+    if kind == "dimension":
+        model, _, dim = name.partition(".")
+        return f"semantic_models.{model}.dimensions.{dim}"
+    if kind == "measure":
+        suffix = f".measures.{name}"
+        return next(
+            (k for k in members if k.startswith("semantic_models.") and k.endswith(suffix)), None
+        )
+    return {
+        "metric": f"metrics.{name}",
+        "rule": f"business_rules.{name}",
+        "concept": f"glossary.{name}",
+        "system": f"systems.{name}",
+        "process": f"processes.{name}",
+        "model": f"semantic_models.{name}",
+    }.get(kind)
+
+
+def _request_change_text(item: dict) -> str:
+    before, after = item["before"], item["after"]
+    if item["change"] == "sql_changed":
+        return (
+            f"the generated SQL changes (sql_hash {before['sql_hash'][:12]} -> "
+            f"{after['sql_hash'][:12]}); its numbers may change"
+        )
+    if item["change"] == "now_fails":
+        return f"the request no longer plans: {after['error']}"
+    return "the request now plans (it failed on the previous version)"
+
+
+def _print_diff_annotations(report: dict, model: Path) -> None:
+    from cosmos_semantic.diff import before_after
+    from cosmos_semantic.loader import locate_members
+
+    members = locate_members(model) if report["members"] else {}
+    for item in report["members"]:
+        source = None
+        if item["change"] != "removed":
+            key = _diff_member_key(item, members)
+            source = members.get(key) if key else None
+        lines = []
+        if "before" in item:
+            before, after = before_after(item)
+            if item["change"] != "added":
+                lines.append(f"before: {before}")
+            if item["change"] != "removed":
+                lines.append(f"after: {after}")
+        title = f"{item['kind']} {item['name']} {item['change']}"
+        typer.echo(
+            _annotation(
+                "notice",
+                "\n".join(lines) or title,
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=title,
+            )
+        )
+    case_lines: dict[str, dict[str, int]] = {}
+    for item in report["requests"]["changed"]:
+        file = item["file"]
+        if file not in case_lines:
+            case_lines[file] = _locate_cases(Path(file))
+        typer.echo(
+            _annotation(
+                "warning",
+                _request_change_text(item),
+                file=Path(file),
+                line=case_lines[file].get(item["id"]),
+                title=f"request {item['id']}",
+            )
+        )
+    for owner, names in ((report["impact"] or {}).get("owners") or {}).items():
+        typer.echo(_annotation("notice", ", ".join(names), title=f"affected owner {owner}"))
+
+
+def _print_diff(report: dict) -> None:
+    from cosmos_semantic.diff import before_after
+
+    if not report["changed"]:
+        typer.secho(_diff_summary(report), fg=typer.colors.GREEN)
+        return
+    typer.secho(_diff_summary(report), bold=True)
+    colors = {"added": typer.colors.GREEN, "removed": typer.colors.RED}
+    for item in report["members"]:
+        fields = f" ({', '.join(item['fields'])})" if item.get("fields") else ""
+        typer.secho(
+            f"  {item['change']:9} {item['kind']} {item['name']}{fields}",
+            fg=colors.get(item["change"]),
+        )
+        if "before" in item:
+            before, after = before_after(item)
+            if item["change"] != "added":
+                typer.echo(f"            before: {before}")
+            if item["change"] != "removed":
+                typer.echo(f"            after:  {after}")
+    for item in report["requests"]["changed"]:
+        typer.secho(
+            f"  request   {item['id']} ({item['file']}): {_request_change_text(item)}",
+            fg=typer.colors.YELLOW,
+        )
+    impact = report["impact"] or {}
+    for kind, names in impact.get("affected", {}).items():
+        if names:
+            typer.echo(f"  affected  {kind}: {', '.join(names)}")
+    for owner, names in impact.get("owners", {}).items():
+        color = typer.colors.YELLOW if owner == "unowned" else None
+        typer.secho(f"  owner     {owner}: {', '.join(names)}", fg=color)
+
+
 @app.command()
 def graph(
     model: ModelOpt = Path("semantic"),

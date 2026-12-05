@@ -5,7 +5,7 @@ business rule can break a metric that someone else depends on. Run `cosmos valid
 `cosmos check` on every pull request of your model repository, and a broken reference or a
 failing rule test shows on the line of the YAML file that caused it.
 
-> `--json` and `--github` are new and not yet in a published release (see the
+> `cosmos diff` is new and not yet in a published release (see the
 > [changelog](../CHANGELOG.md)). Until the next release, install from the repository:
 > `pip install "git+https://github.com/WiliamRosa/cosmos-semantic-platform"`.
 
@@ -109,3 +109,99 @@ secrets:
 
 To keep the report as a build artifact, write it with `--json` to a file and upload it:
 `cosmos validate -m semantic --json > validate.json`.
+
+## What a change does: `cosmos diff`
+
+`cosmos validate` says whether the new model is correct; `cosmos diff` says what it changes, so a
+reviewer sees the effect of a pull request before approving it. It compares two versions of a
+model:
+
+```bash
+cosmos diff old/semantic new/semantic                 # two folders (or files)
+cosmos diff --base origin/main -m semantic            # the model against its version at a Git reference
+cosmos diff --base origin/main -m semantic --cases reference/queries.yml --cases reconciliations.yml
+```
+
+It reports:
+
+- **Members** added, removed or changed. For metrics, measures, dimensions and business rules it
+  shows the fields that changed and the definition before and after: for metrics and measures
+  the formula expanded down to aggregations over model columns, as the evidence envelope shows
+  it (`SUM(orders.amount) WHERE {status} = 'completed'`). Changed concepts, systems, processes
+  and models are listed by name.
+- **Requests** whose generated SQL changes. Each `--cases` file (any file with a `cases:` list
+  whose items have an `id` and a `request`, such as the reference queries or the reconciliation
+  cases of `cosmos check`) is planned on both versions, and a request is listed when its
+  `sql_hash` differs (`sql_changed`), when it no longer plans (`now_fails`, with the error) or
+  when it plans only on the new version (`now_plans`). The SQL is generated for `--dialect`
+  (a data source type, default `duckdb`); requests without `as_of` use `--as-of` or today on
+  both versions.
+- **Impact**: the metrics, measures, rules, concepts and processes the changed members reach,
+  and the owners of each, as `cosmos impact --changes-from` computes them.
+
+Nothing runs on a data source, so it needs no credentials. The exit code is 0 whether or not
+the versions differ: a model change is not an error. It is 1 when a version cannot be read or
+compiled (run `cosmos validate` first for the details), when `--base` is not a Git reference
+or a cases file cannot be read, and 2 for invalid arguments.
+
+The three outputs:
+
+- **text** (default): one line per change, with `before:` and `after:` under each member, then
+  the affected members and owners. An unchanged model prints
+  `no changes between the two model versions`.
+- **`--github`**: each changed member as a `notice` annotation on its line in the new version
+  (a removed member has no line), each request whose SQL changes as a `warning` on its case,
+  and one `notice` per affected owner, then the one-line summary.
+- **`--json`**:
+
+  ```json
+  {
+    "changed": true,
+    "dialect": "duckdb",
+    "members": [
+      {
+        "kind": "metric",
+        "name": "completed_revenue",
+        "change": "changed",
+        "fields": ["filter"],
+        "before": {"spec": {"...": "..."}, "formula": "SUM(orders.amount) WHERE {status} = 'completed'"},
+        "after": {"spec": {"...": "..."}, "formula": "SUM(orders.amount) WHERE {status} IN ('completed', 'pending')"}
+      }
+    ],
+    "requests": {
+      "compared": 18,
+      "changed": [
+        {
+          "file": "reference/queries.yml",
+          "id": "R14",
+          "title": "...",
+          "change": "sql_changed",
+          "before": {"sql_hash": "96ddae31...", "error": null},
+          "after": {"sql_hash": "e4df20e2...", "error": null}
+        }
+      ]
+    },
+    "impact": {
+      "affected": {"metrics": ["completed_revenue"], "...": []},
+      "owners": {"sales-leadership": ["metric:completed_revenue"]},
+      "removed": []
+    }
+  }
+  ```
+
+  `change` is `added`, `removed` or `changed`; `before` is null for an added member and `after`
+  for a removed one. `impact` is null when no member changed.
+
+In a workflow, `--base` needs the base commit in the checkout: fetch the full history
+(`actions/checkout` with `fetch-depth: 0`) and compare with the pull request's base branch:
+
+```yaml
+      - name: What the change does
+        if: github.event_name == 'pull_request'
+        run: >
+          uvx --from cosmos-semantic cosmos diff -m semantic --github
+          --base origin/${{ github.base_ref }}
+```
+
+`--json` and `--github` cannot be combined. With several data sources, the SQL of every
+request is generated in the one `--dialect`.

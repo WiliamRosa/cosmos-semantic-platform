@@ -7,6 +7,21 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- `cosmos diff`: what a model change does to metrics, SQL and owners (DEC-80).
+  `cosmos diff <old> <new>`, or `cosmos diff --base <git-ref> -m semantic` to compare the model
+  with its version at a Git reference, lists the metrics, measures, dimensions and rules that
+  were added, removed or changed, with the expanded definition before and after (the formula of
+  the evidence envelope), and the other changed members (concepts, systems, processes, models)
+  by name. With `--cases` (reference queries, reconciliation cases), it plans each request on
+  both versions and lists those whose `sql_hash` changes or that no longer plan, in the dialect
+  of `--dialect` (default `duckdb`). The owners and processes affected come from `cosmos impact`.
+  Text, `--json` and `--github` (annotations on the changed members' lines) outputs. It is
+  read-only: nothing runs on a data source, and no number or generated SQL changes. It exits
+  with 0 whether or not the versions differ, and with 1 when a version cannot be read. See
+  `docs/ci.md`.
+
 ## [0.6.0] - 2026-12-05
 
 This release adds rolling windows in months, over distinct counts and over averages, `metric_filters` on running totals, rolling windows and offsets, periods with no facts (`fill_periods`), opt-in data freshness in answers, reconciliation through MCP and REST, TPC-H reference cases on every container database, and a Databricks metric view export with descriptions, labels and synonyms. The console gains a Get started page and a model map. Date filters now choose the output rows of running totals and offsets without cutting the earlier period they read, expressions are read as standard SQL on every data source, and BigQuery gains safety guards and `TIMESTAMP` support.

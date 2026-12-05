@@ -59,7 +59,7 @@ rules, row filters, personal data and connecting an AI agent over MCP. Extras: `
 - every audited answer, with a button to reproduce it;
 - usage and cost per agent.
 
-`cosmos check` records rule tests and reconciliations against legacy reports, so the console shows health over time. With `--github`, `cosmos validate` and `cosmos check` report each problem as an annotation on its line of a pull request; see [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md).
+`cosmos check` records rule tests and reconciliations against legacy reports, so the console shows health over time. With `--github`, `cosmos validate` and `cosmos check` report each problem as an annotation on its line of a pull request, and `cosmos diff` shows what a model change does to metrics, SQL and owners; see [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md).
 
 ## Development
 
@@ -109,6 +109,9 @@ uv run cosmos reconcile --cases examples/ecommerce/divergence_zoo.yml   -m examp
 
 # What a change affects, and who queried it (also: --changes-from <previous model>)
 uv run cosmos impact rule:active_customer -m examples/ecommerce/semantic --audit data/audit.jsonl
+
+# What a model change does: members before and after, requests whose SQL changes, owners affected
+uv run cosmos diff --base origin/main -m examples/ecommerce/semantic --cases reference/queries.yml
 
 # Past numbers under the rule in effect then, or under today's rule
 uv run cosmos query customer_count -w "{rule.active_customer}" --as-of 2026-06-30 --rules-as-of 2026-10-23   -u region=Midwest -m examples/ecommerce/semantic -c examples/ecommerce/connections.yml
@@ -231,7 +234,7 @@ Editors validate and autocomplete model files through the JSON Schema in [schema
 | --- | --- |
 | [Quickstart](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md) | From `pip install` to a governed metric, business rules, policies and an AI agent over MCP |
 | [Console](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/console.md) | The read-only web console: views, `cosmos check`, access and development |
-| [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md) | Checking a model in its repository's CI: `cosmos validate --json`, `--github` annotations and a workflow to copy |
+| [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md) | Checking a model in its repository's CI: `cosmos validate --json`, `--github` annotations, `cosmos diff` and a workflow to copy |
 | [Product vision](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/product-vision.md) | Problem, audience, positioning, free and paid editions |
 | [Architecture](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/architecture.md) | Components, query planner, cross-database guarantees, security, deployment |
 | [Semantic model](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/semantic-model.md) | The authoring format, the generated SQL and the exports |
