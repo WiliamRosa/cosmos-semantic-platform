@@ -970,6 +970,10 @@ class Planner:
         if dim_exprs:
             # Group by expressions, not ordinals: SQL Server does not accept GROUP BY 1.
             select = select.group_by(*[e.copy() for e in dim_exprs])
+        if bridge is not None:
+            # Oracle evaluates the aggregate that reads a bridge as written, never merged into
+            # or pushed into from the queries that read it (DEC-67).
+            select = dialects.fence(select, self.dialect)
         return select, {base, *joins}
 
     def _bridge(
@@ -1018,6 +1022,8 @@ class Planner:
             extra=[("cosmos_bridge_key", base, key_expr)],
             label=f"{label} bridge via {via}",
         )
+        # Oracle evaluates the bridge as written (DEC-67); the aggregate is fenced too.
+        bridge_select = dialects.fence(bridge_select, self.dialect)
         self._trace.one_to_many.append(
             {
                 "base": base,

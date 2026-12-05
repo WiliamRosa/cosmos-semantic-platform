@@ -279,6 +279,21 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
+  bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
+  customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
+  "BRIDGE"."PAYMENTS__PAID_AT__DAY": must appear in the GROUP BY clause` (draw #89 of the
+  randomized cross-database test on #139), although the aggregate that groups by the bridge's
+  column runs on its own, as does the same request without the rolling window. On Oracle the
+  bridge and the aggregate that joins it now carry `ROWNUM > 0` in their `WHERE`, true for
+  every row: a block that reads `ROWNUM` is neither merged into the query that reads it nor
+  given pushed predicates, so Oracle evaluates each as written, also where optimizer hints are
+  ignored. The numbers do not change; Oracle's SQL and `sql_hash` change for bridged requests
+  only, and every other dialect's SQL stays byte-identical (pinned in
+  `tests/test_bridge_fence.py`). Reference case A81 checks the request against hand-written
+  SQL, and the cross-database test runs it, and the same metrics without the window at each
+  grain, on every source.
+
 - A deeply nested expression is refused with a clear error instead of crashing (the security
   follow-up from #122). SQLGlot's parser is recursive, so a request filter with a few dozen
   nested parentheses raised a raw `RecursionError`, an HTTP 500 over REST. It is now the
