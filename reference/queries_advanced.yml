@@ -1870,9 +1870,9 @@ cases:
   # Order revenue by the day of payment: each order counts once on every day it has a payment,
   # never once per payment, and an order without a payment forms the null day. The filter and
   # the row filter are on customers, on the orders' side; the window sums those daily values
-  # over the 7 days ending on each day. On Oracle the planner fences its bridge and the
-  # aggregate that joins it (ORA-00979 otherwise); this SQL attributes with ROW_NUMBER instead,
-  # one payment per order and day, so it does not share the planner's shape.
+  # over the 7 days ending on each day. On Oracle the planner groups the aggregate by the
+  # bridge's day truncated again (ORA-00979 otherwise); this SQL attributes with ROW_NUMBER
+  # instead, one payment per order and day, so it does not share the planner's shape.
   - id: A81
     category: one-to-many
     phase: 3

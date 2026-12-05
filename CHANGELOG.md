@@ -14,15 +14,18 @@ format or the API; such changes are listed under **Changed**.
   customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
   "BRIDGE"."PAYMENTS__PAID_AT__DAY": must appear in the GROUP BY clause` (draw #89 of the
   randomized cross-database test on #139), although the aggregate that groups by the bridge's
-  column runs on its own, as does the same request without the rolling window. On Oracle the
-  bridge and the aggregate that joins it now carry `ROWNUM > 0` in their `WHERE`, true for
-  every row: a block that reads `ROWNUM` is neither merged into the query that reads it nor
-  given pushed predicates, so Oracle evaluates each as written, also where optimizer hints are
-  ignored. The numbers do not change; Oracle's SQL and `sql_hash` change for bridged requests
-  only, and every other dialect's SQL stays byte-identical (pinned in
-  `tests/test_bridge_fence.py`). Reference case A81 checks the request against hand-written
-  SQL, and the cross-database test runs it, and the same metrics without the window at each
-  grain, on every source.
+  column runs on its own, as does the same request without the rolling window. A diagnostic
+  run on Oracle (DEC-78) tried hand-made variants of that SQL: only grouping the aggregate by
+  an expression over the bridge's column, and an `INLINE` hint, ran; `ROWNUM` fences on the
+  bridge and the aggregate, a renamed column, reading the aggregate once and a `MATERIALIZE`
+  hint did not. On Oracle the aggregate that reads a bridge now selects and groups by the
+  bridge's time column truncated again (`CAST(TRUNC(bridge.payments__paid_at__day, 'DD') AS
+  TIMESTAMP)`), the same value, with no hint, which Autonomous Data Warehouse would ignore. The
+  numbers do not change; Oracle's SQL and `sql_hash` change for requests grouped by a time
+  dimension reached through a bridge only, and every other dialect's SQL stays byte-identical
+  (pinned in `tests/test_bridge_fence.py`). Reference case A81 checks the request against
+  hand-written SQL, and the cross-database test runs it, and the same metrics without the
+  window at each grain, on every source.
 
 ## [0.6.0] - 2026-12-05
 

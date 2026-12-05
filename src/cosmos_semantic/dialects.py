@@ -8,9 +8,9 @@ source cannot run before the tree is printed in that source's dialect:
   ISO week, starting on Monday). Every grain returns a timestamp, as on the other sources.
 - **Oracle:** no ``IS [NOT] DISTINCT FROM`` (``DECODE`` treats two NULLs as equal), no
   ``DATE_ADD`` (interval functions instead) and no ``GROUP BY`` by position unless a session
-  parameter is set (the positions are expanded instead). A one-to-many bridge carries
-  ``ROWNUM > 0``, and so does the aggregate that joins it, so the optimizer evaluates both as
-  written (``fence``, DEC-67).
+  parameter is set (the positions are expanded instead). A time dimension reached through a
+  one-to-many bridge is truncated again where the aggregate reads it (``bridged_time``,
+  DEC-67).
 - **BigQuery:** ``WEEK`` truncates to Sunday, so weeks use ``ISOWEEK`` (Monday), as on the
   other sources. A time without a time zone is a ``DATETIME`` there (SQLGlot writes it for
   ``TIMESTAMP``), and ``TIMESTAMP_TRUNC`` and ``DATE_ADD`` accept it.
@@ -100,22 +100,22 @@ def civil_time(value: exp.Expression, dialect: str) -> exp.Expression:
     return exp.Datetime(this=value, expression=exp.Literal.string("UTC"))
 
 
-def fence(select: exp.Select, dialect: str) -> exp.Select:
-    """Has Oracle evaluate ``select`` as written, as a block of its own.
+def bridged_time(column: exp.Expression, grain: str | None, dialect: str) -> exp.Expression:
+    """The aggregate's value of a time dimension that a one-to-many bridge already truncated.
 
-    Oracle 23ai rejected a request grouped by a time dimension reached through a one-to-many
-    bridge (order revenue by ``payments.paid_at__day`` with a rolling window and a customer
-    filter) with ORA-00979 on the bridge's column, although the aggregate that groups by it
-    runs on its own: a rewrite across the query blocks broke it (DEC-67). The planner fences
-    the bridge and the aggregate that joins it. A block whose ``WHERE`` reads ``ROWNUM`` can be
-    neither merged into the query that reads it nor given pushed predicates, and
-    ``ROWNUM > 0`` holds for every row, so each keeps its rows and its ``GROUP BY``. A
-    predicate, unlike a ``NO_MERGE`` hint, also holds where hints are ignored
-    (``OPTIMIZER_IGNORE_HINTS``, the default on Autonomous Data Warehouse). Every other
-    dialect gets ``select`` unchanged, so its SQL (and ``sql_hash``) does not change."""
-    if dialect != "oracle":
-        return select
-    return select.where(exp.GT(this=exp.Var(this="ROWNUM"), expression=exp.Literal.number(0)))
+    Oracle 23ai rejected order revenue by ``payments.paid_at__day`` with a rolling window and a
+    customer filter with ORA-00979 on the bridge's column (``bridge.payments__paid_at__day``),
+    although the aggregate selects and groups by exactly that column and runs on its own
+    (DEC-67). A diagnostic run on Oracle (DEC-78) showed that grouping the aggregate by an
+    expression over the column, the same truncation again, runs and gives the same numbers;
+    renaming the column, reading the aggregate once, materializing it and ``ROWNUM`` fences on
+    the bridge and the aggregate did not. Truncating a truncated value changes nothing, and no
+    hint is needed (Autonomous Data Warehouse ignores hints by default). Every other dialect,
+    and a dimension without a grain, gets ``column`` unchanged, so its SQL (and ``sql_hash``)
+    does not change."""
+    if dialect != "oracle" or not grain:
+        return column
+    return trunc(column, grain, dialect)
 
 
 def add_days(value: exp.Expression, days: int) -> exp.Expression:

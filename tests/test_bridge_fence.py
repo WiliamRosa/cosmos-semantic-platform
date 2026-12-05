@@ -1,15 +1,17 @@
-"""Oracle evaluates a one-to-many bridge and the aggregate that reads it as written (DEC-67);
-the other dialects' SQL is unchanged.
+"""On Oracle the aggregate that reads a one-to-many bridge groups by the bridge's time column
+truncated again (DEC-67, DEC-78); the other dialects' SQL is unchanged.
 
 Oracle 23ai rejected order revenue by `payments.paid_at__day` with a rolling window and a
 customer filter with ORA-00979 on the bridge's column, although each block of that SQL runs on
-its own. The planner adds ``ROWNUM > 0`` to the ``WHERE`` of the bridge and of the aggregate
-that joins it, on Oracle only: a block that reads ``ROWNUM`` is neither merged nor given pushed
-predicates, so each runs as written. A fence on the bridge alone did not fix it in CI. These
-tests need no
-database: they check the Oracle SQL's shape and pin the SQL every other dialect gets for
-bridged requests, as recorded on main before DEC-67. Reference case A81 and
-``test_cross_db.py`` check the numbers on every database available.
+its own. A diagnostic run on Oracle in CI (DEC-78) tried hand-made variants of the SQL: grouping
+the aggregate by ``CAST(TRUNC(bridge.payments__paid_at__day, 'DD') AS TIMESTAMP)`` instead of
+the bare column ran and gave DuckDB's numbers, as did an ``INLINE`` hint; renaming the bridge's
+column, reading the aggregate once through a copy, a ``MATERIALIZE`` hint and ``ROWNUM > 0``
+fences on the bridge and the aggregate did not. The planner takes the variant without a hint
+(Autonomous Data Warehouse ignores hints by default). These tests need no database: they check
+the Oracle SQL's shape and pin the SQL every other dialect gets for bridged requests, as on main
+before DEC-67. Reference case A81 and ``test_cross_db.py`` check the numbers on every database
+available.
 """
 
 from __future__ import annotations
@@ -127,9 +129,9 @@ def _bridges(sql: str) -> list[exp.Select]:
     return [s.this for s in tree.find_all(exp.Subquery) if s.alias == "bridge"]
 
 
-def _readers(sql: str) -> list[exp.Select]:
+def _readers(sql: str, dialect: str = "oracle") -> list[exp.Select]:
     """The selects that join a bridge."""
-    tree = sqlglot.parse_one(sql, read="oracle")
+    tree = sqlglot.parse_one(sql, read=dialect)
     return [
         s
         for s in tree.find_all(exp.Select)
@@ -137,48 +139,57 @@ def _readers(sql: str) -> list[exp.Select]:
     ]
 
 
-def _fenced(select: exp.Select) -> bool:
-    where = select.args.get("where")
-    return where is not None and any(
-        isinstance(n, exp.GT) and n.this.name.upper() == "ROWNUM" and n.expression.name == "0"
-        for n in where.find_all(exp.GT)
-    )
+def _bridge_groups(select: exp.Select) -> list[exp.Expression]:
+    """The reader's GROUP BY expressions that read a bridge column."""
+    return [
+        g
+        for g in select.args["group"].expressions
+        if any(c.table == "bridge" for c in g.find_all(exp.Column))
+    ]
 
 
-def test_the_dec67_request_keeps_its_bridge_on_oracle(graph):
+def test_the_dec67_request_groups_by_the_truncated_bridge_column_on_oracle(graph):
     sql = Planner(graph, "oracle").plan(DEC67, NORTHEAST).sql
     (bridge,) = _bridges(sql)
-    assert _fenced(bridge)
     day = "CAST(TRUNC(payments.paid_at, 'DD') AS TIMESTAMP)"
     assert [g.sql("oracle") for g in bridge.args["group"].expressions] == [day, "orders.order_id"]
-    # The aggregate that reads the bridge is fenced too, and still groups by its column.
+    # The aggregate selects and groups by the bridge's column truncated again, the shape the
+    # DEC-78 diagnostic found Oracle runs.
     (aggregate,) = _readers(sql)
-    assert _fenced(aggregate)
-    assert [g.sql("oracle") for g in aggregate.args["group"].expressions] == [
-        "bridge.payments__paid_at__day"
-    ]
-    assert sql.count("ROWNUM") == 2
+    again = "CAST(TRUNC(bridge.payments__paid_at__day, 'DD') AS TIMESTAMP)"
+    assert [g.sql("oracle") for g in aggregate.args["group"].expressions] == [again]
+    assert aggregate.selects[0].sql("oracle") == f"{again} AS payments__paid_at__day"
+    # No fence and no hint.
+    assert "ROWNUM" not in sql and "/*+" not in sql
 
 
 @pytest.mark.parametrize("key", sorted(BRIDGED))
-def test_every_oracle_bridge_is_fenced_and_keeps_its_filters(graph, key):
+def test_every_oracle_bridged_time_column_is_truncated_again(graph, key):
     request, principal = BRIDGED[key]
     sql = Planner(graph, "oracle").plan(request, principal).sql
     bridges, readers = _bridges(sql), _readers(sql)
-    assert bridges and all(_fenced(b) for b in bridges)
-    assert len(readers) == len(bridges) and all(_fenced(r) for r in readers)
-    # Nothing else is fenced: the windows, the spine and the final select are left alone.
-    assert sql.count("ROWNUM > 0") == 2 * len(bridges)
+    assert bridges and len(readers) == len(bridges)
+    for reader in readers:
+        for group in _bridge_groups(reader):
+            column = next(group.find_all(exp.Column))
+            if "__" in column.name and column.name.startswith("payments__paid_at__"):
+                assert isinstance(group, exp.Cast) and "TRUNC(bridge." in group.sql("oracle")
+            else:
+                # A dimension without a grain (a category) keeps the bare column.
+                assert isinstance(group, exp.Column)
+    assert "ROWNUM" not in sql
     if key == "home_orders_by_status":
-        # The bridge's own filter stays, ANDed with the fence.
+        # The bridge's own filter stays.
         (bridge,) = bridges
         assert "products.category IS NULL OR products.category LIKE 'C%'" in bridge.sql("oracle")
 
 
-def test_no_other_dialect_reads_rownum(graph):
+def test_no_other_dialect_truncates_a_bridge_column_again(graph):
     for request, principal in BRIDGED.values():
         for dialect in OTHER_DIALECTS:
-            assert "ROWNUM" not in Planner(graph, dialect).plan(request, principal).sql
+            sql = Planner(graph, dialect).plan(request, principal).sql
+            for reader in _readers(sql, dialect):
+                assert all(isinstance(g, exp.Column) for g in _bridge_groups(reader)), dialect
 
 
 def _pinned_hashes(graph) -> dict[str, str]:
@@ -203,168 +214,3 @@ def test_pinned_sql_of_bridged_requests_off_oracle(graph):
     assert not any(v.startswith("refused") for v in pinned.values())
     changed = sorted(k for k in pinned if hashes.get(k) != pinned[k])
     assert not changed, f"{len(changed)} request-dialect pairs changed, such as {changed[:3]}"
-
-
-# -- DEC-78 diagnostic (temporary; removed once the Oracle fix is chosen) ----------------------
-# The two fences did not fix ORA-00979 in CI, and Oracle is reachable from CI only. This test runs
-# the DEC-67 request on Oracle as hand-made variants of the planner's SQL and reports every
-# variant's outcome in its failure message, so one CI run shows which shape Oracle accepts.
-# "fenced" variants start from the planner's current SQL (ROWNUM > 0 on the bridge and on the
-# aggregate that joins it), "plain" ones from the SQL without the fences (as on main).
-
-_DIAG_BRIDGE_OUT = (
-    "CAST(TRUNC(payments.paid_at, 'DD') AS TIMESTAMP) AS payments__paid_at__day,\n"
-    "      orders.order_id AS cosmos_bridge_key"
-)
-
-
-def _diag_replace(sql: str, old: str, new: str, count: int | None = None) -> str:
-    found = sql.count(old)
-    if not found or (count is not None and found != count):
-        raise ValueError(f"expected {count or 'some'} of {old!r}, found {found}")
-    return sql.replace(old, new)
-
-
-def _diag_rename(sql: str) -> str:
-    """1: the bridge's output column is `cosmos_bridge_value`, not the aggregate's column name."""
-    sql = _diag_replace(
-        sql,
-        _DIAG_BRIDGE_OUT,
-        _DIAG_BRIDGE_OUT.replace("AS payments__paid_at__day", "AS cosmos_bridge_value"),
-        1,
-    )
-    return _diag_replace(sql, "bridge.payments__paid_at__day", "bridge.cosmos_bridge_value", 2)
-
-
-def _diag_group_by_expression(sql: str) -> str:
-    """2: `orders_agg` selects and groups by the day expression over the bridge's column."""
-    return _diag_replace(
-        sql,
-        "bridge.payments__paid_at__day",
-        "CAST(TRUNC(bridge.payments__paid_at__day, 'DD') AS TIMESTAMP)",
-        2,
-    )
-
-
-def _diag_read_once(sql: str) -> str:
-    """3: `orders_agg` is read once, by a copy; the window, the spine and the final select read
-    the copy."""
-    head, rest = sql.split("), revenue_rolling_7_days_window AS (", 1)
-    copy = (
-        "), orders_agg_copy AS (\n  SELECT payments__paid_at__day, revenue, discounts"
-        " FROM orders_agg\n), revenue_rolling_7_days_window AS ("
-    )
-    rest = rest.replace("FROM orders_agg", "FROM orders_agg_copy")
-    rest = rest.replace("JOIN orders_agg", "JOIN orders_agg_copy")
-    rest = rest.replace("orders_agg.", "orders_agg_copy.")
-    out = head + copy + rest
-    if out.count("FROM orders_agg\n") != 1 or "JOIN orders_agg\n" in out:
-        raise ValueError("orders_agg is not read exactly once")
-    return out
-
-
-def _diag_hint(hint: str):
-    def variant(sql: str) -> str:
-        return _diag_replace(
-            sql,
-            "WITH orders_agg AS (\n  SELECT\n",
-            f"WITH orders_agg AS (\n  SELECT /*+ {hint} */\n",
-            1,
-        )
-
-    return variant
-
-
-def _diag_statement_hint(hint: str):
-    """A hint on the final select, for the whole statement."""
-
-    def variant(sql: str) -> str:
-        return _diag_replace(
-            sql, "\nSELECT\n  dimensions.", f"\nSELECT /*+ {hint} */\n  dimensions.", 1
-        )
-
-    return variant
-
-
-_DIAG_PROBES = {
-    "7 NO_QUERY_TRANSFORMATION on the statement": _diag_statement_hint("NO_QUERY_TRANSFORMATION"),
-    "8 OPT_PARAM aggr group-by elimination off": _diag_statement_hint(
-        "OPT_PARAM('_optimizer_aggr_groupby_elim' 'false')"
-    ),
-}
-
-
-_DIAG_VARIANTS = {
-    "1 rename the bridge column": _diag_rename,
-    "2 group orders_agg by the expression": _diag_group_by_expression,
-    "3 read orders_agg once (copy)": _diag_read_once,
-    "4 INLINE hint on orders_agg": _diag_hint("INLINE"),
-    "6 MATERIALIZE hint on orders_agg": _diag_hint("MATERIALIZE"),
-}
-
-
-def _diag_variants(fenced: str, plain: str) -> dict[str, str]:
-    variants = {"0 planner (fenced)": fenced, "5 pre-fence (main)": plain}
-    for name, make in _DIAG_VARIANTS.items():
-        for base_name, base in (("plain", plain), ("fenced", fenced)):
-            try:
-                variants[f"{name} [{base_name}]"] = make(base)
-            except ValueError as exc:
-                variants[f"{name} [{base_name}]"] = f"-- transform failed: {exc}"
-    for name, make in _DIAG_PROBES.items():
-        try:
-            variants[f"{name} [plain]"] = make(plain)
-        except ValueError as exc:
-            variants[f"{name} [plain]"] = f"-- transform failed: {exc}"
-    return variants
-
-
-def _diag_sql(graph, connector, monkeypatch) -> tuple[str, str]:
-    from cosmos_semantic import dialects
-
-    def plan() -> str:
-        schema_map = connector.config.schema_map
-        return Planner(graph, "oracle", schema_map).plan(DEC67, NORTHEAST).sql
-
-    fenced = plan()
-    with monkeypatch.context() as m:
-        m.setattr(dialects, "fence", lambda select, dialect: select)
-        plain = plan()
-    return fenced, plain
-
-
-def test_dec78_variants_transform(graph, duckdb_connector, monkeypatch):
-    """The variants apply to the planner's Oracle SQL (checked without a database)."""
-    fenced, plain = _diag_sql(graph, duckdb_connector, monkeypatch)
-    assert "ROWNUM" in fenced and "ROWNUM" not in plain
-    variants = _diag_variants(fenced, plain)
-    assert len(variants) == 14
-    assert not [n for n, s in variants.items() if s.startswith("-- transform failed")], variants
-
-
-def test_dec78_oracle_diagnostic(graph, oracle_connector, duckdb_connector, monkeypatch):
-    from tests.test_cross_db import _equal, _rows
-
-    expected_plan = Planner(graph, "duckdb").plan(DEC67, NORTHEAST)
-    columns = [c.name for c in expected_plan.columns]
-    expected = _rows(duckdb_connector.execute(expected_plan.sql, max_rows=50_000), columns)
-    variants = _diag_variants(*_diag_sql(graph, oracle_connector, monkeypatch))
-
-    outcomes = {}
-    for name, sql in variants.items():
-        if sql.startswith("-- transform failed"):
-            outcomes[name] = sql
-            continue
-        try:
-            table = oracle_connector._run(sql, 50_001)
-        except Exception as exc:  # every driver error is the result
-            outcomes[name] = "ERROR " + " ".join(str(exc).split())[:400]
-            continue
-        rows = _rows(table, columns)
-        same = _equal(expected, rows)
-        outcomes[name] = f"OK {len(rows)} rows, {'same' if same else 'DIFFERENT'} numbers as DuckDB"
-    report = "\n".join(f"DEC78 | {name}: {outcome}" for name, outcome in outcomes.items())
-    print(report)
-    for name, sql in variants.items():
-        print(f"DEC78-SQL | {name}\n{sql}\n")
-    pytest.fail(f"DEC-78 diagnostic (expected to fail; read the outcomes):\n{report}")
