@@ -43,7 +43,7 @@ def call(server, tool: str, **arguments):
     return json.loads(result.content[0].text)
 
 
-def test_lists_the_nine_tools(server):
+def test_lists_the_ten_tools(server):
     async def run():
         async with Client(server) as client:
             return {t.name for t in (await client.list_tools()).tools}
@@ -58,6 +58,7 @@ def test_lists_the_nine_tools(server):
         "impact",
         "dimension_values",
         "reconcile",
+        "explain_change",
     }
 
 
@@ -357,3 +358,25 @@ def test_time_range_of_a_timestamp_column(server, duckdb_connector, monkeypatch)
         want["n"],
     )
     assert len(result["min"]) == 10  # an ISO date, not a timestamp
+
+
+def test_agent_fills_periods_without_facts(server, monkeypatch):
+    """DEC-72: the `query` tool takes `fill_periods`; every day between the bounds is a row."""
+    monkeypatch.setenv("COSMOS_API_KEY", "agente-sul")
+    arguments = {
+        "metrics": ["order_count", "revenue"],
+        "dimensions": ["orders.ordered_at__day"],
+        "filters": [
+            "{orders.status} = 'canceled'",
+            "{orders.ordered_at} >= CURRENT_DATE - INTERVAL '27' DAY",
+            "{orders.ordered_at} < CURRENT_DATE",
+        ],
+    }
+    result = call(server, "query", fill_periods=True, **arguments)
+    days = [r["orders__ordered_at__day"] for r in result["rows"]]
+    assert len(days) == 27 and days == sorted(days)
+    empty = [r for r in result["rows"] if r["order_count"] == 0]
+    assert empty and all(r["revenue"] is None for r in empty)
+    assert result["evidence"]["filled_periods"]["dimension"] == "orders.ordered_at"
+    refused = call(server, "query", fill_periods=True, **{**arguments, "filters": []})
+    assert refused["error"] == "QueryError"

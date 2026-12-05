@@ -104,19 +104,20 @@ claude mcp add cosmos \
 ```
 
 Any MCP client works the same way: command `cosmos`, arguments `mcp -m <semantic> -c
-<connections.yml>`, and those three environment variables. The agent gets nine tools:
+<connections.yml>`, and those three environment variables. The agent gets ten tools:
 
 | Tool | What it does |
 | --- | --- |
 | `search_concepts` | Finds glossary concepts by term or synonym, in English or Portuguese ("compradores ativos" finds `active_customer`) |
 | `explain` | Definition, owner, logic and history of a metric, rule, dimension or concept, and the member's health: whether its rule tests pass and its last reconciliation matched |
 | `list_members` | The metrics, dimensions and rules it can ask for |
-| `query` | Runs a metrics request with the user's policies and returns the evidence envelope; `filters` take objects such as `{"dimension": "customers.region", "op": "=", "value": "Midwest"}` (the server writes the literal) or expression strings; `metric_filters` (such as `{revenue} > 1000`) keep only the rows whose metric values meet the conditions |
+| `query` | Runs a metrics request with the user's policies and returns the evidence envelope; `filters` take objects such as `{"dimension": "customers.region", "op": "=", "value": "Midwest"}` (the server writes the literal) or expression strings; `metric_filters` (such as `{revenue} > 1000`) keep only the rows whose metric values meet the conditions; `fill_periods: true` returns every day, week or month between the bounds of the date filter, periods with no facts included (counts 0) |
 | `show_sql` | The SQL the engine would run, without running it |
 | `replay` | Re-runs one of the user's audited queries by `query_id` and tells whether the model, the SQL or the data changed (needs `COSMOS_AUDIT_LOG`) |
 | `impact` | What a change to a member (`kind:name`, such as `rule:active_customer`) affects, by owner, source systems and processes; who queried it is shown only to admins (`COSMOS_CONSOLE_ADMINS`) |
 | `dimension_values` | The exact values of a categorical or boolean dimension (`customers.region`), with row counts, after the user's row filters; personal data is refused; at most 100 values (past 10,000 distinct values the list is marked `truncated`, and ties at that cut-off may differ between databases). For a time dimension (`orders.ordered_at`), the first and last day with data and the number of distinct days, in the model's time zone. `filters`, as in `query`, narrow the rows counted |
 | `reconcile` | Runs a reconciliation case the operator declared (`COSMOS_CHECK_CASES`, the file `cosmos check --cases` reads) and returns whether the metric still matches the legacy report, the row diff and the likely causes; it records a check run, so the metric's health updates. Without `case` it lists the declared cases (id and title). Cases that read data under row filters are refused, and a case runs at most once a minute. Its `reconcile_id` is not replayable |
+| `explain_change` | Why a number changed: a metric in two periods (`before` and `after`), the change split by each dimension's values and ranked by contribution, with the `query_id`s of its four queries and a check that the splits add up to the change. Only simple metrics over `sum` and `count` measures; ratios, averages and distinct counts are refused with the reason |
 
 Ask it "how many active buyers do we have?": it finds the rule through the synonym, queries
 `customer_count` filtered by `{rule.active_customer}` for the Midwest, and cannot group by e-mail.
@@ -130,5 +131,7 @@ OIDC provider instead of development keys.
   `databricks`, `snowflake`, `bigquery`, `trino`; Trino is in preview) and
   run the same model there.
 - Draft a model of your own database with `cosmos bootstrap`, or import one with
-  `cosmos import dbt|cube|ossie|powerbi`.
+  `cosmos import dbt|cube|ossie|powerbi|databricks`.
+- Check the model on every pull request with `cosmos validate --github` and
+  `cosmos check --github` ([CI](ci.md)).
 - Read the [semantic model reference](semantic-model.md) and the [architecture](architecture.md).

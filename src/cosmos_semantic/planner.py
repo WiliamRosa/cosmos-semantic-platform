@@ -7,6 +7,7 @@ aggregation. The CTEs are then joined on the requested dimensions.
 
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import re
 from collections.abc import Callable
@@ -153,6 +154,16 @@ class QueryRequest(BaseModel):
             "to apply the current rules to a past date, or to a past date for the old rules."
         ),
     )
+    fill_periods: StrictBool = Field(
+        False,
+        description=(
+            "Return every period between the bounds of the date filter, including periods "
+            "with no facts (DEC-72): `count` and `count_distinct` inputs give 0 there and the "
+            "others null, and a ratio or derived metric is computed from them. Needs exactly "
+            "one dimension, a time dimension at day, week or month grain, and filters on it "
+            "with a lower bound (`>=`) and an upper bound (`<` or `<=`), or a `BETWEEN`."
+        ),
+    )
 
 
 @dataclass
@@ -208,6 +219,9 @@ class QueryTrace:
     # total ("after") and those that still restrict the facts before it, because their shape
     # cannot be split ("before").
     window_filters: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    # Periods with no facts (DEC-72): the time dimension whose periods were filled, its grain
+    # and the request filters the bounds came from; None without `fill_periods`.
+    filled_periods: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -233,8 +247,9 @@ class _Group:
     # dimension reach back to the start of the period of every row they keep.
     to_date: str | None = None
 
-    # The measure whose distinct values, by the requested dimensions, a rolling window
-    # recomputes from the facts (DEC-49): the CTE groups without aggregating.
+    # The measure a rolling window recomputes from the facts: its distinct values by the
+    # requested dimensions (DEC-49), grouped without aggregating, or for an average the sum and
+    # the count of its non-null values by the requested dimensions (DEC-60).
     facts: str | None = None
 
     @property
@@ -250,6 +265,28 @@ class _Group:
             return f"{self.model}_agg"
         amount, unit = self.offset
         return f"{self.model}_agg_offset_{amount}_{unit}"
+
+
+@dataclass(frozen=True)
+class _Bound:
+    """One bound of a ``fill_periods`` request's date filter (DEC-72): its comparison as the
+    period would read it (``exp.GTE``, ``exp.GT``, ``exp.LT``, ``exp.LTE``), the constant it
+    compares with, whether the filter names the dimension at the query's grain, and the text
+    of the request filter it comes from."""
+
+    op: type[exp.Expression]
+    value: exp.Expression
+    grained: bool
+    text: str
+
+
+@dataclass
+class _Fill:
+    """The period series of a ``fill_periods`` request (DEC-72) and the CTE columns of its
+    ``count`` and ``count_distinct`` inputs, which read 0 in a period without facts."""
+
+    series: exp.Select
+    counts: set[tuple[str, str]]
 
 
 @dataclass(frozen=True)
@@ -320,9 +357,13 @@ class Planner:
             metric = g.metrics.get(name)
             if isinstance(metric, CumulativeMetric):
                 (windows if metric.window else cumulative)[name] = metric
+        clock = now if request.as_of is None else dt.datetime.combine(request.as_of, dt.time())
+        fill = None
+        if request.fill_periods:
+            fill = self._fill_periods(dims, filters, [*windows, *cumulative], groups, as_of, clock)
         shifts = {grp.cte: grp.offset for grp in groups.values() if grp.offset is not None}
         time = self._offset_time(dims) if shifts else None
-        kept = self._metric_conditions(request, [*cumulative, *windows])
+        kept = self._metric_conditions(request)
 
         models = {g.measure_owner[i.measure] for grp in groups.values() for i in grp.inputs}
         data_sources = {g.models[m].spec.data_source for m in models}
@@ -362,8 +403,9 @@ class Planner:
             used_models |= joined
         # Rolling windows read their facts from a CTE of their own when the request filters
         # the time dimension (DEC-34); without such a filter the SQL is unchanged.
-        # A window over a distinct count (DEC-49) reads the distinct values of each day from a
-        # facts CTE, under the same filters, widened as above when they can be.
+        # A window over a distinct count (DEC-49) or an average (DEC-60) reads the distinct
+        # values, or the sum and count, of each day from a facts CTE, under the same filters,
+        # widened as above when they can be.
         lookbacks: dict[tuple[str, int, str], tuple[_Group, list[Template]]] = {}
         facts: dict[tuple[str, int | None], tuple[_Group, list[Template]]] = {}
         sources: dict[str, str] = {}
@@ -428,9 +470,8 @@ class Planner:
             metric_exprs[name] = exp.column(column.name, table=f"{name}_running")
 
         final = self._final_select(
-            ctes, dims, metric_exprs, cumulative, request, shifts, time, kept, rows_from
+            ctes, dims, metric_exprs, cumulative, request, shifts, time, kept, rows_from, fill
         )
-        clock = now if request.as_of is None else dt.datetime.combine(request.as_of, dt.time())
         final = _pin_clock(final, as_of, clock)
         columns = [OutputColumn(d.alias, "dimension", _dim_member(d)) for d in dims] + [
             OutputColumn(m, "metric", m) for m in request.metrics
@@ -506,18 +547,27 @@ class Planner:
         principal: Principal | None = None,
         *,
         filters: list[str | Filter] | None = None,
+        as_of: dt.date | None = None,
+        rules_as_of: dt.date | None = None,
     ) -> CompiledQuery:
         """The first and last day of a time dimension that hold rows of its own model, and how
         many distinct days do, after that model's row filters (DEC-24). Days are the model's
         local days, the business time zone, as in a `__day` grouping: the dimension is
         truncated to the day by the same path, then the days are aggregated. Rows whose time is
         null hold no day. With no rows, the minimum and maximum are null and the count is 0.
-        Personal or sensitive dimensions are refused for every channel, as in ``plan_values``."""
+        Personal or sensitive dimensions are refused for every channel, as in ``plan_values``.
+
+        With ``as_of`` (the freshness of an answer, DEC-64), "today" is that date, rules use
+        their version on ``rules_as_of`` (default: ``as_of``), and only rows up to the end of
+        ``as_of`` count, so a past answer never sees later days. Without it, the SQL is the
+        same as before DEC-64."""
         principal = principal or Principal()
         g = self.graph
         self._trace = QueryTrace()
         now = self.now()
-        self._rules_as_of = now.date()
+        clock = now if as_of is None else dt.datetime.combine(as_of, dt.time())
+        today = as_of or now.date()
+        self._rules_as_of = rules_as_of or today
         ref = g.resolve_dimension(dimension)
         dim = g.dimension(ref)
         if dim.sensitivity:
@@ -534,6 +584,10 @@ class Planner:
             )
         day = DimensionRef(ref.model, ref.name, "day")
         templates = self._request_filters(filters or [])
+        if as_of is not None:
+            end = (as_of + dt.timedelta(days=1)).isoformat()
+            bound = f"{{{ref.model}.{ref.name}}} < CAST('{end}' AS DATE)"
+            templates.append(parse_template(bound, self.dialect, error=QueryError))
         days, joined = self._group_select(
             _Group(ref.model), [day], templates, principal, label="time_range"
         )
@@ -548,14 +602,14 @@ class Planner:
             .from_("time_range")
             .with_("time_range", as_=days)
         )
-        final = _pin_clock(final, now.date(), now)
+        final = _pin_clock(final, today, clock)
         return CompiledQuery(
             sql=dialects.adapt(final, self.dialect).sql(dialect=self.dialect, pretty=True),
             dialect=self.dialect,
             columns=[OutputColumn(day.alias, "dimension", _dim_member(ref))],
             data_source=g.models[ref.model].spec.data_source,
             models=sorted(joined),
-            as_of=now.date(),
+            as_of=today,
             rules_as_of=self._rules_as_of,
             trace=self._trace,
         )
@@ -750,29 +804,17 @@ class Planner:
                 raise QueryError(f"`{use.metric}` reads `{use.input}` earlier: {problem}")
         return time
 
-    def _metric_conditions(
-        self, request: QueryRequest, running: list[str]
-    ) -> exp.Expression | None:
+    def _metric_conditions(self, request: QueryRequest) -> exp.Expression | None:
         """The request's ``metric_filters`` as one condition over the output columns (DEC-29),
         or None without them. Each filter is parsed strictly by ``parse_metric_filter``; only
         requested metrics are compared. Running totals, rolling windows and inputs read at an
-        earlier period are refused for now as a first-slice limit; they are computed inside
-        ``cosmos_result`` before the outer WHERE, so lifting it needs no change to the SQL."""
+        earlier period (DEC-58) are computed inside ``cosmos_result``, before the outer WHERE:
+        the window or the earlier period still sees every row the request's filters allow,
+        and the metric filters remove output rows only."""
         if not request.metric_filters:
             return None
         if len(request.metric_filters) > MAX_METRIC_FILTERS:
             raise QueryError(f"at most {MAX_METRIC_FILTERS} metric_filters are accepted")
-        if running:
-            raise QueryError(
-                f"metric_filters do not combine with cumulative metrics yet (`{running[0]}` "
-                "requested); request it without metric_filters"
-            )
-        if self._offset_uses:
-            use = self._offset_uses[0]
-            raise QueryError(
-                f"metric_filters do not combine with metrics that read an input at an earlier "
-                f"period yet (`{use.metric}` reads `{use.input}` {use.offset} earlier)"
-            )
         conditions: list[exp.Expression] = []
         for text in request.metric_filters:
             for item in parse_metric_filter(text):
@@ -786,6 +828,142 @@ class Planner:
                 )
                 conditions.append(item.condition())
         return exp.and_(*conditions)
+
+    # -- periods with no facts (DEC-72) --------------------------------------------
+
+    def _fill_periods(
+        self,
+        dims: list[DimensionRef],
+        filters: list[Template],
+        running: list[str],
+        groups: dict[tuple[str, tuple[int, str] | None], _Group],
+        as_of: dt.date,
+        clock: dt.datetime,
+    ) -> _Fill:
+        """The period series of a ``fill_periods`` request: every period of the time dimension
+        at the query's grain between the bounds of the request's filters on it, or a QueryError
+        saying what the first slice does not support.
+
+        The series starts at the period of the lower bound (``trunc(lower, grain)``) and keeps
+        each period that the range touches: one whose start is before the upper bound
+        (``period < upper`` or ``period <= upper``, as written), and, for a bound on the
+        dimension at the query's grain (``{orders.ordered_at__day} >= X``), one that meets the
+        lower bound itself, as the facts must. A bound on the time column itself must be ``>=``:
+        whether ``t > X`` keeps X's period depends on whether the column holds a time of day,
+        which the planner does not know. Other filters on the time dimension (``NOT``, ``IN``,
+        ``<>``) restrict the facts only: a period they empty is returned without facts. Ratio
+        and derived metrics are computed from their inputs in a period without facts as over
+        no facts: counts 0, other aggregates NULL."""
+        g = self.graph
+        if len(dims) != 1 or g.dimension(dims[0]).type != "time":
+            raise QueryError(
+                "fill_periods needs exactly one dimension, a time dimension at day, week or "
+                "month grain (such as `orders.ordered_at__day`); other dimensions are not "
+                "supported yet"
+            )
+        time = dims[0]
+        if time.grain not in FILL_GRAINS:
+            raise QueryError(
+                "fill_periods needs the time dimension at day, week or month grain "
+                f"(`{_dim_member(time)}` requested)"
+            )
+        if running:
+            raise QueryError(
+                f"fill_periods does not combine with cumulative metrics yet (`{running[0]}` "
+                "requested: running totals, grain-to-date metrics and rolling windows)"
+            )
+        if self._offset_uses:
+            use = self._offset_uses[0]
+            raise QueryError(
+                "fill_periods does not combine with metrics that read an input at an earlier "
+                f"period yet (`{use.metric}` reads `{use.input}` {use.offset} earlier)"
+            )
+        lower, upper = self._fill_bounds(time, filters)
+        moments = [_moment(b.value, as_of, clock) for b in (lower, upper)]
+        if moments[0] is None or moments[1] is None:
+            raise QueryError(
+                "fill_periods reads the bounds of its date filter as dates: write them as ISO "
+                "dates or date-times (`'2026-01-31'`, `DATE '2026-01-31'`) or as `CURRENT_DATE` "
+                "plus or minus an `INTERVAL`"
+            )
+        count = _periods_between(moments[0], moments[1], time.grain)
+        if count > MAX_FILL_PERIODS:
+            raise QueryError(
+                f"fill_periods returns at most {MAX_FILL_PERIODS:,} periods; the date filter "
+                f"spans {count:,} {time.grain}s: narrow it or use a coarser grain"
+            )
+        # One candidate more than the periods counted here: the database keeps the right ones.
+        places = len(str(max(count, 0) + 1))
+
+        def moment(value: exp.Expression) -> exp.Expression:
+            return exp.Cast(this=value.copy(), to=exp.DataType.build("timestamp"))
+
+        start = self._trunc(moment(lower.value), time.grain)
+        candidates = dialects.period_series(start, time.grain, places, _DIGITS, time.alias)
+        period = exp.column(time.alias, table=_CANDIDATES)
+        conditions = [upper.op(this=period.copy(), expression=moment(upper.value))]
+        if lower.grained:
+            conditions.append(lower.op(this=period.copy(), expression=moment(lower.value)))
+        series = (
+            exp.select(period.copy().as_(time.alias))
+            .from_(candidates.subquery(_CANDIDATES))
+            .where(exp.and_(*conditions))
+        )
+        counts = {
+            (group.cte, alias)
+            for group in groups.values()
+            for item, alias in group.inputs.items()
+            if g.models[group.model].measures[item.measure].agg in ("count", "count_distinct")
+        }
+        self._trace.filled_periods = {
+            "dimension": f"{time.model}.{time.name}",
+            "grain": time.grain,
+            "filters": list(dict.fromkeys([lower.text, upper.text])),
+        }
+        return _Fill(series=series, counts=counts)
+
+    def _fill_bounds(self, time: DimensionRef, filters: list[Template]) -> tuple[_Bound, _Bound]:
+        """The lower and upper bound of a ``fill_periods`` request: the conditions, ANDed at
+        the top of the request's filters, that compare the time dimension (the column, or it at
+        the query's grain) with a constant: ``>=``, ``>``, ``<``, ``<=`` or ``BETWEEN``."""
+        member = f"{time.model}.{time.name}"
+        lowers: list[_Bound] = []
+        uppers: list[_Bound] = []
+        for template in filters:
+            hits = {
+                i: ref
+                for i, r in enumerate(template.refs)
+                if (ref := self._same_dimension(r, time)) is not None
+            }
+            if not hits:
+                continue
+            for part in _conjuncts(template.tree):
+                for side, op, ref, value in _bound_parts(part, hits) or []:
+                    if ref.grain not in (None, time.grain):
+                        raise QueryError(
+                            f"fill_periods: the bound in `{template.text}` is on "
+                            f"`{_dim_member(ref)}`; write it on `{member}` or "
+                            f"`{_dim_member(time)}`"
+                        )
+                    if op is exp.GT and ref.grain is None:
+                        raise QueryError(
+                            f"fill_periods: write the lower bound in `{template.text}` with "
+                            f"`>=`, or on `{_dim_member(time)}`"
+                        )
+                    bound = _Bound(op, value, ref.grain is not None, template.text)
+                    (lowers if side == "lower" else uppers).append(bound)
+        if not lowers or not uppers:
+            raise QueryError(
+                f"fill_periods needs a date filter on `{member}` with both bounds, such as "
+                f"`{{{member}}} >= '2026-01-01'` and `{{{member}}} < '2026-02-01'`, or a "
+                "`BETWEEN`"
+            )
+        if len(lowers) > 1 or len(uppers) > 1:
+            raise QueryError(
+                f"fill_periods needs exactly one lower and one upper bound on `{member}` "
+                f"({len(lowers)} lower and {len(uppers)} upper found)"
+            )
+        return lowers[0], uppers[0]
 
     # -- one CTE per owner model -------------------------------------------------
 
@@ -910,10 +1088,18 @@ class Planner:
                 else None
             )
             if group.facts is not None:
-                # The distinct values themselves, grouped with the dimensions (DEC-49).
                 value = qualify(measure.expr or measure.name, base, self.dialect)
                 if condition is not None:
                     value = exp.Case(ifs=[exp.If(this=condition, true=value)])
+                if measure.agg == "avg":
+                    # The sum and the count of the non-null values (DEC-60), which add up over
+                    # any window: a null value counts in neither, as in AVG. Cast as the daily
+                    # AVG is, so no database divides integers.
+                    total = exp.Sum(this=exp.Cast(this=value, to=exp.DataType.build("double")))
+                    projections.append(total.as_(_avg_part(alias, "sum")))
+                    projections.append(exp.Count(this=value.copy()).as_(_avg_part(alias, "count")))
+                    continue
+                # The distinct values themselves, grouped with the dimensions (DEC-49).
                 dim_exprs.append(value)
                 projections.append(value.copy().as_(alias))
                 continue
@@ -1077,6 +1263,7 @@ class Planner:
         time: DimensionRef | None = None,
         kept: exp.Expression | None = None,
         rows_from: dict[str, str] | None = None,
+        fill: _Fill | None = None,
     ) -> exp.Select:
         shifts = shifts or {}
         rows_from = rows_from or {}
@@ -1092,16 +1279,27 @@ class Planner:
         # null period never matches. A CTE in ``rows_from`` adds the periods of the CTE it
         # names instead (DEC-54): its own reach before the request's filters on the time
         # dimension.
-        use_spine = (len(names) > 1 or bool(shifts)) and bool(dims)
-        anchor = "dimensions" if use_spine else names[0]
+        # With ``fill`` (DEC-72) the spine is the series of periods between the bounds of the
+        # request's date filter instead: every CTE is LEFT JOINed to it on plain equality of the
+        # period, and a count input of a period without facts reads 0 instead of NULL.
+        use_spine = (len(names) > 1 or bool(shifts) or fill is not None) and bool(dims)
+        anchor = _PERIODS if fill is not None else "dimensions" if use_spine else names[0]
 
         def dim_out(d: DimensionRef) -> exp.Expression:
             return exp.column(d.alias, table=anchor)
+
+        def counted(node: exp.Expression) -> exp.Expression:
+            assert fill is not None
+            if isinstance(node, exp.Column) and (node.table, node.name) in fill.counts:
+                return exp.Coalesce(this=node.copy(), expressions=[exp.Literal.number(0)])
+            return node
 
         projections: list[exp.Expression] = [dim_out(d).as_(d.alias) for d in dims]
         for name, expression in metric_exprs.items():
             if name in cumulative:
                 expression = self._cumulative(expression, cumulative[name], dims, dim_out)
+            if fill is not None:
+                expression = expression.transform(counted)
             projections.append(expression.as_(name))
 
         body = select = exp.select(*projections).from_(exp.to_table(anchor))
@@ -1119,6 +1317,8 @@ class Planner:
                     if name in shifts and d == time:
                         moved = dialects.shift(mine, *shifts[name])
                         conditions.append(exp.EQ(this=dim_out(d), expression=moved))
+                    elif fill is not None:
+                        conditions.append(exp.EQ(this=dim_out(d), expression=mine))
                     else:
                         conditions.append(exp.NullSafeEQ(this=dim_out(d), expression=mine))
                 body = body.join(exp.to_table(name), on=exp.and_(*conditions), join_type="left")
@@ -1129,7 +1329,10 @@ class Planner:
             select = body
         for name, cte in ctes:
             select = select.with_(name, as_=cte)
-        if use_spine:
+        if fill is not None:
+            select = select.with_(_DIGITS, as_=dialects.digits(self.dialect))
+            select = select.with_(_PERIODS, as_=fill.series)
+        elif use_spine:
             sources = dict.fromkeys(rows_from.get(n, n) for n in names)
             parts = [exp.select(*[exp.column(d.alias) for d in dims]).from_(n) for n in sources]
             spine: exp.Query = parts[0]
@@ -1155,6 +1358,9 @@ class Planner:
                     raise QueryError(f"order_by `{item}` is not among the requested members")
             # Nulls always last, ascending or descending: each database has its own default.
             order.append(exp.Ordered(this=exp.column(key), desc=desc, nulls_first=False))
+        if fill is not None and not order:
+            # Periods in order (DEC-72), unless the request orders the rows itself.
+            order = [exp.Ordered(this=exp.column(d.alias), nulls_first=False) for d in dims]
         if order:
             select = select.order_by(*order)
         if request.limit:
@@ -1370,6 +1576,11 @@ class Planner:
         facts CTE of the distinct values of each day, and the window counts the values of its
         days once each, so a customer seen on several days of the window counts once.
 
+        A window over an average (DEC-60) is recomputed the same way: ``prev`` is the facts CTE
+        of the sum and the count of the non-null values of each day, and the window divides
+        the sum of its days by their count, never averaging the daily averages. A window
+        without a non-null value (its count is 0) and a null day have a null value.
+
         A window of N months (DEC-59) is the same self-join of the monthly aggregate on the
         month range [cur - (N - 1) months, cur]: a month without facts is not a row but still
         a month of the window, which a frame of N rows would get wrong."""
@@ -1400,13 +1611,22 @@ class Planner:
         ] + [exp.NullSafeEQ(this=prev[d], expression=cur[d]) for d in dims if d != time]
         owner = self.graph.measure_owner[metric.measure]
         agg = self.graph.models[owner].measures[metric.measure].agg
-        if agg in RECOMPUTED_WINDOW_AGGS:
+        if agg == "avg":
+            assert lookback is not None
+            total, count = (
+                exp.Sum(this=exp.column(_avg_part(value.name, part), table="prev"))
+                for part in ("sum", "count")
+            )
+            combined: exp.Expression = exp.Div(
+                this=total, expression=exp.Nullif(this=count, expression=exp.Literal.number(0))
+            )
+        elif agg in RECOMPUTED_WINDOW_AGGS:
             assert lookback is not None
             distinct = exp.Count(
                 this=exp.Distinct(expressions=[exp.column(value.name, table="prev")])
             )
             # A null day matches no day, as in the other windows: its value is null, not 0.
-            combined: exp.Expression = exp.Case(
+            combined = exp.Case(
                 ifs=[
                     exp.If(
                         this=exp.Is(this=cur[time].copy(), expression=exp.null()),
@@ -1687,6 +1907,13 @@ def _widen(
 _COMBINE_AGGS = {"sum": exp.Sum, "count": exp.Sum, "min": exp.Min, "max": exp.Max}
 assert tuple(_COMBINE_AGGS) == WINDOW_AGGS
 
+
+def _avg_part(alias: str, part: str) -> str:
+    """The column of a facts CTE holding the ``sum`` or the ``count`` of the non-null values of
+    an `avg` measure for a rolling window (DEC-60)."""
+    return f"{alias}_{part}"
+
+
 _LEVEL = {"personal": "personal", "sensitive": "sensitive personal"}
 
 
@@ -1697,6 +1924,129 @@ def _iso_moment(text: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+# -- periods with no facts (DEC-72) ----------------------------------------------------------
+
+FILL_GRAINS = ("day", "week", "month")
+# Most periods a `fill_periods` request returns: 27 years of days.
+MAX_FILL_PERIODS = 10_000
+# The CTEs of the period series: the ten digits, and the periods kept (the spine).
+_DIGITS = "cosmos_digits"
+_PERIODS = "cosmos_periods"
+_CANDIDATES = "cosmos_candidates"
+_LOWER = (exp.GT, exp.GTE)
+_UPPER = (exp.LT, exp.LTE)
+
+
+def _conjuncts(node: exp.Expression) -> list[exp.Expression]:
+    """The conditions ANDed at the top of a filter, without their parentheses."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if isinstance(node, exp.And):
+        return _conjuncts(node.this) + _conjuncts(node.expression)
+    return [node]
+
+
+def _bound_parts(
+    node: exp.Expression, hits: dict[int, DimensionRef]
+) -> list[tuple[str, type[exp.Expression], DimensionRef, exp.Expression]] | None:
+    """``node`` as bounds on the time dimension: ``(side, op, ref, value)`` with ``side``
+    "lower" or "upper" and ``op`` as read with the reference on the left; None for any other
+    condition (the reference inside a function, ``=``, ``IN``, ``NOT``, ``OR``)."""
+
+    def ref(value: exp.Expression) -> DimensionRef | None:
+        index = ref_index(value)
+        return None if index is None else hits.get(index)
+
+    def constant(value: exp.Expression) -> bool:
+        return not any(True for _ in value.find_all(exp.Column))
+
+    if isinstance(node, (*_LOWER, *_UPPER)):
+        op: type[exp.Expression] = type(node)
+        left, right = node.this, node.expression
+        if ref(left) is None and ref(right) is not None:
+            op, left, right = _FLIPPED[op], right, left
+        found = ref(left)
+        if found is None or not constant(right):
+            return None
+        return [("lower" if op in _LOWER else "upper", op, found, right)]
+    if isinstance(node, exp.Between) and not node.args.get("symmetric"):
+        found = ref(node.this)
+        low, high = node.args.get("low"), node.args.get("high")
+        if found is None or low is None or high is None or not (constant(low) and constant(high)):
+            return None
+        return [("lower", exp.GTE, found, low), ("upper", exp.LTE, found, high)]
+    return None
+
+
+_MOMENT_TYPES = (
+    exp.DataType.Type.DATE,
+    exp.DataType.Type.DATETIME,
+    exp.DataType.Type.TIMESTAMP,
+)
+
+
+def _moment(node: exp.Expression, as_of: dt.date, clock: dt.datetime) -> dt.datetime | None:
+    """The moment a bound of a ``fill_periods`` request stands for, to count its periods, or
+    None for a shape it does not read: an ISO string, a cast of one to a date or a time,
+    ``CURRENT_DATE``, ``CURRENT_TIMESTAMP`` and those plus or minus an interval. The SQL keeps
+    the bound as written; the count only sizes the series and refuses a range too long."""
+    if isinstance(node, exp.Paren):
+        return _moment(node.this, as_of, clock)
+    if isinstance(node, exp.Literal) and node.is_string:
+        try:
+            return dt.datetime.fromisoformat(node.name).replace(tzinfo=None)
+        except ValueError:
+            return None
+    if isinstance(node, exp.Cast) and node.to.is_type(*_MOMENT_TYPES):
+        inner = _moment(node.this, as_of, clock)
+        if inner is not None and node.to.is_type(exp.DataType.Type.DATE):
+            inner = dt.datetime.combine(inner.date(), dt.time())
+        return inner
+    if isinstance(node, exp.CurrentDate):
+        return dt.datetime.combine(as_of, dt.time())
+    if isinstance(node, exp.CurrentTimestamp):
+        return clock
+    if isinstance(node, exp.DateAdd):
+        base = _moment(node.this, as_of, clock)
+        amount = node.expression
+        negative = isinstance(amount, exp.Neg)
+        if negative:
+            amount = amount.this
+        if base is None or not (isinstance(amount, exp.Literal) and amount.is_int):
+            return None
+        count = -int(amount.name) if negative else int(amount.name)
+        unit = node.text("unit").upper().rstrip("S")
+        if unit in ("MONTH", "QUARTER", "YEAR"):
+            step = {"MONTH": 1, "QUARTER": 3, "YEAR": 12}[unit]
+            year, month = divmod(base.year * 12 + base.month - 1 + count * step, 12)
+            if not 1 <= year <= 9999:
+                return None
+            day = min(base.day, calendar.monthrange(year, month + 1)[1])
+            return base.replace(year=year, month=month + 1, day=day)
+        days = {"WEEK": 7.0, "DAY": 1.0, "HOUR": 1 / 24, "MINUTE": 1 / 1440, "SECOND": 1 / 86400}
+        if unit not in days:
+            return None
+        try:
+            return base + dt.timedelta(days=count * days[unit])
+        except OverflowError:
+            return None
+    return None
+
+
+def _periods_between(first: dt.datetime, last: dt.datetime, grain: str) -> int:
+    """How many periods at ``grain`` (day, week or month) the range from ``first`` to ``last``
+    touches, both included; 0 when ``last`` comes first."""
+    if last < first:
+        return 0
+    if grain == "month":
+        return (last.year - first.year) * 12 + last.month - first.month + 1
+    if grain == "week":
+        start = first.date() - dt.timedelta(days=first.weekday())
+        end = last.date() - dt.timedelta(days=last.weekday())
+        return (end - start).days // 7 + 1
+    return (last.date() - first.date()).days + 1
 
 
 # -- metric filters (DEC-29) ---------------------------------------------------------------

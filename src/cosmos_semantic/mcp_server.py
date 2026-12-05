@@ -17,9 +17,13 @@ from cosmos_semantic.errors import CosmosError, QueryError
 from cosmos_semantic.evidence import engine_version
 from cosmos_semantic.planner import Filter, Principal, QueryRequest
 from cosmos_semantic.service import (
+    DEFAULT_CHANGE_VALUES,
+    MAX_CHANGE_VALUES,
     MAX_DIMENSION_VALUES,
     MAX_RECONCILE_DIFF_ROWS,
     VALUES_FETCH_CEILING,
+    ChangeRequest,
+    Period,
     SemanticService,
 )
 
@@ -43,8 +47,12 @@ Personal data (LGPD) never reaches agents: grouping or filtering by it is denied
 Always answer with the number the tool returned. Every `query` result has an `evidence`
 envelope: cite the metric formula, the business rules applied (with owner and test status),
 the reference date (`as_of`) and the `query_id`, so the answer can be audited and replayed.
+When the evidence has a `stale_data` warning, say that the data only runs through its
+`data_through` day.
 Call `replay` with a `query_id` the user ran to tell whether the model, the SQL or the data
-changed since then. Call `impact` with `kind:name` (such as `rule:active_customer`) to tell
+changed since then. Call `explain_change` to answer "why did this number change?": the
+change of a metric between two periods, split by the values of dimensions.
+Call `impact` with `kind:name` (such as `rule:active_customer`) to tell
 what a change to a member affects, by owner, source systems and processes.
 Call `reconcile` with a case id (call it without one to list the declared cases) to check
 whether a metric still matches the report a team already uses: it runs the case now and
@@ -118,6 +126,11 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
             "only the rows where a requested metric meets a condition, after aggregation, such "
             "as `{revenue} > 1000`: a metric compared with a number (`=`, `<>`, `<`, `<=`, `>`, "
             "`>=`) or `IS NULL` / `IS NOT NULL`, joined by AND; `limit` applies after them. "
+            "`fill_periods: true` returns every period between the bounds of the date filter, "
+            "including periods with no facts (counts are 0 there, sums and ratios null): it "
+            "needs exactly one dimension, a time dimension at day, week or month grain, and "
+            "filters on it with a lower bound (`>=`) and an upper bound (`<` or `<=`); "
+            "cumulative metrics and offsets are refused with it. "
             f"Returns at most {MAX_ROWS_FOR_AGENTS} rows."
         )
     )
@@ -131,6 +144,7 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
         limit: int | None = None,
         as_of: str | None = None,
         rules_as_of: str | None = None,
+        fill_periods: bool = False,
     ) -> dict[str, Any]:
         def run():
             request = QueryRequest(
@@ -142,6 +156,7 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
                 limit=limit,
                 as_of=as_of,
                 rules_as_of=rules_as_of,
+                fill_periods=fill_periods,
             )
             return service.query(request, principal(ctx), max_rows=MAX_ROWS_FOR_AGENTS)
 
@@ -170,6 +185,54 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
         return guarded(
             lambda: service.dimension_values(name, principal(ctx), limit=limit, filters=filters)
         )()
+
+    @mcp.tool(
+        description=(
+            "Why did a number change? Compare a metric between two periods (`before` and "
+            '`after`, each `{"start": "2026-10-01", "end": "2026-10-31"}`, days included) and '
+            "split the change by the values of each dimension in `dimensions`, largest "
+            "contribution (absolute change) first. `before.value` and `after.value` are the "
+            "numbers `query` returns; a value present in one period only counts as zero in the "
+            "other. Only "
+            "simple metrics over `sum` and `count` measures are explained; ratios, averages, "
+            "distinct counts and other metrics are refused with the reason (explain a ratio's "
+            "numerator and denominator instead). `time_dimension` defaults to the only time "
+            "dimension of the metric's model; `filters`, as in `query`, apply to both periods, "
+            "with the user's row filters. Returns at most `limit` values per dimension "
+            f"(default {DEFAULT_CHANGE_VALUES}, at most {MAX_CHANGE_VALUES}), the rest summed "
+            "in `other`. The evidence carries the `query_id`s of its four queries: cite them. "
+            "When `evidence.checks.contributions_sum_to_total` is false, the splits do not add "
+            "up to the change (the caveats say why): say so instead of presenting them as the "
+            "full explanation."
+        )
+    )
+    def explain_change(
+        metric: str,
+        before: Period,
+        after: Period,
+        dimensions: list[str],
+        ctx: Context,
+        time_dimension: str | None = None,
+        filters: list[str | Filter] | None = None,
+        limit: int | None = None,
+        as_of: str | None = None,
+        rules_as_of: str | None = None,
+    ) -> dict[str, Any]:
+        def run():
+            change = ChangeRequest(
+                metric=metric,
+                before=before,
+                after=after,
+                dimensions=dimensions,
+                time_dimension=time_dimension,
+                filters=filters or [],
+                limit=limit,
+                as_of=as_of,
+                rules_as_of=rules_as_of,
+            )
+            return service.explain_change(change, principal(ctx))
+
+        return guarded(run)()
 
     @mcp.tool(description="Show the SQL the engine generates for a request, without running it.")
     def show_sql(
