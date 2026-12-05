@@ -21,6 +21,15 @@ format or the API; such changes are listed under **Changed**.
   read-only: nothing runs on a data source, and no number or generated SQL changes. It exits
   with 0 whether or not the versions differ, and with 1 when a version cannot be read. See
   `docs/ci.md`.
+- `cosmos explain-change` (DEC-85): "why did this number change?" from the terminal, such as
+  `cosmos explain-change revenue --before 2026-10-01..2026-10-31 --after 2026-11-01..2026-11-30
+  --by customers.region`. It calls the same service code as the MCP tool `explain_change` and
+  `POST /v1/explain-change`, so the numbers are identical, and takes the options of
+  `cosmos query` (`-u`, `--agent`, `--where`, `--as-of`, `--rules-as-of`, `-m`, `-c`), so row
+  filters apply as there, plus `--time-dimension` and `--limit`. It prints a ranked table per
+  dimension, the `contributions_sum_to_total` check and the four `query_id`s; `--evidence` adds
+  each query's evidence, `--json` the full answer and `--csv` one row per value. A period that
+  is not `START..END` with ISO dates is refused with a clear message. See `docs/quickstart.md`.
 
 ## [0.6.0] - 2026-12-05
 
