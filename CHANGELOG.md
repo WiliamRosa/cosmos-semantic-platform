@@ -9,6 +9,24 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: a model map. A new page after Catalog draws each data model as a box and each
+  join as a line labelled with its cardinality (many → one), with the number of metrics,
+  measures, dimensions and rules per model and marks for personal or sensitive data and row
+  filters. Selecting a model lists the metrics it feeds, its measures and its business rules,
+  each with its health and a link to its catalog page; a table under the drawing carries the
+  same content for screen readers and small screens. It reads the new read-only
+  `GET /v1/console/model-map`, which returns metadata only and shows row filter expressions to
+  admins only. The public demo includes it. See `docs/console.md`.
+- Console: a **Get started** page, first in the menu, for new deployments such as the Azure
+  Marketplace one. A checklist computed from the running server by the new read-only
+  `GET /v1/console/onboarding` (any signed-in user): the data source (and whether it is still
+  the bundled demo DuckDB), the model's size, the identity mode (OIDC, development API keys or
+  `--allow-anonymous`), a first audited answer, an answer over MCP, a recorded `cosmos check`
+  run, and metrics with an owner and a description. Each step to do says what to run. It
+  returns counts and yes or no only, never who asked what or any credential, and queries no
+  data source. A "Connect an agent" section has copy-paste settings for Claude, VS Code with
+  GitHub Copilot, Azure AI Foundry and REST, with the server's MCP and API addresses. New
+  guide: [docs/connect-agents.md](docs/connect-agents.md).
 - Periods with no facts (DEC-72, first slice): a request with `fill_periods: true` (REST
   `/v1/query` and `/v1/sql`, the MCP tool `query`, `cosmos query --fill-periods` and
   `cosmos sql --fill-periods`) returns every day, week or month between the bounds of its date
@@ -123,6 +141,19 @@ format or the API; such changes are listed under **Changed**.
   refused at query time; now no imported metric changes meaning. The randomized cross-database
   test draws month windows at month grain, with and without a date filter. Requests without a
   window in months keep their SQL and `sql_hash`.
+
+- `metric_filters` on running totals, rolling windows and offsets (DEC-58): a request with a
+  cumulative metric or a metric that reads an input at an earlier period now accepts
+  `metric_filters` instead of refusing them, as in "the months where revenue grew more than
+  10% over the month before" (`{revenue_mom_growth} > 0.1`). They keep output rows only,
+  after the window or shift is computed: a day or month they remove still counts in the
+  window, the running total or as the earlier period of the rows returned, and date filters
+  keep their DEC-34, DEC-48 and DEC-54 behaviour. `order_by` and `limit` apply to the rows
+  kept. The evidence says so in each such metric's `time.metric_filters_applied` (`after`)
+  and in `caveats`. Requests without `metric_filters` get the same SQL as before. Reference
+  cases A73 to A75 and A80 check the numbers against hand-written SQL, A80 with a date
+  filter on an offset; A42, which checked the refusal, now checks a month-to-date by day
+  with a metric filter.
 
 - TPC-H on the container databases (DEC-47): the `examples/tpch` reference cases run on
   Postgres, SQL Server, MySQL, MariaDB and Oracle as well as DuckDB. `tests/test_tpch.py`
