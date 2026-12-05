@@ -1,4 +1,4 @@
-"""Command line: ``cosmos validate``, ``query``, ``sql``, ``schema``, ``test``, ``import``,
+"""Command line: ``cosmos validate``, ``query``, ``explain-change``, ``sql``, ``schema``, ``test``, ``import``,
 ``demo-data``, ``reference``, ``serve`` and ``mcp``."""
 
 from __future__ import annotations
@@ -488,6 +488,237 @@ def _csv_text(result: dict) -> str:
     for row in result["rows"]:
         writer.writerow(["" if row[n] is None else row[n] for n in names])
     return buf.getvalue()
+
+
+def _period(option: str, text: str) -> dict[str, dt.date]:
+    """A ``START..END`` period of ISO dates, both included, as `explain_change` takes it."""
+    start, sep, end = text.partition("..")
+    try:
+        if not sep:
+            raise ValueError
+        return {"start": dt.date.fromisoformat(start), "end": dt.date.fromisoformat(end)}
+    except ValueError:
+        _fail(
+            ValueError(
+                f"{option} expects START..END with ISO dates, such as "
+                f"2026-10-01..2026-10-31; got `{text}`"
+            )
+        )
+        raise  # unreachable: _fail exits
+
+
+def _change_rows(result: dict) -> list[dict]:
+    """The rows of an `explain_change` answer, one per dimension value in the ranked order
+    the service returns (largest contribution first), then the dimension's `other` row."""
+    rows = []
+    for split in result["breakdowns"]:
+        for rank, item in enumerate(split["values"], start=1):
+            rows.append({"dimension": split["dimension"], "rank": rank, **item})
+        other = split["other"]
+        if other:
+            rows.append(
+                {
+                    "dimension": split["dimension"],
+                    "rank": "other",
+                    "value": f"({other['values']} more)",
+                    **{k: other[k] for k in ("before", "after", "change", "share_of_change")},
+                    "present_in": [],
+                }
+            )
+    return rows
+
+
+CHANGE_COLUMNS = ["dimension", "rank", "value", "before", "after", "change", "share_of_change"]
+
+
+def _change_csv(result: dict) -> str:
+    """An `explain_change` answer as CSV: a header, then one row per dimension value, ranked
+    as the text table, with values exactly as the service returns them."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(CHANGE_COLUMNS)
+    for row in _change_rows(result):
+        writer.writerow(["" if row[c] is None else row[c] for c in CHANGE_COLUMNS])
+    return buf.getvalue()
+
+
+def _signed(value) -> str:
+    text = _fmt(value)
+    return f"+{text}" if isinstance(value, int | float) and value > 0 else text
+
+
+def _share(value) -> str:
+    return "" if value is None else f"{value * 100:+.1f}%"
+
+
+def _print_change(result: dict) -> None:
+    """The text form of an `explain_change` answer: the periods' values and the change, then
+    one ranked table per dimension."""
+    before, after = result["before"], result["after"]
+    typer.echo(
+        f"{result['metric']}  {before['start']}..{before['end']} -> "
+        f"{after['start']}..{after['end']}  ({result['time_dimension']})"
+    )
+    typer.echo(
+        f"  before {_fmt(before['value'])}  after {_fmt(after['value'])}  "
+        f"change {_signed(result['change'])} ({_share(result['relative_change']) or 'n/a'})"
+    )
+    names = ["#", "value", "before", "after", "change", "share"]
+    for split in result["breakdowns"]:
+        rows = [
+            [
+                str(r["rank"]),
+                _fmt(r["value"]),
+                _fmt(r["before"]),
+                _fmt(r["after"]),
+                _signed(r["change"]),
+                _share(r["share_of_change"]),
+            ]
+            for r in _change_rows({"breakdowns": [split]})
+        ]
+        widths = [max([len(n)] + [len(r[i]) for r in rows]) for i, n in enumerate(names)]
+        # Text left, numbers right.
+        align = [str.rjust, str.ljust, str.rjust, str.rjust, str.rjust, str.rjust]
+        typer.echo("")
+        count = split["value_count"]
+        typer.echo(f"{split['dimension']}  ({count} value{'' if count == 1 else 's'})")
+        typer.echo("  ".join(a(n, w) for a, n, w in zip(align, names, widths, strict=True)))
+        typer.echo("  ".join("-" * w for w in widths))
+        for row in rows:
+            typer.echo("  ".join(a(v, w) for a, v, w in zip(align, row, widths, strict=True)))
+
+
+def _print_change_summary(ev: dict, out=typer.echo) -> None:
+    """The check and the four `query_id`s of an `explain_change` answer."""
+    checks = ev["checks"]
+    by_dim = checks["contributions"]["by_dimension"]
+    status = "passed" if checks["contributions_sum_to_total"] else "FAILED"
+    out(
+        f"contributions_sum_to_total {status}  total change "
+        f"{_signed(checks['contributions']['total_change'])}  "
+        + "  ".join(f"{d}: sum {_signed(c['sum'])}" for d, c in by_dim.items())
+    )
+    out("query_ids " + "  ".join(f"{side}={qid}" for side, qid in ev["query_ids"].items()))
+
+
+@app.command("explain-change")
+def explain_change(
+    metric: Annotated[
+        str, typer.Argument(help="A simple metric over a sum or count measure, or such a measure.")
+    ],
+    before: Annotated[
+        str,
+        typer.Option(
+            "--before", help="The period compared against: START..END, ISO dates, both included."
+        ),
+    ],
+    after: Annotated[
+        str,
+        typer.Option(
+            "--after", help="The period whose change is explained: START..END, ISO dates."
+        ),
+    ],
+    dimension: Annotated[
+        list[str] | None,
+        typer.Option("--by", "-b", help="Dimensions to split the change by; repeatable."),
+    ] = None,
+    model: ModelOpt = Path("semantic"),
+    connections: ConnOpt = Path("connections.yml"),
+    filter: WhereOpt = None,
+    time_dimension: Annotated[
+        str | None,
+        typer.Option(
+            "--time-dimension",
+            help="The time dimension the periods apply to; default: the only one of the model.",
+        ),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option(
+            "--limit", "-l", help="Values per dimension (default 20); the rest go to `other`."
+        ),
+    ] = None,
+    as_of: AsOfOpt = None,
+    rules_as_of: RulesAsOfOpt = None,
+    user: UserOpt = None,
+    agent: AgentOpt = False,
+    evidence: Annotated[
+        bool,
+        typer.Option("--evidence", help="Print the evidence of the four queries after the result."),
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the answer and its evidence as JSON.")
+    ] = False,
+    as_csv: Annotated[
+        bool,
+        typer.Option("--csv", help="Print the splits as CSV (header + one row per value)."),
+    ] = False,
+) -> None:
+    """Explains why a metric changed between two periods: the change split by the values of
+    each dimension, largest contribution first. The same answer as the MCP tool
+    `explain_change` and `POST /v1/explain-change`, with the same row filters.
+
+    Example:
+
+        cosmos explain-change revenue --before 2026-10-01..2026-10-31
+        --after 2026-11-01..2026-11-30 --by customers.region -u region=Midwest
+    """
+    from cosmos_semantic.service import ChangeRequest, SemanticService
+
+    if as_csv and as_json:
+        _fail(ValueError("use either --csv or --json"))
+    periods = {"before": _period("--before", before), "after": _period("--after", after)}
+    dates = {}
+    for option, value in (("--as-of", as_of), ("--rules-as-of", rules_as_of)):
+        try:
+            dates[option] = dt.date.fromisoformat(value) if value else None
+        except ValueError:
+            _fail(ValueError(f"{option} expects an ISO date (YYYY-MM-DD), got `{value}`"))
+    try:
+        change = ChangeRequest(
+            metric=metric,
+            before=periods["before"],
+            after=periods["after"],
+            dimensions=dimension or [],
+            time_dimension=time_dimension,
+            filters=filter or [],
+            limit=limit,
+            as_of=dates["--as-of"],
+            rules_as_of=dates["--rules-as-of"],
+        )
+        engine = Engine.from_paths(model, load_connections(connections))
+        result = SemanticService(engine).explain_change(
+            change, _principal(user, "mcp" if agent else "cli")
+        )
+    except errors.CosmosError as exc:
+        _fail(exc)
+    ev = result["evidence"]
+
+    def err(text: str) -> None:
+        typer.secho(text, fg=typer.colors.BRIGHT_BLACK, err=True)
+
+    if as_json:
+        typer.echo(json.dumps(result, default=str, ensure_ascii=False, indent=2))
+        return
+    if as_csv:
+        sys.stdout.write(_change_csv(result))
+        _print_change_summary(ev, out=err)
+    else:
+        _print_change(result)
+        typer.echo("")
+        _print_change_summary(ev)
+        for caveat in ev["caveats"]:
+            typer.echo(f"  note    {caveat}")
+    if not ev["checks"]["contributions_sum_to_total"]:
+        typer.secho(
+            "warning: the splits do not add up to the change; see the notes",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    if evidence:
+        out = (lambda s: typer.echo(s, err=True)) if as_csv else typer.echo
+        for envelope in ev["queries"].values():
+            _print_evidence(envelope, out=out)
 
 
 def _print_evidence(ev: dict, out=typer.echo) -> None:
@@ -986,6 +1217,206 @@ def impact(
                 f"  consumer    {c['subject'] or '-'} via {c['channel']}: {c['queries']} queries, "
                 f"last {c['last_at']}, using {', '.join(c['members'])}"
             )
+
+
+@app.command("diff")
+def diff_cmd(
+    old: Annotated[
+        Path | None, typer.Argument(help="Previous model version (file or folder).")
+    ] = None,
+    new: Annotated[Path | None, typer.Argument(help="New model version (file or folder).")] = None,
+    base: Annotated[
+        str | None,
+        typer.Option(
+            "--base",
+            help="Compare --model with its version at this Git reference, such as origin/main.",
+        ),
+    ] = None,
+    model: ModelOpt = Path("semantic"),
+    cases: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--cases",
+            help=(
+                "Cases file whose requests are planned on both versions (reference queries, "
+                "reconciliation cases); repeatable."
+            ),
+        ),
+    ] = None,
+    dialect: Annotated[
+        str, typer.Option("--dialect", help="Data source type whose SQL is compared.")
+    ] = "duckdb",
+    as_of: AsOfOpt = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the report as JSON.")] = False,
+    github: Annotated[
+        bool,
+        typer.Option("--github", help="Print each change as a GitHub Actions annotation (for CI)."),
+    ] = False,
+) -> None:
+    """Shows what a model change does: members added, removed or changed with their
+    definition before and after, requests whose SQL changes, and the owners affected.
+    Exits with 0 whether or not the versions differ; 1 when a version cannot be read."""
+    import tempfile
+
+    from cosmos_semantic.connectors import DIALECTS
+    from cosmos_semantic.diff import diff, load_requests, model_at
+
+    _exclusive(as_json, github)
+    if dialect not in DIALECTS:
+        raise typer.BadParameter(f"use one of {', '.join(DIALECTS)}", param_hint="--dialect")
+    if base is not None and old is not None:
+        raise typer.BadParameter("give two model versions or --base, not both")
+    if base is None and (old is None or new is None):
+        raise typer.BadParameter("give two model versions, or --base <git-ref>")
+    with tempfile.TemporaryDirectory(prefix="cosmos-diff-") as tmp:
+        try:
+            if base is not None:
+                new_path = model
+                old_path = model_at(base, model, Path(tmp))
+            else:
+                old_path, new_path = old, new
+            old_graph = compile_project(load_project(old_path))
+            new_graph = compile_project(load_project(new_path))
+            requests = [r for file in cases or [] for r in load_requests(file)]
+            report = diff(
+                old_graph,
+                new_graph,
+                cases=requests,
+                dialect=DIALECTS[dialect],
+                as_of=dt.date.fromisoformat(as_of) if as_of else None,
+            )
+        except (errors.CosmosError, ValueError) as exc:
+            _fail(exc)
+    for item in report["requests"]["changed"]:
+        item["file"] = _display_path(item["file"])
+    if as_json:
+        typer.echo(json.dumps(report, default=str, ensure_ascii=False, indent=2))
+        return
+    if github:
+        _print_diff_annotations(report, new_path)
+        typer.echo(_diff_summary(report))
+        return
+    _print_diff(report)
+
+
+def _diff_summary(report: dict) -> str:
+    from cosmos_semantic.diff import summary
+
+    if not report["changed"]:
+        return "no changes between the two model versions"
+    return f"model diff: {summary(report)}"
+
+
+def _diff_member_key(item: dict, members: dict) -> str | None:
+    """The key under which ``locate_members`` finds a member of the new version."""
+    kind, name = item["kind"], item["name"]
+    if kind == "dimension":
+        model, _, dim = name.partition(".")
+        return f"semantic_models.{model}.dimensions.{dim}"
+    if kind == "measure":
+        suffix = f".measures.{name}"
+        return next(
+            (k for k in members if k.startswith("semantic_models.") and k.endswith(suffix)), None
+        )
+    return {
+        "metric": f"metrics.{name}",
+        "rule": f"business_rules.{name}",
+        "concept": f"glossary.{name}",
+        "system": f"systems.{name}",
+        "process": f"processes.{name}",
+        "model": f"semantic_models.{name}",
+    }.get(kind)
+
+
+def _request_change_text(item: dict) -> str:
+    before, after = item["before"], item["after"]
+    if item["change"] == "sql_changed":
+        return (
+            f"the generated SQL changes (sql_hash {before['sql_hash'][:12]} -> "
+            f"{after['sql_hash'][:12]}); its numbers may change"
+        )
+    if item["change"] == "now_fails":
+        return f"the request no longer plans: {after['error']}"
+    return "the request now plans (it failed on the previous version)"
+
+
+def _print_diff_annotations(report: dict, model: Path) -> None:
+    from cosmos_semantic.diff import before_after
+    from cosmos_semantic.loader import locate_members
+
+    members = locate_members(model) if report["members"] else {}
+    for item in report["members"]:
+        source = None
+        if item["change"] != "removed":
+            key = _diff_member_key(item, members)
+            source = members.get(key) if key else None
+        lines = []
+        if "before" in item:
+            before, after = before_after(item)
+            if item["change"] != "added":
+                lines.append(f"before: {before}")
+            if item["change"] != "removed":
+                lines.append(f"after: {after}")
+        title = f"{item['kind']} {item['name']} {item['change']}"
+        typer.echo(
+            _annotation(
+                "notice",
+                "\n".join(lines) or title,
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=title,
+            )
+        )
+    case_lines: dict[str, dict[str, int]] = {}
+    for item in report["requests"]["changed"]:
+        file = item["file"]
+        if file not in case_lines:
+            case_lines[file] = _locate_cases(Path(file))
+        typer.echo(
+            _annotation(
+                "warning",
+                _request_change_text(item),
+                file=Path(file),
+                line=case_lines[file].get(item["id"]),
+                title=f"request {item['id']}",
+            )
+        )
+    for owner, names in ((report["impact"] or {}).get("owners") or {}).items():
+        typer.echo(_annotation("notice", ", ".join(names), title=f"affected owner {owner}"))
+
+
+def _print_diff(report: dict) -> None:
+    from cosmos_semantic.diff import before_after
+
+    if not report["changed"]:
+        typer.secho(_diff_summary(report), fg=typer.colors.GREEN)
+        return
+    typer.secho(_diff_summary(report), bold=True)
+    colors = {"added": typer.colors.GREEN, "removed": typer.colors.RED}
+    for item in report["members"]:
+        fields = f" ({', '.join(item['fields'])})" if item.get("fields") else ""
+        typer.secho(
+            f"  {item['change']:9} {item['kind']} {item['name']}{fields}",
+            fg=colors.get(item["change"]),
+        )
+        if "before" in item:
+            before, after = before_after(item)
+            if item["change"] != "added":
+                typer.echo(f"            before: {before}")
+            if item["change"] != "removed":
+                typer.echo(f"            after:  {after}")
+    for item in report["requests"]["changed"]:
+        typer.secho(
+            f"  request   {item['id']} ({item['file']}): {_request_change_text(item)}",
+            fg=typer.colors.YELLOW,
+        )
+    impact = report["impact"] or {}
+    for kind, names in impact.get("affected", {}).items():
+        if names:
+            typer.echo(f"  affected  {kind}: {', '.join(names)}")
+    for owner, names in impact.get("owners", {}).items():
+        color = typer.colors.YELLOW if owner == "unowned" else None
+        typer.secho(f"  owner     {owner}: {', '.join(names)}", fg=color)
 
 
 @app.command()

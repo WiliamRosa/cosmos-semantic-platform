@@ -68,6 +68,45 @@ A condition compares a requested metric with a number (`=`, `<>`, `<`, `<=`, `>`
 tests `IS NULL` / `IS NOT NULL`, joined by `AND`; anything else is refused. `--order` and
 `--limit` apply to the rows kept.
 
+To ask why a number changed between two periods, use `cosmos explain-change`. It takes a
+metric, two periods (`START..END`, ISO dates, both days included) and one or more `--by`
+dimensions, and ranks each dimension's values by their contribution to the change, largest
+first:
+
+```bash
+cosmos explain-change revenue --before 2026-10-01..2026-10-31 --after 2026-11-01..2026-11-30 --by orders.status
+```
+
+```text
+revenue  2026-10-01..2026-10-31 -> 2026-11-01..2026-11-30  (orders.ordered_at)
+  before 296,521.09  after 329,776.50  change +33,255.41 (+11.2%)
+
+orders.status  (3 values)
+#  value          before       after      change   share
+-  ---------  ----------  ----------  ----------  ------
+1  completed  230,043.89  259,908.55  +29,864.66  +89.8%
+2  pending     25,350.78   32,919.67   +7,568.89  +22.8%
+3  canceled    41,126.42   36,948.28   -4,178.14  -12.6%
+
+contributions_sum_to_total passed  total change +33,255.41  orders.status: sum +33,255.41
+query_ids before=q_6ab6…  after=q_4678…  before_total=q_be7d…  after_total=q_7f1d…
+  note    Each split adds up to the total change: ...
+```
+
+The demo data is generated relative to today, so your numbers differ.
+
+It is the same answer as the MCP tool `explain_change` and `POST /v1/explain-change`, from the
+same code, so the numbers are identical: four ordinary queries (per period, one grouped by the
+dimensions and one ungrouped), with the user's row filters (`-u`), `--where` filters, `--as-of`
+and `--rules-as-of` applied as in `cosmos query`. The output ends with the check
+`contributions_sum_to_total` and the four `query_id`s; `--evidence` adds each query's evidence.
+`--json` prints the full answer, `--csv` one row per value (`dimension,rank,value,before,after,
+change,share_of_change`, with the values past `--limit`, 20 by default, summed in a row ranked
+`other`); they cannot be combined. Only simple metrics over `sum` and `count` measures are
+explained, so each split adds up to the change; other metrics, such as `net_revenue`, are
+refused with the reason. `--time-dimension` names the time dimension when the metric's model has
+more than one.
+
 ## 3. Business rules and policies
 
 The model defines `active_customer` as a business rule with an owner, a history and tests. Use it
