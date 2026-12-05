@@ -9,6 +9,16 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: a **Get started** page, first in the menu, for new deployments such as the Azure
+  Marketplace one. A checklist computed from the running server by the new read-only
+  `GET /v1/console/onboarding` (any signed-in user): the data source (and whether it is still
+  the bundled demo DuckDB), the model's size, the identity mode (OIDC, development API keys or
+  `--allow-anonymous`), a first audited answer, an answer over MCP, a recorded `cosmos check`
+  run, and metrics with an owner and a description. Each step to do says what to run. It
+  returns counts and yes or no only, never who asked what or any credential, and queries no
+  data source. A "Connect an agent" section has copy-paste settings for Claude, VS Code with
+  GitHub Copilot, Azure AI Foundry and REST, with the server's MCP and API addresses. New
+  guide: [docs/connect-agents.md](docs/connect-agents.md).
 - Offline checks of the Azure Marketplace package (DEC-70). `tests/test_azure_package.py`
   runs on every CI build, with no Azure account, and fails when a TextBox in
   `deploy/azure/createUiDefinition.json` lacks a `constraints.validations` entry with a

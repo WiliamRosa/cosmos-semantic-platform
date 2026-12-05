@@ -41,10 +41,36 @@ It exits with 1 when a test fails or a report diverges.
 
 With a DuckDB file as the data source, run `cosmos check` while `cosmos serve` is stopped. DuckDB lets only one process open a file, and both commands open it. Server databases (Postgres, SQL Server, Databricks, Snowflake and the others) have no such limit. A case without an `expect` passes only when the numbers match. See [examples/ecommerce/reconciliations.yml](../examples/ecommerce/reconciliations.yml).
 
+## Get started
+
+The first page in the menu, **Get started**, is a checklist for a new deployment, such as one
+from the Azure Marketplace. Each step's state comes from the running server
+(`GET /v1/console/onboarding`), and each step still to do says what to run or where to read:
+
+| Step | Done when |
+| --- | --- |
+| Connect a data source | The default source in `connections.yml` has answered a query or a check run, or is an existing DuckDB file. The bundled demo file (`ecommerce.duckdb`) stays to do, with a pointer to `cosmos bootstrap` |
+| Load a semantic model | The model has at least one metric (with the number of models, metrics and rules) |
+| Set up sign-in | The server validates tokens from an identity provider (`COSMOS_OIDC_ISSUER`); development API keys and `--allow-anonymous` stay to do |
+| Get a first audited answer | The audit log has a successful answer (not available without `COSMOS_AUDIT_LOG`) |
+| Connect an AI agent | The audit log has a successful answer over MCP |
+| Record a check run | `COSMOS_RUNS_LOG` has a `cosmos check` run (not available without it) |
+| Give every metric an owner and a description | Every metric has both |
+
+The page never queries a data source: a probe could start a paid warehouse or lock a DuckDB
+file that `cosmos check` needs. It shows counts and yes or no only, never who asked what, and
+nothing about credentials except the identity mode and the issuer URL, which
+`/.well-known/oauth-protected-resource` already publishes. Any signed-in user can open it.
+
+Below the checklist, **Connect an agent** has copy-paste settings for Claude, VS Code with
+GitHub Copilot, Azure AI Foundry and REST, with this server's MCP and API addresses filled in
+and `<token>` where the credential goes. See [Connect agents](connect-agents.md).
+
 ## What each view answers
 
 | View | Question |
 | --- | --- |
+| Get started | What is set up, and what is the next step? A checklist from the server's state, and the settings to connect an agent |
 | Overview | Can we trust the numbers? Ownership, tests, metric health, the last check, 30 days of answers by agents and people |
 | Processes | What does this process depend on, and who owns each part? A graph from source systems to metrics and rules, colored by health |
 | Catalog | What does this metric or rule mean? Definition, formula, versions, reconciliations, what depends on it, recent answers |
