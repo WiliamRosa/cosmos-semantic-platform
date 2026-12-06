@@ -22,6 +22,24 @@ format or the API; such changes are listed under **Changed**.
   An argument longer than 200 characters, a name that is not a metric of the model, a period in
   another format, an unknown prompt or a missing argument is refused with an invalid-params
   error. See [docs/connect-agents.md](docs/connect-agents.md#ready-made-prompts).
+- Console: sign in with your organization (DEC-99, first slice). When the server uses OIDC and
+  `COSMOS_OIDC_CONSOLE_CLIENT_ID` names a public client registered at the provider, the sign-in
+  dialog offers "Sign in with your organization": the authorization code flow with PKCE (S256)
+  from the browser, with the issuer from `/.well-known/oauth-protected-resource` and the
+  endpoints from its discovery document. The access token is kept in `sessionStorage`, refreshed
+  with the refresh token when the provider returns one, and dropped on expiry otherwise. The new
+  unauthenticated `GET /v1/console/auth-config` returns public values only (issuer, client ID,
+  scopes from `COSMOS_OIDC_CONSOLE_SCOPES`). Pasting a token or API key stays available. Silent
+  renewal and signing out at the provider are the second slice. See `docs/console.md` and, for
+  Entra ID, `deploy/azure/README.md` (register the console's `/console/` URL as a SPA redirect URI).
+
+- Console: download an explorer answer as CSV, and its evidence as JSON (DEC-94). On the
+  query explorer, "Download CSV" saves the rows with their raw, unrounded values, UTF-8 with a byte order mark, quoted
+  per RFC 4180, with numbers as numbers and text cells that would start a spreadsheet formula
+  (`=`, `+`, `-`, `@`, tab, CR, LF) prefixed with `'`. "Download evidence" saves the evidence
+  envelope (query id, SQL hash, row filters, caveats, reference date). Both are built in the
+  browser from the response the page already has: no new endpoint, and nothing the API did
+  not return. File names carry the metric and the query id.
 - Row filters that do not reach a metric are reported (DEC-83). A row filter applies only
   where its model takes part in the query, so a user restricted to the Midwest by the
   `customers` filter who asks for revenue alone gets every region's revenue. The evidence of

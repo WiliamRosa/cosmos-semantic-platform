@@ -25,6 +25,32 @@ cosmos serve -m semantic -c connections.yml
 
 Sign in with an API key (`COSMOS_DEV_API_KEYS`) or a token from your identity provider. The credential stays in the browser. With `--allow-anonymous` (local development only) no sign-in is asked and everything is visible.
 
+## Sign in with your organization
+
+When the server validates tokens from an identity provider (`COSMOS_OIDC_ISSUER`) and `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set, the sign-in dialog offers **Sign in with your organization** (DEC-99). The console sends the browser to the provider with the OAuth 2.0 authorization code flow and PKCE (S256), as a public client: there is no client secret, in the browser or on the server.
+
+```bash
+export COSMOS_OIDC_ISSUER=https://login.microsoftonline.com/<tenant>/v2.0
+export COSMOS_OIDC_AUDIENCE=api://cosmos-semantic
+export COSMOS_OIDC_CONSOLE_CLIENT_ID=<application (client) ID of the console registration>
+# Optional; the default is "openid profile offline_access". Ask for a scope of the API, so the
+# access token is issued for COSMOS_OIDC_AUDIENCE (Entra ID otherwise issues one for Graph).
+export COSMOS_OIDC_CONSOLE_SCOPES="openid profile offline_access api://cosmos-semantic/Console.Read"
+```
+
+Register the console at the provider as a single-page application (public client, PKCE) with this redirect URI: the console's root on the address people open, with the trailing slash, such as `https://cosmos.example.com/console/` (and `http://localhost:3000/console/` for `npm run dev`). After the callback the console returns to the page you were on.
+
+How it works:
+
+- The console reads `GET /v1/console/auth-config`, which needs no credential and returns public values only: `{"oidc": true, "issuer", "client_id", "scopes"}`, or `{"oidc": false}` when the server does not use OIDC (`client_id` and `scopes` are absent while `COSMOS_OIDC_CONSOLE_CLIENT_ID` is unset). It offers the button only when this issuer is the one `/.well-known/oauth-protected-resource` publishes.
+- It reads the issuer's `/.well-known/openid-configuration`, refuses a document that names another issuer, and needs HTTPS endpoints (HTTP only on `localhost`).
+- The PKCE verifier and `state` are random (`crypto.getRandomValues`), the challenge is SHA-256 (`crypto.subtle`). The callback is refused when `state` does not match, when no sign-in was started in this tab, or after 10 minutes; each pending request is used once. `code` and `state` are removed from the address bar at once.
+- The access token, its expiry and the refresh token, when the provider returns one, are kept in `sessionStorage`, never `localStorage`: they last for the tab. Requests send the access token as `Authorization: Bearer`, and the server validates it as for any API client.
+- Shortly before the token expires, the console uses the refresh token at the token endpoint. Without one, or when the provider refuses it, the token is dropped and the sign-in dialog opens again.
+- "Sign out" forgets the token in this tab.
+
+Not in this first slice: silent renewal through a hidden iframe (`prompt=none`) and signing out at the provider (RP-initiated logout). Pasting an API key or a token stays available below the button, and development API keys are unchanged; a pasted credential is still kept in `localStorage`, as before.
+
 ## Record health over time
 
 The console shows what `cosmos check` recorded. Schedule it in CI or cron:
@@ -132,6 +158,13 @@ The query explorer (`/console/explore/`) asks a governed metric by dimensions, a
 - a link to the audited answer.
 
 **Show SQL** calls `POST /v1/sql` and shows the SQL without running it.
+
+An answer has two downloads (DEC-94), both built in the browser from the response the page already has, with no further request:
+
+- **Download CSV**: the rows of the result table, with the column headings shown in the table as the header. The file is UTF-8 with a byte order mark, so Excel reads accents correctly, and fields with a comma, a quote or a line break are quoted (RFC 4180). Numbers are written as numbers. A text cell that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, so a spreadsheet does not run it as a formula; a plain negative number is left as it is.
+- **Download evidence**: the evidence envelope as pretty-printed JSON: the query id, the SQL and its hash, the rules, the row filters applied, the caveats, the reference date and the rest of what the API returned.
+
+The files are named after the metric and the query id (`cosmos-revenue-<query id>.csv`, `cosmos-revenue-<query id>-evidence.json`). They hold only what the API returned to the console's credential, so personal data the API refuses or masks stays refused or masked. The evidence file includes the caller's identity claims (`user_context`) and the SQL, as the page does; it is saved unencrypted, so handle it like the answer itself.
 
 The explorer sends a structured request, never SQL. Each filter goes as an object (`{"dimension", "op", "value"}`, DEC-50), with the value typed as a number, a boolean or text: the server writes the literal for the data source's dialect, so the console never quotes or escapes a value, and a value with quotes or backslashes stays a value on MySQL, MariaDB and Databricks too. It uses the console's credential, so the same row filters apply as for any API client, and every run, and every refusal, is recorded in the audit log under the `api` channel. A refused request shows the server's reason. The public demo has no server, so the page explains that it needs `cosmos serve`.
 
