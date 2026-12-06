@@ -11,11 +11,11 @@ const PLAIN_NUMBER = /^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
 
 /**
  * A text cell made safe from CSV formula injection: a spreadsheet would run a cell starting
- * with `=`, `+`, `-`, `@`, a tab or a carriage return as a formula, so such a cell gets a
+ * with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed as a formula, so such a cell gets a
  * leading single quote. A plain negative number (`-3.5`) is a number, not a formula, and stays.
  */
 export function neutralizeFormula(text: string): string {
-  if (/^[=+\-@\t\r]/.test(text) && !PLAIN_NUMBER.test(text)) return `'${text}`;
+  if (/^[=+\-@\t\r\n]/.test(text) && !PLAIN_NUMBER.test(text)) return `'${text}`;
   return text;
 }
 

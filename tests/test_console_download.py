@@ -107,6 +107,7 @@ def test_csv_neutralizes_formulas_but_keeps_negative_numbers(to_csv):
         "@SUM(A1)",
         "\tx",
         "\rx",
+        "\nx",
         "-",
     ]
     rows = [{"orders__status": v, "revenue": -42.5} for v in dangerous]
