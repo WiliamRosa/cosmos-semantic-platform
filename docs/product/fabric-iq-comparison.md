@@ -60,6 +60,30 @@ Not worth copying now:
 
 Both would move Cosmos from "reading with proof" to "operating".
 
+## Adoption package (approved 2026-12-06)
+
+A second look in December 2026 adds Power BI's **Prep data for AI** to the picture. It has three parts:
+- an **AI data schema**, which chooses the tables and columns AI may see;
+- **AI instructions**;
+- **verified answers**, which tie common questions to a predefined visual.
+
+Once all three are set, the semantic model can be marked **Approved for Copilot**. Fabric IQ also adds generating an ontology from a semantic model with one button, an agentic authoring experience, a visual graph explorer, and per-item permissions with versioning and health monitoring. Most of it is still in preview.
+
+The maintainer approved this package of console improvements, outside the daily cap. Each item reuses an engine capability that Cosmos already has:
+
+| DEC | What | Builds on |
+| --- | --- | --- |
+| DEC-104 | **Ready for agents:** a per-metric readiness score covering description, owner, synonyms, personal-data classification and example questions, with how to fix each gap. **Verified questions:** a question tied to a request, which becomes a reference case checked in CI and an example served to agents. A model with every check green is marked "approved for agents" | catalog, glossary, reference cases, MCP prompts (DEC-102) |
+| DEC-105 | **Trust badges in the catalog:** verified, reconciled, fresh, owned, changed recently | reference cases, reconciliation, freshness (DEC-64), `cosmos diff` (DEC-80) |
+| DEC-106 | **Why this number?** The evidence of an answer drawn as a chain: metric, measures, tables, rules with their version, row filters, `sql_hash`. Also "compare with the previous period" | evidence envelope, `explain_change` |
+| DEC-107 | **Test the agent connection:** a button on "Connect an agent" that asks a sample question over MCP and shows the answer with its evidence, and downloadable configuration files | MCP, the "Connect an agent" guide |
+| DEC-108 | **Create my model** wizard (ADR 0018 phase 2): connect, choose tables, see the draft on the model map, edit names and descriptions in a form, publish as a pull request. Also "Import from Power BI / dbt / Databricks" | `bootstrap`, `suggest`, the importers, the model map. Needs DEC-99 |
+| DEC-109 | **View as** a user or role, for admins: the row filters, masked columns and agent denials that apply to them | row filters, policies. Needs DEC-99 |
+| DEC-110 | **Threshold alerts** on metrics, by webhook or email. They notify and never act | `cosmos check` |
+| DEC-111 | **Start without a database:** choose a demo (e-commerce or TPC-H) on first run, with a five-step guided tour | the bundled examples |
+
+Unlike a verified answer in Power BI, which only steers DAX generation, a verified question in Cosmos is proved: it is a reference case, so a model change that breaks it fails CI.
+
 ## Sources
 
 - [Fabric IQ overview](https://learn.microsoft.com/en-us/fabric/iq/overview)
@@ -74,3 +98,7 @@ Both would move Cosmos from "reading with proof" to "operating".
 - [Gartner First Take: Microsoft Fabric IQ](https://www.gartner.com/en/insights/gartner-first-takes/microsoft-fabric-iq)
 - [Atlan: What is Microsoft Fabric IQ](https://atlan.com/know/microsoft-fabric/what-is-fabric-iq/)
 - [Kanerika: Fabric Ontology](https://kanerika.com/blogs/fabric-ontology/)
+- [Prepare your data for AI (Power BI)](https://learn.microsoft.com/power-bi/create-reports/copilot-prepare-data-ai)
+- [Fabric data agent with semantic models](https://learn.microsoft.com/fabric/data-science/data-agent-semantic-model)
+- [Forrester: Microsoft FabCon 2026](https://www.forrester.com/blogs/microsoft-fabcon-2026-enterprise-ai-needs-a-governed-context-layer-not-just-data/)
+- [Fabric IQ roadmap (Directions on Microsoft)](https://www.directionsonmicrosoft.com/roadmaps/ref/fabric-iq-roadmap/)
