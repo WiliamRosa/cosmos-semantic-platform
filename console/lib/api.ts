@@ -1,6 +1,8 @@
 // Client for the console endpoints (/v1/console/*). Same origin in production (served by
 // `cosmos serve`); NEXT_PUBLIC_COSMOS_API points the dev server at a running API.
 
+import { type AuthConfig, accessToken } from "./auth";
+
 export type State = "healthy" | "attention" | "failing" | "unchecked";
 
 export type Reason =
@@ -299,6 +301,8 @@ export interface Member {
   recent_answers: AnswerRow[];
 }
 
+// A pasted API key or token stays in localStorage, as before DEC-99. A token from the sign-in
+// through the identity provider is kept apart, in sessionStorage (lib/auth.ts).
 const KEY = "cosmos.credential";
 
 export function getCredential(): string {
@@ -327,10 +331,13 @@ export class ApiError extends Error {
   }
 }
 
-function headers(): HeadersInit {
+async function headers(): Promise<Record<string, string>> {
+  // Signed in through the identity provider (DEC-99): its access token, refreshed when needed.
+  const token = await accessToken();
+  if (token) return { Authorization: `Bearer ${token}` };
   const credential = getCredential();
   if (!credential) return {};
-  // A JWT from the identity provider goes as a bearer token; anything else is an API key.
+  // A pasted JWT from the identity provider goes as a bearer token; anything else is an API key.
   return credential.split(".").length === 3
     ? { Authorization: `Bearer ${credential}` }
     : { "X-API-Key": credential };
@@ -340,7 +347,27 @@ const BASE = process.env.NEXT_PUBLIC_COSMOS_API ?? "";
 
 /** The public demo has no server: it reads JSON snapshots made by console/demo/snapshot.py. */
 export const DEMO = process.env.NEXT_PUBLIC_COSMOS_DEMO === "1";
-const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "/console";
+export const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "/console";
+
+/**
+ * How to sign in (DEC-99), read before anyone has: the console's public client from
+ * `/v1/console/auth-config`, and the issuer from the protected resource metadata (RFC 9728).
+ * Sign-in through the provider is offered only when both name the same issuer.
+ */
+export async function signInOptions(): Promise<
+  { issuer: string; clientId: string; scopes: string[] } | null
+> {
+  if (DEMO) return null;
+  const [config, resource] = await Promise.all([
+    fetch(`${BASE}/v1/console/auth-config`).then((r) => (r.ok ? (r.json() as Promise<AuthConfig>) : null)),
+    fetch(`${BASE}/.well-known/oauth-protected-resource`).then((r) =>
+      r.ok ? (r.json() as Promise<{ authorization_servers?: string[] }>) : null,
+    ),
+  ]);
+  const issuer = resource?.authorization_servers?.[0];
+  if (!config?.oidc || !config.client_id || !issuer || issuer !== config.issuer) return null;
+  return { issuer, clientId: config.client_id, scopes: config.scopes ?? ["openid"] };
+}
 
 /** Same rule as `slug` in console/demo/snapshot.py. */
 function slug(path: string): string {
@@ -356,7 +383,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const response = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: { ...headers(), ...(init?.headers ?? {}) },
+    headers: { ...(await headers()), ...(init?.headers ?? {}) },
   });
   if (!response.ok) {
     let detail = response.statusText;

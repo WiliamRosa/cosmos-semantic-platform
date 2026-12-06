@@ -91,6 +91,22 @@ az group delete --name rg-cosmos-semantic-appdef --yes
 # plus the managed resource group an instance created, named after the instance (rg-cosmos-semantic-demo-<timestamp> or similar)
 ```
 
+## Console sign-in with Microsoft Entra ID
+
+The console can sign people in with their Entra ID account (DEC-99): the authorization code flow with PKCE, from the browser, as a public client. See [docs/console.md](../../docs/console.md#sign-in-with-your-organization) for how it works. To turn it on for a deployment that already sets `oidcIssuer` and `oidcAudience`:
+
+1. In Entra ID, **App registrations → New registration** (or reuse the API's registration). Under **Authentication → Add a platform**, choose **Single-page application** and add the redirect URI: the deployment's `consoleUrl` output with the trailing slash, `https://<app>.<region>.azurecontainerapps.io/console/`. Use the SPA platform, not Web: Entra ID then accepts the PKCE token request from the browser (CORS) without a client secret, and issues refresh tokens to it. Leave "Allow public client flows" off; it is for device code and similar flows, not this one.
+2. Under **API permissions**, add the API's delegated scope (from **Expose an API** on the API's registration, e.g. `api://cosmos-semantic/Console.Read`) and grant consent, so the access token is issued for `COSMOS_OIDC_AUDIENCE`. Without it, Entra ID issues a token for Microsoft Graph, which the server refuses.
+3. Set the two settings on the Container App (they are public values, not secrets: no Key Vault reference is needed):
+
+```bash
+az containerapp update --name <app> --resource-group <rg> --set-env-vars \
+  COSMOS_OIDC_CONSOLE_CLIENT_ID=<application (client) ID from step 1> \
+  "COSMOS_OIDC_CONSOLE_SCOPES=openid profile offline_access api://cosmos-semantic/Console.Read"
+```
+
+`main.bicep` and the Marketplace wizard do not ask for these yet. A refresh token issued to a SPA lasts 24 hours in Entra ID; after that the console asks to sign in again.
+
 ## Offline checks of the package
 
 `tests/test_azure_package.py` checks the rules Partner Center certification enforced on this package, on every CI build, with no Azure account (DEC-70). Run it alone with:
