@@ -7,10 +7,16 @@ the context comes from ``COSMOS_API_KEY`` (a development key).
 
 from __future__ import annotations
 
+import datetime as dt
 import os
-from typing import Any
+import re
+from collections.abc import Callable
+from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.shared.exceptions import MCPError
+from mcp_types import INVALID_PARAMS
+from pydantic import Field
 
 from cosmos_semantic.auth import Authenticator, AuthError
 from cosmos_semantic.errors import CosmosError, QueryError
@@ -64,7 +70,7 @@ MAX_ROWS_FOR_AGENTS = 200
 
 
 def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> MCPServer:
-    mcp = MCPServer(name="cosmos-semantic", instructions=INSTRUCTIONS, version=engine_version())
+    mcp = _Server(name="cosmos-semantic", instructions=INSTRUCTIONS, version=engine_version())
 
     def principal(ctx: Context) -> Principal:
         headers = ctx.headers
@@ -300,7 +306,231 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
 
         return guarded(run)()
 
+    _register_prompts(mcp, service, principal)
     return mcp
+
+
+# Prompts (DEC-102): text templates that chain the tools above. They carry no data, query
+# nothing and add no permission; every number still comes from a tool call the agent makes
+# with the user's own credential. Arguments go into the text as plain text, so each one is
+# checked first: a metric must be a name of the loaded model and a period must match one of
+# the formats below, which leaves no room for free text (or instructions) in a prompt.
+
+MAX_PROMPT_ARGUMENT = 200
+
+PERIOD_FORMATS = (
+    "`2026-10` (a month), `2026-Q3` (a quarter), `2026` (a year) or "
+    "`2026-10-01..2026-10-15` (a range of days, both included)"
+)
+
+_YEAR = re.compile(r"(\d{4})")
+_QUARTER = re.compile(r"(\d{4})-Q([1-4])")
+_MONTH = re.compile(r"(\d{4})-(\d{2})")
+_RANGE = re.compile(r"(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})")
+
+
+def _invalid(message: str) -> MCPError:
+    return MCPError(INVALID_PARAMS, message)
+
+
+class _Server(MCPServer):
+    """Answers an unknown prompt or a missing argument with an invalid-params error that says
+    which, where the library answers with a generic internal error."""
+
+    async def get_prompt(self, name: str, arguments: dict[str, Any] | None = None, context=None):
+        prompts = {p.name: p for p in await self.list_prompts()}
+        prompt = prompts.get(name)
+        if prompt is None:
+            raise _invalid(f"unknown prompt; the prompts are {', '.join(sorted(prompts))}")
+        missing = [
+            a.name for a in prompt.arguments or [] if a.required and a.name not in (arguments or {})
+        ]
+        if missing:
+            raise _invalid(f"missing required argument: {', '.join(missing)}")
+        return await super().get_prompt(name, arguments, context)
+
+
+def _argument(name: str, value: Any) -> str:
+    if not isinstance(value, str):
+        raise _invalid(f"argument `{name}` must be text")
+    if len(value) > MAX_PROMPT_ARGUMENT:
+        raise _invalid(f"argument `{name}` is longer than {MAX_PROMPT_ARGUMENT} characters")
+    text = value.strip()
+    if not text:
+        raise _invalid(f"argument `{name}` is empty")
+    return text
+
+
+def _metric(service: SemanticService, value: Any) -> str:
+    name = _argument("metric", value)
+    graph = service.engine.graph
+    if name not in graph.metrics and name not in graph.measure_owner:
+        # The value is not echoed back: it is not a name the model knows.
+        raise _invalid("argument `metric` is not a metric of the model; call `list_members`")
+    return name
+
+
+def _month_end(year: int, month: int) -> dt.date:
+    first_of_next = dt.date(year + month // 12, month % 12 + 1, 1)
+    return first_of_next - dt.timedelta(days=1)
+
+
+def _period(name: str, value: Any) -> tuple[dt.date, dt.date, str]:
+    """``(start, end, kind)`` of a period argument, both days included."""
+    text = _argument(name, value)
+    try:
+        if m := _YEAR.fullmatch(text):
+            year = int(m[1])
+            return dt.date(year, 1, 1), dt.date(year, 12, 31), "year"
+        if m := _QUARTER.fullmatch(text):
+            year, first = int(m[1]), 3 * int(m[2]) - 2
+            return dt.date(year, first, 1), _month_end(year, first + 2), "quarter"
+        if m := _MONTH.fullmatch(text):
+            year, month = int(m[1]), int(m[2])
+            return dt.date(year, month, 1), _month_end(year, month), "month"
+        if m := _RANGE.fullmatch(text):
+            start, end = dt.date.fromisoformat(m[1]), dt.date.fromisoformat(m[2])
+            if end < start:
+                raise _invalid(f"argument `{name}` ends before it starts")
+            return start, end, "range"
+    except ValueError:  # a day or month that does not exist, such as 2026-13
+        pass
+    raise _invalid(f"argument `{name}` is not a period; use {PERIOD_FORMATS}")
+
+
+def _previous(start: dt.date, end: dt.date, kind: str) -> tuple[dt.date, dt.date]:
+    """The period of the same kind (or length, for a range) right before ``start``."""
+    last = start - dt.timedelta(days=1)
+    if kind == "year":
+        return dt.date(last.year, 1, 1), last
+    if kind == "quarter":
+        return dt.date(last.year, last.month - 2, 1), last
+    if kind == "month":
+        return dt.date(last.year, last.month, 1), last
+    return last - (end - start), last
+
+
+def _span(start: dt.date, end: dt.date) -> str:
+    return f'{{"start": "{start.isoformat()}", "end": "{end.isoformat()}"}}'
+
+
+METRIC_HELP = "Exact metric name, as `list_members` lists it, such as `revenue`."
+PERIOD_HELP = f"Format: {PERIOD_FORMATS}."
+
+
+def _register_prompts(
+    mcp: MCPServer, service: SemanticService, principal: Callable[[Context], Principal]
+) -> None:
+    def authenticated(ctx: Context) -> None:
+        # Prompts read no data, but they tell whether a metric name exists: ask for the same
+        # credential as `list_members`.
+        try:
+            principal(ctx)
+        except CosmosError as exc:
+            raise _invalid(f"{type(exc).__name__}: {exc}") from None
+
+    @mcp.prompt(
+        title="Why did it change?",
+        description=(
+            "Explain why a metric changed between two periods: calls `explain_change` and "
+            "presents the split with its evidence."
+        ),
+    )
+    def why_did_it_change(
+        metric: Annotated[str, Field(description=METRIC_HELP)],
+        before: Annotated[str, Field(description=f"The earlier period. {PERIOD_HELP}")],
+        after: Annotated[str, Field(description=f"The later period. {PERIOD_HELP}")],
+        ctx: Context,
+    ) -> str:
+        authenticated(ctx)
+        name = _metric(service, metric)
+        b_start, b_end, _ = _period("before", before)
+        a_start, a_end, _ = _period("after", after)
+        return (
+            f"Explain why the metric `{name}` changed between {b_start} to {b_end} (before) "
+            f"and {a_start} to {a_end} (after), both days included.\n\n"
+            f"1. Call `explain` with `name` `{name}` to read its definition, owner and "
+            "health. `explain_change` only explains simple metrics over `sum` and `count` "
+            "measures; for a ratio, explain its numerator and denominator instead.\n"
+            "2. Call `list_members` and choose one to three dimensions that could explain the "
+            "change (categorical dimensions of the metric's model or of a model joined to it, "
+            "never personal data).\n"
+            f"3. Call `explain_change` with `metric` `{name}`, `before` "
+            f"{_span(b_start, b_end)}, `after` {_span(a_start, a_end)} and those "
+            "`dimensions`.\n"
+            "4. Present the evidence: the value in each period and the total change, then for "
+            "each dimension the values with the largest contributions, largest first, and "
+            "`other`. Use only the numbers the tool returned.\n"
+            "5. Cite the formula, the business rules applied, `as_of` and the `query_id`s. "
+            "When `evidence.checks.contributions_sum_to_total` is false, say that the split "
+            "does not add up to the change and give the caveats' reason. Mention the metric's "
+            "health when it is not `healthy`."
+        )
+
+    @mcp.prompt(
+        title="Explain a number",
+        description=(
+            "Explain how a metric is computed: calls `explain` and `show_sql`, then lists the "
+            "caveats."
+        ),
+    )
+    def explain_a_number(
+        metric: Annotated[str, Field(description=METRIC_HELP)],
+        ctx: Context,
+    ) -> str:
+        authenticated(ctx)
+        name = _metric(service, metric)
+        return (
+            f"Explain how the metric `{name}` is computed, for a business reader.\n\n"
+            f"1. Call `explain` with `name` `{name}`: give its definition, formula, owner, "
+            "source systems and the business rules it depends on.\n"
+            f'2. Call `show_sql` with `metrics` ["{name}"] and show the SQL the engine '
+            "generates (with the user's row filters already applied), explaining each part "
+            "in plain words.\n"
+            "3. List the caveats: its `health` and the reasons when it is not `healthy`, "
+            "`last_reconciled_at` when it is old or missing, rules whose tests fail, the row "
+            "filters that apply to this user, and what the description or the rules leave "
+            "out.\n"
+            "Do not call `query` unless the user asks for the number itself."
+        )
+
+    @mcp.prompt(
+        title="KPI review",
+        description=(
+            "Review the governed metrics for a period against the previous period, with each "
+            "metric's owner."
+        ),
+    )
+    def kpi_review(
+        period: Annotated[
+            str,
+            Field(description=f"The period to review, compared with the one before. {PERIOD_HELP}"),
+        ],
+        ctx: Context,
+    ) -> str:
+        authenticated(ctx)
+        start, end, kind = _period("period", period)
+        p_start, p_end = _previous(start, end, kind)
+        grain = {"year": "__year", "quarter": "__quarter", "month": "__month"}.get(kind)
+        grouping = f", grouped by the metric's time dimension at `{grain}` grain" if grain else ""
+        return (
+            f"Prepare a KPI review of {start} to {end} compared with the previous period, "
+            f"{p_start} to {p_end} (days included).\n\n"
+            "1. Call `list_members` and take the governed metrics: the `metrics` entries "
+            "whose `type` is not `measure`.\n"
+            "2. For each one, call `explain` for its owner, its health and whether a derived "
+            "metric reads it at an offset (an input with an `offset`, such as `1 month` or "
+            "`12 months`).\n"
+            "3. Query each metric for both periods, one `query` per period, filtered on the "
+            f"time dimension with `>=` the first day and `<=` the last day{grouping}. When a "
+            "derived metric with an offset matches the comparison (a previous-month metric "
+            "for a month), query it too and check it against the previous period's value.\n"
+            "4. Present a table: metric, owner, value in the period, value in the previous "
+            "period, absolute and relative change, health. Use only the numbers the tools "
+            "returned; when a tool refuses a metric, leave its cells empty and say why.\n"
+            "5. Point out the largest changes, suggest `explain_change` for them, and cite "
+            "each `query_id` and `as_of`."
+        )
 
 
 def _check(_principal: Principal, value: Any) -> Any:

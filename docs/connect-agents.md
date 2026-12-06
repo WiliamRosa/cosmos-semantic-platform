@@ -114,6 +114,29 @@ curl -X POST https://<server>/v1/query \
 Each answer carries its evidence: the formula, the rules, the policies applied and the hashes
 that let `POST /v1/replay/{query_id}` reproduce it. The full API is at `/docs` on the server.
 
+## Ready-made prompts
+
+The MCP server also lists three prompts (`prompts/list`, `prompts/get`), which Claude Desktop
+and VS Code show as slash commands. Each one is a text template that tells the agent which
+tools to call, in which order, and what to cite:
+
+| Prompt | Arguments | What the agent does |
+| --- | --- | --- |
+| `why_did_it_change` | `metric`, `before`, `after` | `explain`, then `explain_change` for the two periods split by a few dimensions it picks from `list_members`, then presents the evidence: the split, the `query_id`s, and whether the contributions add up to the change |
+| `explain_a_number` | `metric` | `explain`, then `show_sql`, then the caveats: health, last reconciliation, failing rule tests, row filters |
+| `kpi_review` | `period` | For each governed metric, the value in `period` and in the previous period (using a derived metric with an offset when one matches), the change, the owner and the health, as a table |
+
+`metric` is an exact metric (or measure) name of the loaded model, as `list_members` lists it.
+A period is `2026-10` (a month), `2026-Q3` (a quarter), `2026` (a year) or
+`2026-10-01..2026-10-15` (a range of days, both included); `kpi_review` compares a month,
+quarter or year with the one before, and a range with the same number of days right before it.
+
+Prompts carry no data, query nothing and grant nothing: the numbers come from the tool calls
+the agent then makes, with the user's credential and row filters. They need the same
+credential as the tools. Arguments are checked before they reach the text: an argument longer
+than 200 characters, a name that is not a metric of the model or a period in another format is
+refused with an invalid-params error, so a prompt cannot carry other instructions.
+
 ## Check that it works
 
 Ask the agent a question that needs a metric. On the console's **Get started** page, the
