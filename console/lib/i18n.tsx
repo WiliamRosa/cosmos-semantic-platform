@@ -194,6 +194,10 @@ const en = {
   "explore.noRowFilters": "No row filter applied.",
   "explore.caveats": "Caveats",
   "explore.rawEvidence": "The full evidence envelope (JSON)",
+  "explore.downloadCsv": "Download CSV",
+  "explore.downloadCsvHint": "The rows of this answer, as a CSV file (UTF-8).",
+  "explore.downloadEvidence": "Download evidence",
+  "explore.downloadEvidenceHint": "The evidence envelope of this answer, as a JSON file.",
   "health.title": "Checks",
   "health.lead":
     "Each `cosmos check` run: business rule tests and reconciliations of governed metrics against legacy reports.",
@@ -642,6 +646,10 @@ const pt: Record<Key, string> = {
   "explore.noRowFilters": "Nenhum filtro de linha aplicado.",
   "explore.caveats": "Ressalvas",
   "explore.rawEvidence": "O envelope de evidência completo (JSON)",
+  "explore.downloadCsv": "Baixar CSV",
+  "explore.downloadCsvHint": "As linhas desta resposta, em um arquivo CSV (UTF-8).",
+  "explore.downloadEvidence": "Baixar evidência",
+  "explore.downloadEvidenceHint": "O envelope de evidência desta resposta, em um arquivo JSON.",
   "health.title": "Verificações",
   "health.lead":
     "Cada execução do `cosmos check`: testes das regras de negócio e reconciliações das métricas governadas com os relatórios legados.",

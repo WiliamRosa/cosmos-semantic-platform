@@ -9,6 +9,13 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: download an explorer answer as CSV, and its evidence as JSON (DEC-94). On the
+  query explorer, "Download CSV" saves the rows as shown, UTF-8 with a byte order mark, quoted
+  per RFC 4180, with numbers as numbers and text cells that would start a spreadsheet formula
+  (`=`, `+`, `-`, `@`, tab, CR) prefixed with `'`. "Download evidence" saves the evidence
+  envelope (query id, SQL hash, row filters, caveats, reference date). Both are built in the
+  browser from the response the page already has: no new endpoint, and nothing the API did
+  not return. File names carry the metric and the query id.
 - Row filters that do not reach a metric are reported (DEC-83). A row filter applies only
   where its model takes part in the query, so a user restricted to the Midwest by the
   `customers` filter who asks for revenue alone gets every region's revenue. The evidence of
