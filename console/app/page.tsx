@@ -111,6 +111,13 @@ function OverviewBody({ o }: { o: Overview }) {
   const totalMetrics = o.counts.metrics;
   return (
     <div className="space-y-6">
+      {o.counts.models === 0 && (
+        <Card title={t("overview.emptyModelTitle")}>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            <Rich text={t("overview.emptyModel")} />
+          </p>
+        </Card>
+      )}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat
           label={t("overview.metrics")}
