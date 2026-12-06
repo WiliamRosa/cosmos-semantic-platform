@@ -25,6 +25,32 @@ cosmos serve -m semantic -c connections.yml
 
 Sign in with an API key (`COSMOS_DEV_API_KEYS`) or a token from your identity provider. The credential stays in the browser. With `--allow-anonymous` (local development only) no sign-in is asked and everything is visible.
 
+## Sign in with your organization
+
+When the server validates tokens from an identity provider (`COSMOS_OIDC_ISSUER`) and `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set, the sign-in dialog offers **Sign in with your organization** (DEC-99). The console sends the browser to the provider with the OAuth 2.0 authorization code flow and PKCE (S256), as a public client: there is no client secret, in the browser or on the server.
+
+```bash
+export COSMOS_OIDC_ISSUER=https://login.microsoftonline.com/<tenant>/v2.0
+export COSMOS_OIDC_AUDIENCE=api://cosmos-semantic
+export COSMOS_OIDC_CONSOLE_CLIENT_ID=<application (client) ID of the console registration>
+# Optional; the default is "openid profile offline_access". Ask for a scope of the API, so the
+# access token is issued for COSMOS_OIDC_AUDIENCE (Entra ID otherwise issues one for Graph).
+export COSMOS_OIDC_CONSOLE_SCOPES="openid profile offline_access api://cosmos-semantic/Console.Read"
+```
+
+Register the console at the provider as a single-page application (public client, PKCE) with this redirect URI: the console's root on the address people open, with the trailing slash, such as `https://cosmos.example.com/console/` (and `http://localhost:3000/console/` for `npm run dev`). After the callback the console returns to the page you were on.
+
+How it works:
+
+- The console reads `GET /v1/console/auth-config`, which needs no credential and returns public values only: `{"oidc": true, "issuer", "client_id", "scopes"}`, or `{"oidc": false}` when the server does not use OIDC (`client_id` and `scopes` are absent while `COSMOS_OIDC_CONSOLE_CLIENT_ID` is unset). It offers the button only when this issuer is the one `/.well-known/oauth-protected-resource` publishes.
+- It reads the issuer's `/.well-known/openid-configuration`, refuses a document that names another issuer, and needs HTTPS endpoints (HTTP only on `localhost`).
+- The PKCE verifier and `state` are random (`crypto.getRandomValues`), the challenge is SHA-256 (`crypto.subtle`). The callback is refused when `state` does not match, when no sign-in was started in this tab, or after 10 minutes; each pending request is used once. `code` and `state` are removed from the address bar at once.
+- The access token, its expiry and the refresh token, when the provider returns one, are kept in `sessionStorage`, never `localStorage`: they last for the tab. Requests send the access token as `Authorization: Bearer`, and the server validates it as for any API client.
+- Shortly before the token expires, the console uses the refresh token at the token endpoint. Without one, or when the provider refuses it, the token is dropped and the sign-in dialog opens again.
+- "Sign out" forgets the token in this tab.
+
+Not in this first slice: silent renewal through a hidden iframe (`prompt=none`) and signing out at the provider (RP-initiated logout). Pasting an API key or a token stays available below the button, and development API keys are unchanged; a pasted credential is still kept in `localStorage`, as before.
+
 ## Record health over time
 
 The console shows what `cosmos check` recorded. Schedule it in CI or cron:
