@@ -944,15 +944,47 @@ cases:
         HAVING CAST(SUM(o.amount) AS FLOAT) / NULLIF(COUNT(*), 0) >= 2600
            AND COUNT(*) > 5
 
+  # Refused until DEC-58: metric filters now apply after the running total, so each day kept
+  # has its month-to-date computed over every day before the filter.
   - id: A42
     category: filtros
     phase: 3
-    title: A metric filter alongside a cumulative metric is refused (not in this slice)
+    title: Month-to-date revenue by day with a metric filter applied after the running total
     request:
       metrics: [revenue_month_to_date, revenue]
       dimensions: [orders.ordered_at__day]
       metric_filters: ["{revenue} > 0"]
-    expect_error: QueryError
+    sql: |
+      WITH daily AS (
+        SELECT DATE_TRUNC('day', ordered_at) AS dd, SUM(amount) AS r
+        FROM public.orders
+        GROUP BY DATE_TRUNC('day', ordered_at)
+      ), mtd AS (
+        SELECT dd AS orders__ordered_at__day,
+               SUM(r) OVER (PARTITION BY DATE_TRUNC('month', dd) ORDER BY dd)
+                 AS revenue_month_to_date,
+               r AS revenue
+        FROM daily
+      )
+      SELECT orders__ordered_at__day, revenue_month_to_date, revenue
+      FROM mtd
+      WHERE revenue > 0
+    sql_by_dialect:
+      tsql: |
+        WITH daily AS (
+          SELECT DATETRUNC(day, ordered_at) AS dd, SUM(amount) AS r
+          FROM public.orders
+          GROUP BY DATETRUNC(day, ordered_at)
+        ), mtd AS (
+          SELECT dd AS orders__ordered_at__day,
+                 SUM(r) OVER (PARTITION BY DATETRUNC(month, dd) ORDER BY dd
+                              ROWS UNBOUNDED PRECEDING) AS revenue_month_to_date,
+                 r AS revenue
+          FROM daily
+        )
+        SELECT orders__ordered_at__day, revenue_month_to_date, revenue
+        FROM mtd
+        WHERE revenue > 0
 
   - id: A43
     category: filtros
@@ -1832,4 +1864,571 @@ cases:
     request:
       metrics: [revenue_rolling_3_months]
       dimensions: [orders.ordered_at__day]
+    expect_error: QueryError
+
+  # -- Metric filters on offsets, rolling windows and running totals (DEC-58) -----------
+  # The filter keeps output rows only, after the shift or window: a month or day it removes
+  # is still the earlier period of the next month, or part of the next days' windows.
+
+  # "Months where revenue grew more than 10% over the month before", the three largest: the
+  # filter applies before the ordering and the limit. A month removed by the filter is still
+  # the month before of the month after it (the condition is on `cur` only).
+  - id: A73
+    category: filtros
+    phase: 3
+    title: The three months with the largest growth among those that grew more than 10%
+    request:
+      metrics: [revenue, revenue_mom_growth]
+      dimensions: [orders.ordered_at__month]
+      metric_filters: ["{revenue_mom_growth} > 0.1"]
+      order_by: [-revenue_mom_growth]
+      limit: 3
+    sql: |
+      WITH monthly AS (
+        SELECT DATE_TRUNC('month', ordered_at) AS mon,
+               EXTRACT(YEAR FROM ordered_at) * 12 + EXTRACT(MONTH FROM ordered_at) AS k,
+               SUM(amount) AS revenue
+        FROM public.orders
+        GROUP BY DATE_TRUNC('month', ordered_at),
+                 EXTRACT(YEAR FROM ordered_at) * 12 + EXTRACT(MONTH FROM ordered_at)
+      )
+      SELECT cur.mon AS orders__ordered_at__month, cur.revenue AS revenue,
+             CAST(cur.revenue - prev.revenue AS DOUBLE PRECISION) / NULLIF(prev.revenue, 0)
+               AS revenue_mom_growth
+      FROM monthly cur
+      LEFT JOIN monthly prev ON prev.k = cur.k - 1
+      WHERE CAST(cur.revenue - prev.revenue AS DOUBLE PRECISION) / NULLIF(prev.revenue, 0) > 0.1
+      ORDER BY revenue_mom_growth DESC
+      LIMIT 3
+    sql_by_dialect:
+      tsql: |
+        WITH monthly AS (
+          SELECT DATETRUNC(month, ordered_at) AS mon,
+                 YEAR(ordered_at) * 12 + MONTH(ordered_at) AS k,
+                 SUM(amount) AS revenue
+          FROM public.orders
+          GROUP BY DATETRUNC(month, ordered_at), YEAR(ordered_at) * 12 + MONTH(ordered_at)
+        )
+        SELECT TOP 3 cur.mon AS orders__ordered_at__month, cur.revenue AS revenue,
+               CAST(cur.revenue - prev.revenue AS FLOAT) / NULLIF(prev.revenue, 0)
+                 AS revenue_mom_growth
+        FROM monthly cur
+        LEFT JOIN monthly prev ON prev.k = cur.k - 1
+        WHERE CAST(cur.revenue - prev.revenue AS FLOAT) / NULLIF(prev.revenue, 0) > 0.1
+        ORDER BY revenue_mom_growth DESC
+
+  # Rolling 7-day revenue on the days of the last 45 with more than 15,000 in revenue. Each
+  # day kept sums the 7 days ending on it, among them days the metric filter removes (their
+  # revenue is 15,000 or less) and days before the date filter (DEC-34): the HAVING tests the
+  # day's own revenue, the SUM reads the whole window.
+  - id: A74
+    category: filtros
+    phase: 3
+    title: Rolling 7-day revenue on the recent days above 15,000, with every day in the window
+    request:
+      metrics: [revenue_rolling_7_days, revenue]
+      dimensions: [orders.ordered_at__day]
+      filters: ["{orders.ordered_at} >= CURRENT_DATE - INTERVAL '45' DAY"]
+      metric_filters: ["{revenue} > 15000"]
+    sql: |
+      WITH f AS (
+        SELECT ordered_at FROM public.orders
+        WHERE ordered_at >= CURRENT_DATE - INTERVAL '45' DAY
+      )
+      SELECT d.dd AS orders__ordered_at__day, SUM(o.amount) AS revenue_rolling_7_days,
+             SUM(CASE WHEN o.ordered_at >= d.dd THEN o.amount END) AS revenue
+      FROM (SELECT DISTINCT DATE_TRUNC('day', ordered_at) AS dd FROM f) d
+      JOIN public.orders o
+        ON o.ordered_at >= d.dd - INTERVAL '6' DAY AND o.ordered_at < d.dd + INTERVAL '1' DAY
+      GROUP BY d.dd
+      HAVING SUM(CASE WHEN o.ordered_at >= d.dd THEN o.amount END) > 15000
+    sql_by_dialect:
+      tsql: |
+        WITH f AS (
+          SELECT ordered_at FROM public.orders
+          WHERE ordered_at >= DATEADD(day, -45, CAST(GETDATE() AS DATE))
+        )
+        SELECT d.dd AS orders__ordered_at__day, SUM(o.amount) AS revenue_rolling_7_days,
+               SUM(CASE WHEN o.ordered_at >= d.dd THEN o.amount END) AS revenue
+        FROM (SELECT DISTINCT DATETRUNC(day, ordered_at) AS dd FROM f) d
+        JOIN public.orders o
+          ON o.ordered_at >= DATEADD(day, -6, d.dd) AND o.ordered_at < DATEADD(day, 1, d.dd)
+        GROUP BY d.dd
+        HAVING SUM(CASE WHEN o.ordered_at >= d.dd THEN o.amount END) > 15000
+
+  # Year-to-date revenue on the months below 280,000, the two largest year-to-date values: the
+  # running total still adds the months the filter removes, and the ordering and the limit
+  # apply to the months kept.
+  - id: A75
+    category: filtros
+    phase: 3
+    title: Year-to-date revenue on the two months below 280,000 with the largest running total
+    request:
+      metrics: [revenue_year_to_date, revenue]
+      dimensions: [orders.ordered_at__month]
+      metric_filters: ["{revenue} < 280000"]
+      order_by: [-revenue_year_to_date]
+      limit: 2
+    sql: |
+      WITH monthly AS (
+        SELECT DATE_TRUNC('month', ordered_at) AS mon, SUM(amount) AS r
+        FROM public.orders
+        GROUP BY DATE_TRUNC('month', ordered_at)
+      ), ytd AS (
+        SELECT mon AS orders__ordered_at__month,
+               SUM(r) OVER (PARTITION BY DATE_TRUNC('year', mon) ORDER BY mon)
+                 AS revenue_year_to_date,
+               r AS revenue
+        FROM monthly
+      )
+      SELECT orders__ordered_at__month, revenue_year_to_date, revenue
+      FROM ytd
+      WHERE revenue < 280000
+      ORDER BY revenue_year_to_date DESC
+      LIMIT 2
+    sql_by_dialect:
+      tsql: |
+        WITH monthly AS (
+          SELECT DATETRUNC(month, ordered_at) AS mon, SUM(amount) AS r
+          FROM public.orders
+          GROUP BY DATETRUNC(month, ordered_at)
+        ), ytd AS (
+          SELECT mon AS orders__ordered_at__month,
+                 SUM(r) OVER (PARTITION BY DATETRUNC(year, mon) ORDER BY mon
+                              ROWS UNBOUNDED PRECEDING) AS revenue_year_to_date,
+                 r AS revenue
+          FROM monthly
+        )
+        SELECT TOP 2 orders__ordered_at__month, revenue_year_to_date, revenue
+        FROM ytd
+        WHERE revenue < 280000
+        ORDER BY revenue_year_to_date DESC
+
+  # A date filter, an offset and a metric filter together: the date filter chooses the months
+  # (the first one cut short), each month still reads the whole month before it, outside the
+  # range too (DEC-54), and the metric filter then keeps the months whose revenue fell. The
+  # first month of the range is partial, so it usually falls against the whole month before.
+  - id: A80
+    category: filtros
+    phase: 3
+    title: Months of the last 120 days whose completed-order revenue fell versus the month before
+    request:
+      metrics: [revenue, revenue_prev_month, revenue_mom_growth]
+      dimensions: [orders.ordered_at__month]
+      filters:
+        - "{orders.ordered_at} >= CURRENT_DATE - INTERVAL '120' DAY"
+        - "{orders.status} = 'completed'"
+      metric_filters: ["{revenue_mom_growth} < 0"]
+    sql: |
+      WITH c AS (SELECT ordered_at, amount FROM public.orders WHERE status = 'completed'),
+      monthly AS (
+        SELECT EXTRACT(YEAR FROM ordered_at) * 12 + EXTRACT(MONTH FROM ordered_at) AS k,
+               SUM(amount) AS revenue
+        FROM c GROUP BY EXTRACT(YEAR FROM ordered_at) * 12 + EXTRACT(MONTH FROM ordered_at)
+      ), kept AS (
+        SELECT DATE_TRUNC('month', ordered_at) AS mon,
+               EXTRACT(YEAR FROM ordered_at) * 12 + EXTRACT(MONTH FROM ordered_at) AS k,
+               SUM(amount) AS revenue
+        FROM c WHERE ordered_at >= CURRENT_DATE - INTERVAL '120' DAY
+        GROUP BY DATE_TRUNC('month', ordered_at),
+                 EXTRACT(YEAR FROM ordered_at) * 12 + EXTRACT(MONTH FROM ordered_at)
+      )
+      SELECT cur.mon AS orders__ordered_at__month, cur.revenue AS revenue,
+             prev.revenue AS revenue_prev_month,
+             CAST(cur.revenue - prev.revenue AS DOUBLE PRECISION) / NULLIF(prev.revenue, 0)
+               AS revenue_mom_growth
+      FROM kept cur LEFT JOIN monthly prev ON prev.k = cur.k - 1
+      WHERE CAST(cur.revenue - prev.revenue AS DOUBLE PRECISION) / NULLIF(prev.revenue, 0) < 0
+    sql_by_dialect:
+      tsql: |
+        WITH c AS (SELECT ordered_at, amount FROM public.orders WHERE status = 'completed'),
+        monthly AS (
+          SELECT YEAR(ordered_at) * 12 + MONTH(ordered_at) AS k, SUM(amount) AS revenue
+          FROM c GROUP BY YEAR(ordered_at) * 12 + MONTH(ordered_at)
+        ), kept AS (
+          SELECT DATETRUNC(month, ordered_at) AS mon,
+                 YEAR(ordered_at) * 12 + MONTH(ordered_at) AS k, SUM(amount) AS revenue
+          FROM c WHERE ordered_at >= DATEADD(day, -120, CAST(GETDATE() AS DATE))
+          GROUP BY DATETRUNC(month, ordered_at), YEAR(ordered_at) * 12 + MONTH(ordered_at)
+        )
+        SELECT cur.mon AS orders__ordered_at__month, cur.revenue AS revenue,
+               prev.revenue AS revenue_prev_month,
+               CAST(cur.revenue - prev.revenue AS FLOAT) / NULLIF(prev.revenue, 0)
+                 AS revenue_mom_growth
+        FROM kept cur LEFT JOIN monthly prev ON prev.k = cur.k - 1
+        WHERE CAST(cur.revenue - prev.revenue AS FLOAT) / NULLIF(prev.revenue, 0) < 0
+
+  # -- Periods with no facts (DEC-72) ----------------------------------------
+  # With `fill_periods`, every period between the bounds of the date filter is a row, with or
+  # without facts: a count is 0 there, a sum NULL, and a ratio is computed from them (NULL).
+  # The hand-written series is a recursive CTE; the engine's is a cross join of digits.
+  # Canceled orders leave most days without facts.
+  - id: A85
+    category: tempo
+    phase: 3
+    title: Canceled orders, revenue and buyers on each of the last 27 days, days without orders included
+    request:
+      metrics: [order_count, revenue, buyers, average_order_value]
+      dimensions: [orders.ordered_at__day]
+      filters:
+        - "{orders.status} = 'canceled'"
+        - "{orders.ordered_at} >= CURRENT_DATE - INTERVAL '27' DAY"
+        - "{orders.ordered_at} < CURRENT_DATE"
+      fill_periods: true
+    sql: |
+      WITH RECURSIVE d (dd) AS (
+        SELECT CAST(CURRENT_DATE - INTERVAL '27' DAY AS TIMESTAMP)
+        UNION ALL
+        SELECT dd + INTERVAL '1' DAY FROM d WHERE dd < CURRENT_DATE - INTERVAL '1' DAY
+      ), o AS (
+        SELECT DATE_TRUNC('day', ordered_at) AS dd, COUNT(*) AS n, SUM(amount) AS r,
+               COUNT(DISTINCT customer_id) AS b
+        FROM public.orders
+        WHERE status = 'canceled'
+          AND ordered_at >= CURRENT_DATE - INTERVAL '27' DAY AND ordered_at < CURRENT_DATE
+        GROUP BY DATE_TRUNC('day', ordered_at)
+      )
+      SELECT d.dd AS orders__ordered_at__day, COALESCE(o.n, 0) AS order_count, o.r AS revenue,
+             COALESCE(o.b, 0) AS buyers,
+             CAST(o.r AS DOUBLE PRECISION) / NULLIF(o.n, 0) AS average_order_value
+      FROM d LEFT JOIN o ON o.dd = d.dd
+    sql_by_dialect:
+      tsql: |
+        WITH d (dd) AS (
+          SELECT CAST(DATEADD(day, -27, CAST(GETDATE() AS DATE)) AS DATETIME2)
+          UNION ALL
+          SELECT DATEADD(day, 1, dd) FROM d WHERE dd < DATEADD(day, -1, CAST(GETDATE() AS DATE))
+        ), o AS (
+          SELECT DATETRUNC(day, ordered_at) AS dd, COUNT(*) AS n, SUM(amount) AS r,
+                 COUNT(DISTINCT customer_id) AS b
+          FROM public.orders
+          WHERE status = 'canceled'
+            AND ordered_at >= DATEADD(day, -27, CAST(GETDATE() AS DATE))
+            AND ordered_at < CAST(GETDATE() AS DATE)
+          GROUP BY DATETRUNC(day, ordered_at)
+        )
+        SELECT d.dd AS orders__ordered_at__day, COALESCE(o.n, 0) AS order_count, o.r AS revenue,
+               COALESCE(o.b, 0) AS buyers, CAST(o.r AS FLOAT) / NULLIF(o.n, 0) AS average_order_value
+        FROM d LEFT JOIN o ON o.dd = d.dd
+      # Oracle writes a recursive CTE without RECURSIVE.
+      oracle: |
+        WITH d (dd) AS (
+          SELECT CAST(TRUNC(CURRENT_DATE) - 27 AS TIMESTAMP) FROM DUAL
+          UNION ALL
+          SELECT dd + INTERVAL '1' DAY FROM d WHERE dd < TRUNC(CURRENT_DATE) - 1
+        ), o AS (
+          SELECT CAST(TRUNC(ordered_at, 'DD') AS TIMESTAMP) AS dd, COUNT(*) AS n, SUM(amount) AS r,
+                 COUNT(DISTINCT customer_id) AS b
+          FROM public.orders
+          WHERE status = 'canceled'
+            AND ordered_at >= TRUNC(CURRENT_DATE) - 27 AND ordered_at < TRUNC(CURRENT_DATE)
+          GROUP BY CAST(TRUNC(ordered_at, 'DD') AS TIMESTAMP)
+        )
+        SELECT d.dd AS orders__ordered_at__day, COALESCE(o.n, 0) AS order_count, o.r AS revenue,
+               COALESCE(o.b, 0) AS buyers,
+               CAST(o.r AS BINARY_DOUBLE) / NULLIF(o.n, 0) AS average_order_value
+        FROM d LEFT JOIN o ON o.dd = d.dd
+      # Recursive CTEs are recent in Databricks and stop after 10 levels in Trino: a sequence.
+      databricks: |
+        WITH d AS (
+          SELECT explode(sequence(CAST(date_sub(current_date(), 27) AS TIMESTAMP),
+                                  CAST(date_sub(current_date(), 1) AS TIMESTAMP),
+                                  INTERVAL 1 DAY)) AS dd
+        ), o AS (
+          SELECT date_trunc('DAY', ordered_at) AS dd, COUNT(*) AS n, SUM(amount) AS r,
+                 COUNT(DISTINCT customer_id) AS b
+          FROM public.orders
+          WHERE status = 'canceled'
+            AND ordered_at >= date_sub(current_date(), 27) AND ordered_at < current_date()
+          GROUP BY date_trunc('DAY', ordered_at)
+        )
+        SELECT d.dd AS orders__ordered_at__day, COALESCE(o.n, 0) AS order_count, o.r AS revenue,
+               COALESCE(o.b, 0) AS buyers, CAST(o.r AS DOUBLE) / NULLIF(o.n, 0) AS average_order_value
+        FROM d LEFT JOIN o ON o.dd = d.dd
+      # Trino's interval literals have no WEEK: DATE_ADD throughout, as in the translations.
+      trino: |
+        WITH d AS (
+          SELECT CAST(date_add('day', n - 27, current_date) AS TIMESTAMP) AS dd
+          FROM UNNEST(sequence(0, 26)) AS t (n)
+        ), o AS (
+          SELECT date_trunc('day', ordered_at) AS dd, COUNT(*) AS n, SUM(amount) AS r,
+                 COUNT(DISTINCT customer_id) AS b
+          FROM public.orders
+          WHERE status = 'canceled'
+            AND ordered_at >= date_add('day', -27, current_date) AND ordered_at < current_date
+          GROUP BY date_trunc('day', ordered_at)
+        )
+        SELECT d.dd AS orders__ordered_at__day, COALESCE(o.n, 0) AS order_count, o.r AS revenue,
+               COALESCE(o.b, 0) AS buyers, CAST(o.r AS DOUBLE) / NULLIF(o.n, 0) AS average_order_value
+        FROM d LEFT JOIN o ON o.dd = d.dd
+
+  # Bounds on the dimension at the query's grain keep the weeks whose Monday meets them, as
+  # they keep the facts: the week of the lower bound is left out unless it starts on that day.
+  - id: A86
+    category: tempo
+    phase: 3
+    title: Canceled orders and buyers by ISO week, weeks starting in the last 84 days, empty weeks included
+    request:
+      metrics: [order_count, buyers]
+      dimensions: [orders.ordered_at__week]
+      filters:
+        - "{orders.status} = 'canceled'"
+        - "{orders.ordered_at__week} >= CURRENT_DATE - INTERVAL '84' DAY"
+        - "{orders.ordered_at__week} <= CURRENT_DATE - INTERVAL '7' DAY"
+      fill_periods: true
+    sql: |
+      WITH RECURSIVE w (ww) AS (
+        SELECT CAST(DATE_TRUNC('week', CURRENT_DATE - INTERVAL '84' DAY) AS TIMESTAMP)
+        UNION ALL
+        SELECT ww + INTERVAL '7' DAY FROM w
+        WHERE ww + INTERVAL '7' DAY <= CURRENT_DATE - INTERVAL '7' DAY
+      ), o AS (
+        SELECT DATE_TRUNC('week', ordered_at) AS ww, COUNT(*) AS n,
+               COUNT(DISTINCT customer_id) AS b
+        FROM public.orders
+        WHERE status = 'canceled'
+          AND DATE_TRUNC('week', ordered_at) >= CURRENT_DATE - INTERVAL '84' DAY
+          AND DATE_TRUNC('week', ordered_at) <= CURRENT_DATE - INTERVAL '7' DAY
+        GROUP BY DATE_TRUNC('week', ordered_at)
+      )
+      SELECT w.ww AS orders__ordered_at__week, COALESCE(o.n, 0) AS order_count,
+             COALESCE(o.b, 0) AS buyers
+      FROM w LEFT JOIN o ON o.ww = w.ww
+      WHERE w.ww >= CURRENT_DATE - INTERVAL '84' DAY AND w.ww <= CURRENT_DATE - INTERVAL '7' DAY
+    sql_by_dialect:
+      tsql: |
+        WITH w (ww) AS (
+          SELECT CAST(DATEADD(day, -((DATEPART(weekday, DATEADD(day, -84, CAST(GETDATE() AS DATE))) + @@DATEFIRST - 2) % 7), DATEADD(day, -84, CAST(GETDATE() AS DATE))) AS DATETIME2)
+          UNION ALL
+          SELECT DATEADD(day, 7, ww) FROM w
+          WHERE DATEADD(day, 7, ww) <= DATEADD(day, -7, CAST(GETDATE() AS DATE))
+        ), f AS (
+          SELECT CAST(DATEADD(day, -((DATEPART(weekday, ordered_at) + @@DATEFIRST - 2) % 7), CAST(ordered_at AS DATE)) AS DATETIME2) AS ww,
+                 customer_id
+          FROM public.orders WHERE status = 'canceled'
+        ), o AS (
+          SELECT ww, COUNT(*) AS n, COUNT(DISTINCT customer_id) AS b
+          FROM f
+          WHERE ww >= DATEADD(day, -84, CAST(GETDATE() AS DATE))
+            AND ww <= DATEADD(day, -7, CAST(GETDATE() AS DATE))
+          GROUP BY ww
+        )
+        SELECT w.ww AS orders__ordered_at__week, COALESCE(o.n, 0) AS order_count,
+               COALESCE(o.b, 0) AS buyers
+        FROM w LEFT JOIN o ON o.ww = w.ww
+        WHERE w.ww >= DATEADD(day, -84, CAST(GETDATE() AS DATE))
+          AND w.ww <= DATEADD(day, -7, CAST(GETDATE() AS DATE))
+      oracle: |
+        WITH w (ww) AS (
+          SELECT CAST(TRUNC(TRUNC(CURRENT_DATE) - 84, 'IW') AS TIMESTAMP) FROM DUAL
+          UNION ALL
+          SELECT ww + INTERVAL '7' DAY FROM w
+          WHERE ww + INTERVAL '7' DAY <= TRUNC(CURRENT_DATE) - 7
+        ), o AS (
+          SELECT CAST(TRUNC(ordered_at, 'IW') AS TIMESTAMP) AS ww, COUNT(*) AS n,
+                 COUNT(DISTINCT customer_id) AS b
+          FROM public.orders
+          WHERE status = 'canceled'
+            AND TRUNC(ordered_at, 'IW') >= TRUNC(CURRENT_DATE) - 84
+            AND TRUNC(ordered_at, 'IW') <= TRUNC(CURRENT_DATE) - 7
+          GROUP BY CAST(TRUNC(ordered_at, 'IW') AS TIMESTAMP)
+        )
+        SELECT w.ww AS orders__ordered_at__week, COALESCE(o.n, 0) AS order_count,
+               COALESCE(o.b, 0) AS buyers
+        FROM w LEFT JOIN o ON o.ww = w.ww
+        WHERE w.ww >= TRUNC(CURRENT_DATE) - 84 AND w.ww <= TRUNC(CURRENT_DATE) - 7
+      databricks: |
+        WITH w AS (
+          SELECT explode(sequence(CAST(date_trunc('WEEK', date_sub(current_date(), 84)) AS TIMESTAMP),
+                                  CAST(date_sub(current_date(), 7) AS TIMESTAMP),
+                                  INTERVAL 7 DAYS)) AS ww
+        ), o AS (
+          SELECT date_trunc('WEEK', ordered_at) AS ww, COUNT(*) AS n,
+                 COUNT(DISTINCT customer_id) AS b
+          FROM public.orders
+          WHERE status = 'canceled'
+            AND date_trunc('WEEK', ordered_at) >= date_sub(current_date(), 84)
+            AND date_trunc('WEEK', ordered_at) <= date_sub(current_date(), 7)
+          GROUP BY date_trunc('WEEK', ordered_at)
+        )
+        SELECT w.ww AS orders__ordered_at__week, COALESCE(o.n, 0) AS order_count,
+               COALESCE(o.b, 0) AS buyers
+        FROM w LEFT JOIN o ON o.ww = w.ww
+        WHERE w.ww >= date_sub(current_date(), 84) AND w.ww <= date_sub(current_date(), 7)
+      trino: |
+        WITH w AS (
+          SELECT CAST(date_add('week', n, date_trunc('week', date_add('day', -84, current_date)))
+                      AS TIMESTAMP) AS ww
+          FROM UNNEST(sequence(0, 12)) AS t (n)
+        ), o AS (
+          SELECT date_trunc('week', ordered_at) AS ww, COUNT(*) AS n,
+                 COUNT(DISTINCT customer_id) AS b
+          FROM public.orders
+          WHERE status = 'canceled'
+            AND date_trunc('week', ordered_at) >= date_add('day', -84, current_date)
+            AND date_trunc('week', ordered_at) <= date_add('day', -7, current_date)
+          GROUP BY date_trunc('week', ordered_at)
+        )
+        SELECT w.ww AS orders__ordered_at__week, COALESCE(o.n, 0) AS order_count,
+               COALESCE(o.b, 0) AS buyers
+        FROM w LEFT JOIN o ON o.ww = w.ww
+        WHERE w.ww >= date_add('day', -84, current_date)
+          AND w.ww <= date_add('day', -7, current_date)
+
+  # A filter that is not a bound (the NOT below) only restricts the facts: the months it
+  # empties are still rows, with 0 orders and payments. Payments reach the month through their
+  # order, in a CTE of their own, joined to the same series.
+  - id: A87
+    category: tempo
+    phase: 3
+    title: Orders, revenue, average order value and payments by month, with months emptied by a filter
+    request:
+      metrics: [order_count, revenue, average_order_value, payment_count]
+      dimensions: [orders.ordered_at__month]
+      filters:
+        - "{orders.ordered_at} BETWEEN CURRENT_DATE - INTERVAL '200' DAY AND CURRENT_DATE - INTERVAL '1' DAY"
+        - "NOT ({orders.ordered_at} >= CURRENT_DATE - INTERVAL '150' DAY AND {orders.ordered_at} < CURRENT_DATE - INTERVAL '80' DAY)"
+      fill_periods: true
+    sql: |
+      WITH RECURSIVE m (mm) AS (
+        SELECT CAST(DATE_TRUNC('month', CURRENT_DATE - INTERVAL '200' DAY) AS TIMESTAMP)
+        UNION ALL
+        SELECT mm + INTERVAL '1' MONTH FROM m
+        WHERE mm + INTERVAL '1' MONTH <= CURRENT_DATE - INTERVAL '1' DAY
+      ), f AS (
+        SELECT order_id, ordered_at, amount FROM public.orders
+        WHERE ordered_at BETWEEN CURRENT_DATE - INTERVAL '200' DAY
+                             AND CURRENT_DATE - INTERVAL '1' DAY
+          AND NOT (ordered_at >= CURRENT_DATE - INTERVAL '150' DAY
+                   AND ordered_at < CURRENT_DATE - INTERVAL '80' DAY)
+      ), o AS (
+        SELECT DATE_TRUNC('month', ordered_at) AS mm, COUNT(*) AS n, SUM(amount) AS r
+        FROM f GROUP BY DATE_TRUNC('month', ordered_at)
+      ), p AS (
+        SELECT DATE_TRUNC('month', f.ordered_at) AS mm, COUNT(*) AS n
+        FROM public.payments p JOIN f ON f.order_id = p.order_id
+        GROUP BY DATE_TRUNC('month', f.ordered_at)
+      )
+      SELECT m.mm AS orders__ordered_at__month, COALESCE(o.n, 0) AS order_count,
+             o.r AS revenue, CAST(o.r AS DOUBLE PRECISION) / NULLIF(o.n, 0) AS average_order_value,
+             COALESCE(p.n, 0) AS payment_count
+      FROM m LEFT JOIN o ON o.mm = m.mm LEFT JOIN p ON p.mm = m.mm
+    sql_by_dialect:
+      tsql: |
+        WITH m (mm) AS (
+          SELECT CAST(DATETRUNC(month, DATEADD(day, -200, CAST(GETDATE() AS DATE))) AS DATETIME2)
+          UNION ALL
+          SELECT DATEADD(month, 1, mm) FROM m
+          WHERE DATEADD(month, 1, mm) <= DATEADD(day, -1, CAST(GETDATE() AS DATE))
+        ), f AS (
+          SELECT order_id, ordered_at, amount FROM public.orders
+          WHERE ordered_at BETWEEN DATEADD(day, -200, CAST(GETDATE() AS DATE))
+                               AND DATEADD(day, -1, CAST(GETDATE() AS DATE))
+            AND NOT (ordered_at >= DATEADD(day, -150, CAST(GETDATE() AS DATE))
+                     AND ordered_at < DATEADD(day, -80, CAST(GETDATE() AS DATE)))
+        ), o AS (
+          SELECT DATETRUNC(month, ordered_at) AS mm, COUNT(*) AS n, SUM(amount) AS r
+          FROM f GROUP BY DATETRUNC(month, ordered_at)
+        ), p AS (
+          SELECT DATETRUNC(month, f.ordered_at) AS mm, COUNT(*) AS n
+          FROM public.payments p JOIN f ON f.order_id = p.order_id
+          GROUP BY DATETRUNC(month, f.ordered_at)
+        )
+        SELECT m.mm AS orders__ordered_at__month, COALESCE(o.n, 0) AS order_count,
+               o.r AS revenue, CAST(o.r AS FLOAT) / NULLIF(o.n, 0) AS average_order_value,
+               COALESCE(p.n, 0) AS payment_count
+        FROM m LEFT JOIN o ON o.mm = m.mm LEFT JOIN p ON p.mm = m.mm
+      oracle: |
+        WITH m (mm) AS (
+          SELECT CAST(TRUNC(TRUNC(CURRENT_DATE) - 200, 'MM') AS TIMESTAMP) FROM DUAL
+          UNION ALL
+          SELECT mm + INTERVAL '1' MONTH FROM m
+          WHERE mm + INTERVAL '1' MONTH <= TRUNC(CURRENT_DATE) - 1
+        ), f AS (
+          SELECT order_id, ordered_at, amount FROM public.orders
+          WHERE ordered_at BETWEEN TRUNC(CURRENT_DATE) - 200 AND TRUNC(CURRENT_DATE) - 1
+            AND NOT (ordered_at >= TRUNC(CURRENT_DATE) - 150
+                     AND ordered_at < TRUNC(CURRENT_DATE) - 80)
+        ), o AS (
+          SELECT CAST(TRUNC(ordered_at, 'MM') AS TIMESTAMP) AS mm, COUNT(*) AS n, SUM(amount) AS r
+          FROM f GROUP BY CAST(TRUNC(ordered_at, 'MM') AS TIMESTAMP)
+        ), p AS (
+          SELECT CAST(TRUNC(f.ordered_at, 'MM') AS TIMESTAMP) AS mm, COUNT(*) AS n
+          FROM public.payments p JOIN f ON f.order_id = p.order_id
+          GROUP BY CAST(TRUNC(f.ordered_at, 'MM') AS TIMESTAMP)
+        )
+        SELECT m.mm AS orders__ordered_at__month, COALESCE(o.n, 0) AS order_count,
+               o.r AS revenue, CAST(o.r AS BINARY_DOUBLE) / NULLIF(o.n, 0) AS average_order_value,
+               COALESCE(p.n, 0) AS payment_count
+        FROM m LEFT JOIN o ON o.mm = m.mm LEFT JOIN p ON p.mm = m.mm
+      databricks: |
+        WITH m AS (
+          SELECT explode(sequence(CAST(date_trunc('MONTH', date_sub(current_date(), 200)) AS TIMESTAMP),
+                                  CAST(date_sub(current_date(), 1) AS TIMESTAMP),
+                                  INTERVAL 1 MONTH)) AS mm
+        ), f AS (
+          SELECT order_id, ordered_at, amount FROM public.orders
+          WHERE ordered_at BETWEEN date_sub(current_date(), 200) AND date_sub(current_date(), 1)
+            AND NOT (ordered_at >= date_sub(current_date(), 150)
+                     AND ordered_at < date_sub(current_date(), 80))
+        ), o AS (
+          SELECT date_trunc('MONTH', ordered_at) AS mm, COUNT(*) AS n, SUM(amount) AS r
+          FROM f GROUP BY date_trunc('MONTH', ordered_at)
+        ), p AS (
+          SELECT date_trunc('MONTH', f.ordered_at) AS mm, COUNT(*) AS n
+          FROM public.payments p JOIN f ON f.order_id = p.order_id
+          GROUP BY date_trunc('MONTH', f.ordered_at)
+        )
+        SELECT m.mm AS orders__ordered_at__month, COALESCE(o.n, 0) AS order_count,
+               o.r AS revenue, CAST(o.r AS DOUBLE) / NULLIF(o.n, 0) AS average_order_value,
+               COALESCE(p.n, 0) AS payment_count
+        FROM m LEFT JOIN o ON o.mm = m.mm LEFT JOIN p ON p.mm = m.mm
+      trino: |
+        WITH m AS (
+          SELECT CAST(date_add('month', n, date_trunc('month', date_add('day', -200, current_date)))
+                      AS TIMESTAMP) AS mm
+          FROM UNNEST(sequence(0, 7)) AS t (n)
+          WHERE date_add('month', n, date_trunc('month', date_add('day', -200, current_date)))
+                <= date_add('day', -1, current_date)
+        ), f AS (
+          SELECT order_id, ordered_at, amount FROM public.orders
+          WHERE ordered_at BETWEEN date_add('day', -200, current_date)
+                               AND date_add('day', -1, current_date)
+            AND NOT (ordered_at >= date_add('day', -150, current_date)
+                     AND ordered_at < date_add('day', -80, current_date))
+        ), o AS (
+          SELECT date_trunc('month', ordered_at) AS mm, COUNT(*) AS n, SUM(amount) AS r
+          FROM f GROUP BY date_trunc('month', ordered_at)
+        ), p AS (
+          SELECT date_trunc('month', f.ordered_at) AS mm, COUNT(*) AS n
+          FROM public.payments p JOIN f ON f.order_id = p.order_id
+          GROUP BY date_trunc('month', f.ordered_at)
+        )
+        SELECT m.mm AS orders__ordered_at__month, COALESCE(o.n, 0) AS order_count,
+               o.r AS revenue, CAST(o.r AS DOUBLE) / NULLIF(o.n, 0) AS average_order_value,
+               COALESCE(p.n, 0) AS payment_count
+        FROM m LEFT JOIN o ON o.mm = m.mm LEFT JOIN p ON p.mm = m.mm
+
+  - id: A88
+    category: tempo
+    phase: 3
+    title: Periods with no facts are refused with a rolling window (first slice)
+    request:
+      metrics: [revenue_rolling_7_days]
+      dimensions: [orders.ordered_at__day]
+      filters:
+        - "{orders.ordered_at} >= CURRENT_DATE - INTERVAL '27' DAY"
+        - "{orders.ordered_at} < CURRENT_DATE"
+      fill_periods: true
+    expect_error: QueryError
+
+  - id: A89
+    category: tempo
+    phase: 3
+    title: Periods with no facts are refused without an upper bound on the date
+    request:
+      metrics: [order_count]
+      dimensions: [orders.ordered_at__day]
+      filters: ["{orders.ordered_at} >= CURRENT_DATE - INTERVAL '27' DAY"]
+      fill_periods: true
     expect_error: QueryError

@@ -30,6 +30,42 @@ class Entity(_Base):
     description: str | None = None
 
 
+FRESHNESS_UNITS = {"day": 1, "week": 7}
+
+
+def parse_freshness_age(text: str) -> int | None:
+    """The days of a freshness ``max_age`` of ``N days`` or ``N weeks`` (singular too; a week
+    is 7 days); None for anything else. Freshness is judged on local days (DEC-64)."""
+    match = re.fullmatch(r"\s*(\d{1,4})\s+(day|week)s?\s*", text or "", re.IGNORECASE)
+    if not match or int(match.group(1)) <= 0:
+        return None
+    return int(match.group(1)) * FRESHNESS_UNITS[match.group(2).lower()]
+
+
+class Freshness(_Base):
+    """How recent a model's data must be for the answers that read it (DEC-64)."""
+
+    max_age: str = Field(
+        description=(
+            "How old the latest day with rows may be, relative to the answer's `as_of`, such "
+            "as `1 day`, before the answer carries a `stale_data` warning. Days or weeks."
+        )
+    )
+
+    @model_validator(mode="after")
+    def _check_max_age(self) -> Freshness:
+        if parse_freshness_age(self.max_age) is None:
+            raise ValueError(
+                f"freshness.max_age `{self.max_age}` is not supported; use a whole number of "
+                "days or weeks, such as `1 day`"
+            )
+        return self
+
+    def max_age_days(self) -> int:
+        """``max_age`` in days."""
+        return parse_freshness_age(self.max_age) or 0
+
+
 class Dimension(_Base):
     name: Name
     type: Literal["categorical", "time", "number", "boolean"]
@@ -48,6 +84,16 @@ class Dimension(_Base):
             "date or a date and time without a time zone."
         ),
     )
+    freshness: Freshness | None = Field(
+        None,
+        description=(
+            "Time dimensions only, at most one per model: how recent the model's data must "
+            "be, such as `{max_age: 1 day}`. Every answer that reads the model then carries "
+            "`data_through` (the latest day with rows of the model under its own row filters "
+            "for the caller, not filters that reach it only through joins) and a `stale_data` "
+            "warning when that day is older than `max_age` (DEC-64)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _column_type_on_time(self) -> Dimension:
@@ -55,15 +101,28 @@ class Dimension(_Base):
             raise ValueError(
                 f"dimension `{self.name}`: `column_type` applies to time dimensions only"
             )
+        if self.freshness is not None:
+            if self.type != "time":
+                raise ValueError(
+                    f"dimension `{self.name}`: `freshness` applies to time dimensions only"
+                )
+            if self.sensitivity is not None:
+                raise ValueError(
+                    f"dimension `{self.name}`: `freshness` cannot be declared on "
+                    f"{self.sensitivity} data, whose range is never listed"
+                )
         return self
 
     @model_serializer(mode="wrap")
     def _omit_unset_column_type(self, handler) -> dict[str, Any]:
-        # Without a column type the dump (and so the model hash) stays as it was before
-        # DEC-57, so evidence and replay of existing models do not change.
+        # Without a column type or freshness the dump (and so the model hash) stays as it was
+        # before DEC-57 and DEC-64, so evidence and replay of existing models do not change.
         data = handler(self)
-        if self.column_type is None and isinstance(data, dict):
-            data.pop("column_type", None)
+        if isinstance(data, dict):
+            if self.column_type is None:
+                data.pop("column_type", None)
+            if self.freshness is None:
+                data.pop("freshness", None)
         return data
 
 
@@ -95,6 +154,20 @@ class SemanticModel(_Base):
     dimensions: list[Dimension] = []
     measures: list[Measure] = []
     row_filters: list[RowFilter] = []
+
+    @model_validator(mode="after")
+    def _one_freshness(self) -> SemanticModel:
+        declared = [d.name for d in self.dimensions if d.freshness is not None]
+        if len(declared) > 1:
+            raise ValueError(
+                f"model `{self.name}`: `freshness` is declared on {', '.join(declared)}; "
+                "declare it on one time dimension"
+            )
+        return self
+
+    def freshness_dimension(self) -> Dimension | None:
+        """The time dimension that declares the model's freshness (DEC-64), if any."""
+        return next((d for d in self.dimensions if d.freshness is not None), None)
 
 
 # The tolerance reconciliation uses when a metric declares none (DEC-39): equal up to float
@@ -358,39 +431,43 @@ def parse_month_window(text: str | None) -> int | None:
 # cumulative metric (DEC-21, DEC-22): sums and counts add up, minima and maxima take the
 # extreme. An average or a distinct count cannot be rebuilt from per-period values.
 WINDOW_AGGS = ("sum", "count", "min", "max")
-# Aggregations a rolling window recomputes over each window from the facts instead (DEC-49): a
-# customer seen on several days of the window counts once. Running totals still refuse them.
-RECOMPUTED_WINDOW_AGGS = ("count_distinct",)
+# Aggregations a rolling window recomputes over each window from the facts instead, with the
+# decision that made each one valid: a customer seen on several days of the window counts once
+# (DEC-49), and an average is the window's sum over its count of non-null values, never an
+# average of daily averages (DEC-60). Running totals still refuse them.
+RECOMPUTED_WINDOW_DECISIONS = {"count_distinct": "DEC-49", "avg": "DEC-60"}
+RECOMPUTED_WINDOW_AGGS = tuple(RECOMPUTED_WINDOW_DECISIONS)
 
 
 def window_agg_refusal(agg: str, in_months: bool = False) -> str | None:
     """Why a rolling window cannot run over a measure with this aggregation; None if it can.
     A window in months (DEC-59, ``in_months``) only combines monthly values, so it refuses a
-    distinct count too. Model validation and the planner give the same reason."""
+    distinct count and an average too. Model validation and the planner give the same reason."""
     if in_months and agg not in WINDOW_AGGS:
         return (
             f"a rolling window in months over a `{agg}` measure is not supported; "
             "it is combined from monthly values (use sum, count, min or max, or a window "
-            "in days or weeks for count_distinct)"
+            "in days or weeks for count_distinct or avg)"
         )
     if agg in WINDOW_AGGS or agg in RECOMPUTED_WINDOW_AGGS:
         return None
     return (
-        f"a rolling window over a `{agg}` measure is not supported; "
-        "it cannot be combined from daily values (use sum, count, count_distinct, min or max)"
+        f"a rolling window over a `{agg}` measure is not supported; it cannot be combined "
+        "from daily values (use sum, count, count_distinct, avg, min or max)"
     )
 
 
 def combined_window_refusal(agg: str) -> str | None:
     """Why a rolling window over a measure with this aggregation is not carried by the
     interchange formats (dbt, Cube, Power BI), which only translate windows combined from
-    daily values; None if it is. A `count_distinct` window runs in the engine (DEC-49), but
-    the imports and exports keep refusing it until their results are checked against it."""
+    daily values; None if it is. A `count_distinct` (DEC-49) or `avg` (DEC-60) window runs in
+    the engine, but the imports and exports keep refusing it until their results are checked
+    against it."""
     if agg in RECOMPUTED_WINDOW_AGGS:
         return (
             f"a rolling window over a `{agg}` measure is recomputed from the facts of each "
-            "window in Cosmos (DEC-49), and the interchange formats do not carry it until "
-            "their results are checked against the engine's"
+            f"window in Cosmos ({RECOMPUTED_WINDOW_DECISIONS[agg]}), and the interchange "
+            "formats do not carry it until their results are checked against the engine's"
         )
     return window_agg_refusal(agg)
 

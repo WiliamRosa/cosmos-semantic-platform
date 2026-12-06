@@ -41,12 +41,39 @@ It exits with 1 when a test fails or a report diverges.
 
 With a DuckDB file as the data source, run `cosmos check` while `cosmos serve` is stopped. DuckDB lets only one process open a file, and both commands open it. Server databases (Postgres, SQL Server, Databricks, Snowflake and the others) have no such limit. A case without an `expect` passes only when the numbers match. See [examples/ecommerce/reconciliations.yml](../examples/ecommerce/reconciliations.yml).
 
+## Get started
+
+The first page in the menu, **Get started**, is a checklist for a new deployment, such as one
+from the Azure Marketplace. Each step's state comes from the running server
+(`GET /v1/console/onboarding`), and each step still to do says what to run or where to read:
+
+| Step | Done when |
+| --- | --- |
+| Connect a data source | The default source in `connections.yml` has answered a query or a check run, or is an existing DuckDB file. The bundled demo file (`ecommerce.duckdb`) stays to do, with a pointer to `cosmos bootstrap` |
+| Load a semantic model | The model has at least one metric (with the number of models, metrics and rules) |
+| Set up sign-in | The server validates tokens from an identity provider (`COSMOS_OIDC_ISSUER`); development API keys and `--allow-anonymous` stay to do |
+| Get a first audited answer | The audit log has a successful answer (not available without `COSMOS_AUDIT_LOG`) |
+| Connect an AI agent | The audit log has a successful answer over MCP |
+| Record a check run | `COSMOS_RUNS_LOG` has a `cosmos check` run (not available without it) |
+| Give every metric an owner and a description | Every metric has both |
+
+The page never queries a data source: a probe could start a paid warehouse or lock a DuckDB
+file that `cosmos check` needs. It shows counts and yes or no only, never who asked what, and
+nothing about credentials except the identity mode and the issuer URL, which
+`/.well-known/oauth-protected-resource` already publishes. Any signed-in user can open it.
+
+Below the checklist, **Connect an agent** has copy-paste settings for Claude, VS Code with
+GitHub Copilot, Azure AI Foundry and REST, with this server's MCP and API addresses filled in
+and `<token>` where the credential goes. See [Connect agents](connect-agents.md).
+
 ## What each view answers
 
 | View | Question |
 | --- | --- |
+| Get started | What is set up, and what is the next step? A checklist from the server's state, and the settings to connect an agent |
 | Overview | Can we trust the numbers? Ownership, tests, metric health, the last check, 30 days of answers by agents and people |
 | Processes | What does this process depend on, and who owns each part? A graph from source systems to metrics and rules, colored by health |
+| Model map | What is in the model, and how does it fit together? Each data model as a box, each join as a line marked many → one, and the metrics, measures and rules of a model in a side panel |
 | Catalog | What does this metric or rule mean? Definition, formula, versions, reconciliations, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
 | Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope |
@@ -63,6 +90,12 @@ With a DuckDB file as the data source, run `cosmos check` while `cosmos serve` i
 | Get more room | Collapse the sidebar at its bottom; on a phone the menu opens as a drawer |
 
 Long lists are paged and can be sorted by any column. The catalog keeps its search, filters, sort and page in the address, so a link reproduces the same view and "Back" from a metric returns to it. Answers and check runs are paged by the server: `GET /v1/console/answers` and `GET /v1/console/runs` take `limit` (at most 500) and `offset`, and return `total`, so every answer in the audit log is reachable, not only the latest ones.
+
+## Model map
+
+The model map draws the semantic model the way a person new to it needs to see it first: each data model (`semantic_models` in the YAML) is a box and each join is a line from the "many" side to the "one" side, labelled with its cardinality (many orders belong to one customer). A box shows how many metrics, measures, dimensions and business rules the model holds, and icons mark personal or sensitive data and row filters. Its color is the worst health of what it feeds. Click a box to list, with their health, the metrics it feeds (those that read its measures, directly or through other metrics, so a metric that reads two models appears under both), its measures and the business rules bound to it. Each one links to its catalog page. A table under the drawing lists the same content, for screen readers and small screens.
+
+The page reads `GET /v1/console/model-map`, which needs the same credentials as the other console views. It returns metadata only, never a data value: per model the table, data source, owner, label from the glossary, dimension count, measures, metrics, rules and their health, `personal_data`, `sensitive_data` and `row_filters` as booleans. The row filter expressions (`row_filter_rules`) are shown to admins only. Joins carry `from`, `to`, `relationship` (`many_to_one`: the compiler infers a join from a foreign entity to a primary or unique key), the entity and the join keys.
 
 ## Open a reconciliation case
 

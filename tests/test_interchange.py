@@ -964,7 +964,7 @@ def test_ossie_export_same_numbers(graph, tmp_path, source, request):
     other = compile_project(back.project)
     resolver = _glossary_resolver(other)
     assert {"R17", "R18", "A22", "A24"} <= {c.id for c in REFERENCE}
-    assert len(REFERENCE) == 84
+    assert len(REFERENCE) == 93
     for case in REFERENCE:
         result = run_case(case, other, connector, resolver=resolver)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -1409,7 +1409,7 @@ def test_cube_export_same_numbers(graph, tmp_path, source, request):
     assert {"A08", "A09", "A29", "A30", "A34"} <= {c.id for c in cases}
     assert {"A35", "A36", "A37", "A49", "A50", "A51"} <= {c.id for c in cases}
     assert {"A66", "A67", "A68", "A69"} <= {c.id for c in cases}
-    assert len(cases) == 47
+    assert len(cases) == 55
     for case in cases:
         result = run_case(case, other, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -1421,7 +1421,7 @@ def test_cube_export_same_numbers(graph, tmp_path, source, request):
     # re-imported model too; A33 is the 30-day window of customers by segment.
     assert {"R17", "R18", "A08", "A09", "A32", "A33", "A39", "A40", "A41"} <= {c.id for c in cases}
     assert "A38" in {c.id for c in cases}
-    assert len(cases) == 72
+    assert len(cases) == 81
     for case in cases:
         result = run_case(case, governed, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -1507,7 +1507,7 @@ def test_cube_round_trip_keeps_labels_owners_and_data_source(graph, tmp_path, du
         Project.model_validate(_without_policies(back.project.model_dump(mode="json")))
     )
     cases = _cube_cases(project, policies=False, lost=CUBE_LOST)
-    assert len(cases) == 47
+    assert len(cases) == 55
     for case in cases:
         result = run_case(case, other, duckdb_connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -2170,7 +2170,13 @@ def test_cube_export_trailing_same_numbers(graph, tmp_path, source, request):
         ({"trailing": "2 week", "offset": "start"}, "sum", None, "does not end on the row's day"),
         ({"trailing": "7 day", "offset": "start"}, "sum", None, "does not end on the row's day"),
         ({"trailing": "7 day", "leading": "1 day"}, "sum", None, "does not end on the row's day"),
-        ({"trailing": "7 day"}, "avg", None, "of type `avg` cannot be combined"),
+        (
+            {"trailing": "7 day"},
+            "avg",
+            None,
+            "of type `avg` is recomputed from the facts of each window in Cosmos "
+            "(DEC-60), and the Cube import does not carry it",
+        ),
         (
             {"trailing": "7 day"},
             "count_distinct",
@@ -2277,9 +2283,9 @@ def test_cube_export_trailing_same_numbers(graph, tmp_path, source, request):
 def test_cube_import_trailing_windows(tmp_path, window, kind, metric, warning):
     """A trailing window in days ending at the bucket's end, over a measure whose daily values
     combine, is a Cosmos window in days and validates; one that does not end on the row's day,
-    or over an `avg` measure, is skipped with its base measure, as is one over a
-    `count_distinct` measure until Cube's numbers are checked against the engine's (DEC-49);
-    other units stay refused at query time."""
+    is skipped with its base measure, as is one over a `count_distinct` (DEC-49) or `avg`
+    (DEC-60) measure until Cube's numbers are checked against the engine's; other units stay
+    refused at query time."""
     doc = {
         "cubes": [
             {
@@ -3444,17 +3450,18 @@ def test_dbt_export_same_numbers(graph, tmp_path, source, request):
         c.id for c in cases
     }
     assert {"A66", "A67", "A68", "A69"} <= {c.id for c in cases}
-    assert len(cases) == 47
+    assert len(cases) == 55
     for case in cases:
         result = run_case(case, other, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
     # With the original policies put back, the queries that read the user pass too, and the
     # running totals are refused where the native model refuses them: month-to-date by quarter
-    # (A32), year-to-date by week (A39) and with a metric filter (A42).
+    # (A32) and year-to-date by week (A39). A running total with a metric filter (A42) passes
+    # since DEC-58.
     governed = compile_project(_with_policies(back.project, graph.project))
     cases = _cube_cases(graph.project, policies=True, lost=DBT_LOST)
     assert {"R17", "R18", "A32", "A33", "A38", "A39", "A40", "A41", "A42"} <= {c.id for c in cases}
-    assert len(cases) == 72
+    assert len(cases) == 81
     for case in cases:
         result = run_case(case, governed, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"

@@ -361,3 +361,35 @@ def test_query_takes_metric_filters_and_refuses_raw_sql(client):
     assert response.status_code == 400
     response = client.post("/v1/sql", headers={"X-API-Key": "dev-sul"}, json=body)
     assert response.status_code == 400
+
+
+def test_query_fills_periods_without_facts(client):
+    """DEC-72: `fill_periods` returns every day between the bounds; without it, only the days
+    with facts. A request without both bounds is a 400."""
+    body = {
+        "metrics": ["order_count"],
+        "dimensions": ["orders.ordered_at__day"],
+        "filters": [
+            "{orders.status} = 'canceled'",
+            "{orders.ordered_at} >= CURRENT_DATE - INTERVAL '27' DAY",
+            "{orders.ordered_at} < CURRENT_DATE",
+        ],
+    }
+    headers = {"X-API-Key": "dev-sul"}
+    plain = client.post("/v1/query", headers=headers, json=body)
+    assert plain.status_code == 200, plain.text
+    filled = client.post("/v1/query", headers=headers, json={**body, "fill_periods": True})
+    assert filled.status_code == 200, filled.text
+    rows = filled.json()["rows"]
+    assert len(rows) == 27
+    assert sum(r["order_count"] for r in rows) == sum(
+        r["order_count"] for r in plain.json()["rows"]
+    )
+    assert filled.json()["evidence"]["filled_periods"]["grain"] == "day"
+    assert filled.json()["evidence"]["request"]["fill_periods"] is True
+    assert "filled_periods" not in plain.json()["evidence"]
+    assert "fill_periods" not in plain.json()["evidence"]["request"]
+    body["filters"] = body["filters"][:2]
+    refused = client.post("/v1/query", headers=headers, json={**body, "fill_periods": True})
+    assert refused.status_code == 400
+    assert "both bounds" in refused.text

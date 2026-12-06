@@ -1,4 +1,4 @@
-"""Exporting to Databricks Unity Catalog metric views, first slice (DEC-42).
+"""Exporting to Databricks Unity Catalog metric views (DEC-42, DEC-73).
 
 Layout: one metric view per model that has measures, sourced on the model's table. Its
 ``joins`` are the model's many-to-one joins one step away (the ones the engine infers from
@@ -15,8 +15,16 @@ rather than with ``MEASURE()`` composition, so they work on every metric view ve
 What the export cannot express exactly is refused, unless the caller accepts the loss: running
 totals and rolling windows, offsets, metrics spanning models, and filters on another model, a
 time grain, a business rule or ``$user``. Row filters and sensitivity are not exported
-(governance stays in Cosmos), nor are dimensions reached through more than one join,
-descriptions, labels and owners; each one present is a warning.
+(governance stays in Cosmos), nor are dimensions reached through more than one join and
+owners; each one present is a warning.
+
+Metadata (DEC-73): the export writes metric view YAML version 1.1 by default, which carries a
+model's description as the view's ``comment``, a dimension's, measure's or metric's description
+as its ``comment``, a metric's label as its ``display_name``, and the labels of the glossary
+concepts that map to a dimension, measure or metric as its ``synonyms``. Only fields that are
+set are written, and the expressions are the same in both versions. ``yaml_version="0.1"``
+writes the first slice's YAML, for workspaces without 1.1, with descriptions and labels as a
+warning.
 
 Import (DEC-75, first slice): ``import_databricks`` reads metric view YAML, ``version`` 0.1 and
 1.1, one or more documents per file. Each view's ``source`` table becomes a model named after
@@ -65,8 +73,11 @@ from cosmos_semantic.spec import (
 )
 
 DIALECT = "databricks"
-# The metric view YAML version this export writes.
-VERSION = 0.1
+# The metric view YAML versions this export writes, and the default (DEC-73).
+EXPORT_VERSIONS = ("0.1", "1.1")
+DEFAULT_VERSION = "1.1"
+# Databricks takes at most this many synonyms per dimension or measure.
+MAX_SYNONYMS = 10
 # The name a metric view gives its own source in join conditions.
 SOURCE = "source"
 _LATER = ("business_rules", "glossary", "teams", "systems", "processes")
@@ -124,6 +135,7 @@ def export_databricks(
     catalog: str | None = None,
     allow_policy_loss: bool = False,
     allow_metric_loss: bool = False,
+    yaml_version: str = DEFAULT_VERSION,
 ) -> ExportResult:
     """Writes one Databricks metric view YAML document per model with measures, each after a
     comment naming its model. See ``metric_views``."""
@@ -132,6 +144,7 @@ def export_databricks(
         catalog=catalog,
         allow_policy_loss=allow_policy_loss,
         allow_metric_loss=allow_metric_loss,
+        yaml_version=yaml_version,
     )
     docs = [
         f"# Metric view for the model `{name}`\n"
@@ -147,19 +160,28 @@ def metric_views(
     catalog: str | None = None,
     allow_policy_loss: bool = False,
     allow_metric_loss: bool = False,
+    yaml_version: str = DEFAULT_VERSION,
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """The metric views (model name -> YAML document) and the warnings. Refuses, unless
     ``allow_policy_loss``, a project with row filters or sensitivity, and, unless
     ``allow_metric_loss``, one with metrics a metric view cannot carry here. ``catalog``
-    prefixes each two-part table name (``schema.table``)."""
+    prefixes each two-part table name (``schema.table``). ``yaml_version`` is ``1.1`` (with
+    comments, display names and synonyms) or ``0.1``."""
     from cosmos_semantic.compiler import compile_project
     from cosmos_semantic.errors import MetricLossError
 
+    yaml_version = str(yaml_version)
+    if yaml_version not in EXPORT_VERSIONS:
+        raise ValueError(
+            f"metric view YAML version `{yaml_version}` is not written (only "
+            f"{' and '.join(EXPORT_VERSIONS)})"
+        )
+    metadata = yaml_version != "0.1"
     graph = compile_project(project)  # only valid models are exported
     warnings: list[str] = []
     refuse_policy_loss(project, "Databricks", allow_policy_loss, warnings)
 
-    writer = _Writer(graph, warnings)
+    writer = _Writer(graph, warnings, metadata)
     if writer.lost and not allow_metric_loss:
         reasons = "; ".join(f"{k}: {v}" for k, v in writer.lost.items())
         raise MetricLossError(
@@ -169,7 +191,7 @@ def metric_views(
         )
     for name, reason in writer.lost.items():
         warnings.append(f"metrics.{name}: {reason}; it is not exported to Databricks")
-    views = writer.views(catalog)
+    views = writer.views(catalog, float(yaml_version))
 
     if project.user_context:
         warnings.append(
@@ -181,18 +203,32 @@ def metric_views(
             "timezone: not exported to Databricks; relative dates such as today follow the "
             f"warehouse session, not {project.timezone}"
         )
-    described = [
-        *(m.name for m in project.semantic_models if m.description or m.owner),
-        *(m.name for m in project.metrics if m.description or m.label or m.owner),
-    ]
-    if described:
-        warnings.append(
-            "descriptions, labels and owners: not exported to Databricks in this slice "
-            f"({len(described)} members have them)"
-        )
+    if metadata:
+        owned = [
+            *(m.name for m in project.semantic_models if m.owner),
+            *(m.name for m in project.metrics if m.owner),
+        ]
+        if owned:
+            warnings.append(
+                "owners: not exported to Databricks; a metric view has no owner field "
+                f"({len(owned)} members have them)"
+            )
+    else:
+        described = [
+            *(m.name for m in project.semantic_models if m.description or m.owner),
+            *(m.name for m in project.metrics if m.description or m.label or m.owner),
+        ]
+        if described:
+            warnings.append(
+                "descriptions, labels and owners: not exported to Databricks in this slice "
+                f"({len(described)} members have them)"
+            )
     for key in _LATER:
         items = getattr(project, key)
-        if items:
+        if key == "glossary" and metadata:
+            if items:
+                warnings.append(_glossary_warning(items, writer.synonym_concepts))
+        elif items:
             warnings.append(f"{key}: not exported to Databricks yet ({len(items)} in the project)")
     if project.custom_extensions:
         warnings.append(
@@ -205,9 +241,11 @@ def metric_views(
 class _Writer:
     """Builds each measure's aggregate expression and decides which view it goes on."""
 
-    def __init__(self, graph, warnings: list[str]) -> None:
+    def __init__(self, graph, warnings: list[str], metadata: bool = False) -> None:
         self.graph = graph
         self.warnings = warnings
+        self.metadata = metadata  # comments, display names and synonyms (version 1.1)
+        self.synonym_concepts: set[str] = set()  # glossary concepts written as synonyms
         self.lost: dict[str, str] = {}
         self.current = ""  # the metric being built, for the warnings of its filters
         # model -> measures written on its view, as (name, aggregate expression)
@@ -234,7 +272,7 @@ class _Writer:
 
     # -- views ------------------------------------------------------------------------------
 
-    def views(self, catalog: str | None) -> dict[str, dict[str, Any]]:
+    def views(self, catalog: str | None, version: float) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         partial: list[str] = []
         for node in self.graph.models.values():
@@ -242,7 +280,10 @@ class _Writer:
             if not measures:
                 continue
             table = _table(node.spec.table, catalog)
-            view: dict[str, Any] = {"version": VERSION, "source": table}
+            view: dict[str, Any] = {"version": version}
+            if self.metadata and node.spec.description:
+                view["comment"] = node.spec.description
+            view["source"] = table
             joins, dims = self._joins(node, catalog)
             for name in [table, *(j["source"] for j in joins)]:
                 if name.count(".") != 2 and name not in partial:
@@ -251,15 +292,16 @@ class _Writer:
                 view["joins"] = joins
             taken = {name for name, _ in measures}
             own = [
-                {"name": d.name, "expr": _sql(_own(d.expr or d.name))} for d in node.spec.dimensions
+                ({"name": d.name, "expr": _sql(_own(d.expr or d.name))}, (node.name, d))
+                for d in node.spec.dimensions
             ]
-            own_names = {d["name"] for d in own}
+            own_names = {d["name"] for d, _ in own}
             view["dimensions"] = []
-            for dim in [*own, *dims]:
+            for index, (dim, (model, spec)) in enumerate([*own, *dims]):
                 if dim["name"] in taken:
                     clash = (
                         "one of the model's own dimensions"
-                        if dim not in own and dim["name"] in own_names
+                        if index >= len(own) and dim["name"] in own_names
                         else "a measure"
                     )
                     self.warnings.append(
@@ -268,10 +310,30 @@ class _Writer:
                     )
                     continue
                 taken.add(dim["name"])
+                if self.metadata:
+                    dim |= self._metadata(
+                        f"semantic_models.{node.name}.dimensions.{dim['name']}",
+                        dim["name"],
+                        spec.description,
+                        None,
+                        [f"dimension:{model}.{spec.name}", f"dimension:{spec.name}"],
+                    )
                 view["dimensions"].append(dim)
             if not view["dimensions"]:
                 del view["dimensions"]
-            view["measures"] = [{"name": name, "expr": _sql(tree)} for name, tree in measures]
+            view["measures"] = []
+            for name, tree in measures:
+                measure = {"name": name, "expr": _sql(tree)}
+                if self.metadata:
+                    member = self.graph.metrics.get(name) or self.graph.measure(name)[1]
+                    measure |= self._metadata(
+                        f"semantic_models.{node.name}.measures.{name}",
+                        name,
+                        member.description,
+                        getattr(member, "label", None),
+                        [f"metric:{name}", f"measure:{name}"],
+                    )
+                view["measures"].append(measure)
             out[node.name] = view
         if partial:
             self.warnings.append(
@@ -281,14 +343,49 @@ class _Writer:
             )
         return out
 
+    def _metadata(
+        self, where: str, name: str, description: str | None, label: str | None, targets: list
+    ) -> dict[str, Any]:
+        """``comment``, ``display_name`` and ``synonyms`` of a dimension or measure, those set:
+        the synonyms are the labels, in every language, of the glossary concepts that map to
+        one of ``targets``, without repeats, the name and the display name."""
+        out: dict[str, Any] = {}
+        if description:
+            out["comment"] = description
+        if label:
+            out["display_name"] = label
+        seen = {name.lower(), (label or "").lower()}
+        synonyms: list[str] = []
+        for concept in self.graph.project.glossary:
+            if concept.maps_to not in targets:
+                continue
+            self.synonym_concepts.add(concept.concept)
+            labels = [
+                *concept.pref_label.values(),
+                *(text for texts in concept.alt_labels.values() for text in texts),
+            ]
+            for text in labels:
+                if text.strip() and text.lower() not in seen:
+                    seen.add(text.lower())
+                    synonyms.append(text)
+        if len(synonyms) > MAX_SYNONYMS:
+            self.warnings.append(
+                f"{where}: {len(synonyms)} glossary labels, and a metric view takes at most "
+                f"{MAX_SYNONYMS} synonyms; not exported: {', '.join(synonyms[MAX_SYNONYMS:])}"
+            )
+            synonyms = synonyms[:MAX_SYNONYMS]
+        if synonyms:
+            out["synonyms"] = synonyms
+        return out
+
     def _joins(
         self, node, catalog: str | None
-    ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    ) -> tuple[list[dict[str, Any]], list[tuple[dict[str, str], tuple[str, Any]]]]:
         """The one-step many-to-one joins whose target has dimensions, and those dimensions."""
         edges = self.graph.edges.get(node.name, [])
         targets = [e.target for e in edges]
         joins: list[dict[str, Any]] = []
-        dims: list[dict[str, str]] = []
+        dims: list[tuple[dict[str, str], tuple[str, Any]]] = []
         for edge in edges:
             where = f"semantic_models.{node.name}.entities.{edge.entity}"
             target = self.graph.models[edge.target].spec
@@ -312,10 +409,13 @@ class _Writer:
             joins.append({"name": edge.target, "source": source, "on": f"{local} = {remote}"})
             for dim in target.dimensions:
                 dims.append(
-                    {
-                        "name": f"{edge.target}_{dim.name}",
-                        "expr": _sql(qualify(dim.expr or dim.name, edge.target, DIALECT)),
-                    }
+                    (
+                        {
+                            "name": f"{edge.target}_{dim.name}",
+                            "expr": _sql(qualify(dim.expr or dim.name, edge.target, DIALECT)),
+                        },
+                        (edge.target, dim),
+                    )
                 )
         further = sorted(self.graph.reachable(node.name) - {node.name, *targets})
         if further:
@@ -432,6 +532,21 @@ class _Writer:
         return tree
 
 
+def _glossary_warning(concepts: list, written: set[str]) -> str:
+    rest = [c.concept for c in concepts if c.concept not in written]
+    text = (
+        f"glossary: the labels of {_plural(len(written), 'concept')} are exported as synonyms "
+        "of the dimensions and measures they map to; their definitions, broader and related "
+        "concepts are not exported to Databricks"
+    )
+    if rest:
+        text += (
+            f", nor {_plural(len(rest), 'concept')} that map to no exported dimension or "
+            f"measure ({', '.join(rest)})"
+        )
+    return text
+
+
 def _table(name: str, catalog: str | None) -> str:
     """The table as written, with ``catalog`` before a ``schema.table`` name."""
     return f"{catalog}.{name}" if catalog and name.count(".") == 1 else name
@@ -451,7 +566,7 @@ _NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
 _TABLE = re.compile(r"^`?[A-Za-z0-9_]+`?(\.`?[A-Za-z0-9_]+`?){0,2}$")
 _VIEW_KEYS = ("version", "source", "joins", "dimensions", "measures", "comment", "filter")
 _JOIN_KEYS = ("name", "source", "on", "using", "joins")
-_MEMBER_KEYS = ("name", "expr", "comment", "display_name")
+_MEMBER_KEYS = ("name", "expr", "comment", "display_name", "synonyms")
 _PLAIN = {exp.Sum: "sum", exp.Avg: "avg", exp.Min: "min", exp.Max: "max"}
 _PLAIN_TEXT = "a plain SUM, COUNT, COUNT(DISTINCT ...), AVG, MIN or MAX of one source column"
 
@@ -644,6 +759,13 @@ class _Reader:
             self.warnings.append(
                 f"{at}: `display_name` ({item['display_name']}) is not imported; Cosmos "
                 "dimensions have no label"
+            )
+        if item.get("synonyms"):
+            synonyms = item["synonyms"]
+            listed = ", ".join(map(str, synonyms)) if isinstance(synonyms, list) else synonyms
+            self.warnings.append(
+                f"{at}: `synonyms` ({listed}) are not imported; in Cosmos they are the "
+                "`alt_labels` of a glossary concept that maps to the member"
             )
 
     def _join(self, model: str, join: Any, aliases: dict[str, str | None], where: str) -> None:

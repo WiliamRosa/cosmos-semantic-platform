@@ -1,0 +1,29 @@
+semantic_models.customers.row_filters.by_region: not exported to Databricks; the Databricks model does not have this row-level security
+semantic_models.customers.dimensions.email: its sensitivity is not exported to Databricks; the Databricks model does not mark it as personal data
+semantic_models.customers.dimensions.tax_id: its sensitivity is not exported to Databricks; the Databricks model does not mark it as personal data
+semantic_models.customers.dimensions.health_plan: its sensitivity is not exported to Databricks; the Databricks model does not mark it as personal data
+metrics.customers_rolling_30_days: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
+metrics.collection_gap: it spans models (orders, payments), and a metric view aggregates one source table; the engine aggregates each model at its own grain; it is not exported to Databricks
+metrics.items_per_order: it spans models (order_items, orders), and a metric view aggregates one source table; the engine aggregates each model at its own grain; it is not exported to Databricks
+metrics.revenue_year_to_date: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
+metrics.revenue_month_to_date: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
+metrics.max_order_value_year_to_date: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
+metrics.revenue_rolling_7_days: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
+metrics.smallest_order_rolling_7_days: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
+metrics.revenue_rolling_3_months: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
+metrics.order_count_rolling_12_months: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
+metrics.largest_order_rolling_3_months: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
+metrics.revenue_prev_month: it reads an input at an earlier period (`offset`), which a metric view measure cannot express; it is not exported to Databricks
+metrics.revenue_mom_growth: it uses `revenue_prev_month`, which is not exported; it is not exported to Databricks
+metrics.revenue_yoy_growth: it reads an input at an earlier period (`offset`), which a metric view measure cannot express; it is not exported to Databricks
+metrics.order_count_7_days_earlier: it reads an input at an earlier period (`offset`), which a metric view measure cannot express; it is not exported to Databricks
+semantic_models.order_items: the dimensions of customers are reached through more than one join and are not exported (no nested joins in this slice)
+semantic_models.payments: the dimensions of customers are reached through more than one join and are not exported (no nested joins in this slice)
+user_context: region not exported to Databricks (only row filters use it)
+timezone: not exported to Databricks; relative dates such as today follow the warehouse session, not America/New_York
+descriptions, labels and owners: not exported to Databricks in this slice (26 members have them)
+business_rules: not exported to Databricks yet (3 in the project)
+glossary: not exported to Databricks yet (6 in the project)
+teams: not exported to Databricks yet (4 in the project)
+systems: not exported to Databricks yet (3 in the project)
+processes: not exported to Databricks yet (2 in the project)

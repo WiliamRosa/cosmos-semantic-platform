@@ -36,7 +36,7 @@ TIME_DIMENSIONS = ("ordered_at", "created_at", "last_order_at", "paid_at")
 # The reference queries the re-imported model answers as it comes in, and those it also answers
 # once its time dimensions are typed, as the import's warning asks.
 UNTYPED_CASES = ("R05", "R08", "A01", "A02", "A13", "A17", "A19", "A25", "A26", "A28")
-TYPED_CASES = (*UNTYPED_CASES, "R03", "R06", "R07", "A06", "A07")
+TYPED_CASES = (*UNTYPED_CASES, "R03", "R06", "R07", "A06", "A07", "A86")
 
 
 @pytest.fixture(scope="module")
@@ -44,8 +44,8 @@ def project():
     return load_project(EXAMPLE)
 
 
-def _round_trip(project: Project, tmp_path: Path):
-    exported = export_databricks(project, **LOSS_FLAGS)
+def _round_trip(project: Project, tmp_path: Path, version: str = "1.1"):
+    exported = export_databricks(project, yaml_version=version, **LOSS_FLAGS)
     path = tmp_path / "metric_views.yml"
     path.write_text(exported.text, encoding="utf-8")
     return import_model("databricks", path)
@@ -84,8 +84,24 @@ def _cases(back: Project, original: Project) -> list:
     ]
 
 
-def test_round_trip_structure(project, tmp_path):
-    back = _round_trip(project, tmp_path)
+VERSIONS = pytest.mark.parametrize("version", ["1.1", "0.1"])
+# The glossary labels the 1.1 export writes as synonyms of members the import reads.
+SYNONYMS = [
+    "views.customers.dimensions.region: `synonyms` (Customer region, Região do cliente, região) "
+    "are not imported; in Cosmos they are the `alt_labels` of a glossary concept that maps to "
+    "the member",
+    "views.orders.dimensions.customers_region: `synonyms` (Customer region, Região do cliente, "
+    "região, region) are not imported; in Cosmos they are the `alt_labels` of a glossary "
+    "concept that maps to the member",
+    "views.orders.measures.revenue: `synonyms` (Gross revenue, Receita bruta, faturamento "
+    "bruto, vendas, sales) are not imported; in Cosmos they are the `alt_labels` of a glossary "
+    "concept that maps to the member",
+]
+
+
+@VERSIONS
+def test_round_trip_structure(project, tmp_path, version):
+    back = _round_trip(project, tmp_path, version)
     models = {m.name: m for m in back.project.semantic_models}
     original = {m.name: m for m in project.semantic_models}
     # Every model with measures comes back from its view, and `sellers` from the joins.
@@ -119,6 +135,7 @@ def test_round_trip_structure(project, tmp_path):
         assert (back_measures[name].agg, back_measures[name].expr) == (measure.agg, measure.expr)
     assert back.project.metrics == []
     assert back.warnings == [
+        *(SYNONYMS if version == "1.1" else []),
         *(
             f"views.orders.measures.{name}: its expression is not a plain SUM, COUNT, "
             "COUNT(DISTINCT ...), AVG, MIN or MAX of one source column; skipped"
@@ -135,13 +152,66 @@ def test_round_trip_structure(project, tmp_path):
     compile_project(Project.model_validate(yaml.safe_load(dump_project(back.project))))
 
 
+def test_round_trip_metadata(project, tmp_path):
+    """Version 1.1 carries descriptions and labels: read back, the model, its dimensions
+    (a joined model's too) and its measures have them again, and a metric's label comes back
+    on a simple metric of the same name over a `<name>__base` measure (the numbers are
+    checked by `test_round_trip_same_numbers`); version 0.1 has none of them."""
+    data = project.model_dump(mode="json", exclude_none=True)
+    orders = next(m for m in data["semantic_models"] if m["name"] == "orders")
+    labelled = next(x for x in orders["measures"] if x["name"] == "buyers")
+    data["metrics"].append(
+        {
+            "name": "buyer_count",
+            "type": "simple",
+            "measure": "buyers",
+            "label": "Buyers",
+            "description": "Distinct customers who bought",
+        }
+    )
+    source = Project.model_validate(data)
+    back = _round_trip(source, tmp_path).project
+    models = {m.name: m for m in back.semantic_models}
+    for model in source.semantic_models:
+        if model.name in models:
+            assert models[model.name].description == (
+                model.description if model.name != "sellers" else None
+            )
+        for dim in model.dimensions:
+            got = next(d for d in models[model.name].dimensions if d.name == dim.name)
+            assert got.description == dim.description, (model.name, dim.name)
+    measures = {x.name: x for m in back.semantic_models for x in m.measures}
+    assert measures["order_count"].description == "Number of orders"
+    assert measures["buyers"].description == labelled["description"]
+    [metric] = back.metrics
+    assert metric.model_dump(exclude_none=True, exclude_defaults=True) == {
+        "name": "buyer_count",
+        "type": "simple",
+        "measure": "buyer_count__base",
+        "label": "Buyers",
+        "description": "Distinct customers who bought",
+    }
+    assert measures["buyer_count__base"].model_dump(exclude_none=True) == {
+        "name": "buyer_count__base",
+        "agg": "count_distinct",
+        "expr": "customer_id",
+    }
+    compile_project(back)
+    old = _round_trip(source, tmp_path, "0.1").project
+    assert all(m.description is None for m in old.semantic_models)
+    assert all(d.description is None for m in old.semantic_models for d in m.dimensions)
+    assert all(x.description is None for m in old.semantic_models for x in m.measures)
+    assert old.metrics == []
+
+
+@VERSIONS
 @pytest.mark.parametrize("source", SOURCES)
-def test_round_trip_same_numbers(project, tmp_path, source, request):
+def test_round_trip_same_numbers(project, tmp_path, source, request, version):
     """Exported to metric views and imported back, the model answers the reference queries
     it can carry with the hand-written SQL's numbers; with its time dimensions typed, also
     those by month, quarter, week and hour."""
     connector = request.getfixturevalue(source)
-    back = _round_trip(project, tmp_path).project
+    back = _round_trip(project, tmp_path, version).project
     graph = compile_project(back)
     cases = _cases(back, project)
     answered = [c for c in cases if run_case(c, graph, connector).status == "pass"]
@@ -313,7 +383,8 @@ def test_skips_what_it_cannot_carry(tmp_path):
         "dimensions that use them",
         "views.orders.joins.sellers: only `on: source.<column> = sellers.<column>` or `using` "
         "with one column is imported; join skipped",
-        "views.orders.dimensions.status: `synonyms` is not imported",
+        "views.orders.dimensions.status: `synonyms` (state) are not imported; in Cosmos they "
+        "are the `alt_labels` of a glossary concept that maps to the member",
         "views.orders.dimensions.customers_nation: `customers.nation.name` goes through a "
         "nested join; skipped",
         "views.orders.dimensions.seller_region: the join `sellers` was not imported; skipped",
