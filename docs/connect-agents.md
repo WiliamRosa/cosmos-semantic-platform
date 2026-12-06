@@ -122,9 +122,9 @@ tools to call, in which order, and what to cite:
 
 | Prompt | Arguments | What the agent does |
 | --- | --- | --- |
-| `why_did_it_change` | `metric`, `before`, `after` | `explain`, then `explain_change` for the two periods split by a few dimensions it picks from `list_members`, then presents the evidence: the split, the `query_id`s, and whether the contributions add up to the change |
-| `explain_a_number` | `metric` | `explain`, then `show_sql`, then the caveats: health, last reconciliation, failing rule tests, row filters |
-| `kpi_review` | `period` | For each governed metric, the value in `period` and in the previous period (using a derived metric with an offset when one matches), the change, the owner and the health, as a table |
+| `why_did_it_change` | `metric`, `before`, `after` | `explain`, then `explain_change` for the two periods split by a few dimensions it picks from `list_members`, then presents the evidence: the split, the `query_id`s, and whether the contributions add up to the change. `before` must end before `after` starts; when the periods differ in length, the agent is told to say so |
+| `explain_a_number` | `metric` | `explain`, then `show_sql`, then the caveats: health, last reconciliation, failing rule tests, row filters. For a metric that reads an earlier period or a window, the prompt names the time dimension and grain `show_sql` needs, such as `orders.ordered_at__month` |
+| `kpi_review` | `period` | For each governed metric, the value in `period` and in the previous period, filtered on `<model>.<time_dimension>__day` (`>=` the first day, `<=` the last) like `explain_change`, plus the derived metric with the matching offset when one exists (`1 month` for a month, `3 months` for a quarter, `12 months` for a year); the change, the owner and the health, as a table |
 
 `metric` is an exact metric (or measure) name of the loaded model, as `list_members` lists it.
 A period is `2026-10` (a month), `2026-Q3` (a quarter), `2026` (a year) or

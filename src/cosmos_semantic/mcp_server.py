@@ -19,6 +19,7 @@ from mcp_types import INVALID_PARAMS
 from pydantic import Field
 
 from cosmos_semantic.auth import Authenticator, AuthError
+from cosmos_semantic.compiler import SemanticGraph, metric_refs, metrics_under
 from cosmos_semantic.errors import CosmosError, QueryError
 from cosmos_semantic.evidence import engine_version
 from cosmos_semantic.planner import Filter, Principal, QueryRequest
@@ -32,6 +33,7 @@ from cosmos_semantic.service import (
     Period,
     SemanticService,
 )
+from cosmos_semantic.spec import CumulativeMetric, DerivedMetric, offset_grain_problem
 
 INSTRUCTIONS = """\
 Cosmos semantic layer. Before querying:
@@ -400,18 +402,57 @@ def _period(name: str, value: Any) -> tuple[dt.date, dt.date, str]:
 
 def _previous(start: dt.date, end: dt.date, kind: str) -> tuple[dt.date, dt.date]:
     """The period of the same kind (or length, for a range) right before ``start``."""
-    last = start - dt.timedelta(days=1)
-    if kind == "year":
-        return dt.date(last.year, 1, 1), last
-    if kind == "quarter":
-        return dt.date(last.year, last.month - 2, 1), last
-    if kind == "month":
-        return dt.date(last.year, last.month, 1), last
-    return last - (end - start), last
+    try:
+        last = start - dt.timedelta(days=1)
+        if kind == "year":
+            return dt.date(last.year, 1, 1), last
+        if kind == "quarter":
+            return dt.date(last.year, last.month - 2, 1), last
+        if kind == "month":
+            return dt.date(last.year, last.month, 1), last
+        return last - (end - start), last
+    except (OverflowError, ValueError):  # before year 1
+        raise _invalid("argument `period` has no previous period") from None
 
 
 def _span(start: dt.date, end: dt.date) -> str:
     return f'{{"start": "{start.isoformat()}", "end": "{end.isoformat()}"}}'
+
+
+# The query grain a request for a metric needs (DEC-18, DEC-27): a metric that reads an input
+# at an offset, or a cumulative metric, is refused without exactly one time dimension.
+_GRAINS = ("month", "day", "week", "quarter", "year")
+
+
+def _time_needed(graph: SemanticGraph, name: str) -> list[str]:
+    """The time dimensions (``model.dimension__grain``) a request for metric ``name`` can
+    group by, one of which it must; empty when it needs none."""
+    offsets: list[str] = []
+    day_grain = needed = False
+    owners: list[str] = []
+    for member in metrics_under(graph, name) or [name]:
+        metric = graph.metrics.get(member)
+        if isinstance(metric, DerivedMetric):
+            offsets += list(metric.offsets().values())
+        elif isinstance(metric, CumulativeMetric):
+            needed = True
+            day_grain = day_grain or bool(metric.window_days() or metric.grain_to_date)
+        refs = metric_refs(metric) if metric else [member]
+        owners += [graph.measure_owner[r] for r in refs if r in graph.measure_owner]
+    if not offsets and not needed:
+        return []
+    grains = ("day",) if day_grain else _GRAINS
+    grain = next(
+        (g for g in grains if all(offset_grain_problem(o, g) is None for o in offsets)), "day"
+    )
+    return sorted(
+        {
+            f"{owner}.{d.name}__{grain}"
+            for owner in owners
+            for d in graph.models[owner].dimensions.values()
+            if d.type == "time"
+        }
+    )
 
 
 METRIC_HELP = "Exact metric name, as `list_members` lists it, such as `revenue`."
@@ -446,9 +487,20 @@ def _register_prompts(
         name = _metric(service, metric)
         b_start, b_end, _ = _period("before", before)
         a_start, a_end, _ = _period("after", after)
+        if b_end >= a_start:
+            raise _invalid("argument `before` must end before `after` starts")
+        b_days, a_days = (b_end - b_start).days + 1, (a_end - a_start).days + 1
+        lengths = (
+            f"The periods differ in length ({b_days} days before, {a_days} days after): say "
+            "so when you present the change, since part of it comes from the length of the "
+            "periods.\n\n"
+            if b_days != a_days
+            else ""
+        )
         return (
             f"Explain why the metric `{name}` changed between {b_start} to {b_end} (before) "
             f"and {a_start} to {a_end} (after), both days included.\n\n"
+            f"{lengths}"
             f"1. Call `explain` with `name` `{name}` to read its definition, owner and "
             "health. `explain_change` only explains simple metrics over `sum` and `count` "
             "measures; for a ratio, explain its numerator and denominator instead.\n"
@@ -480,13 +532,22 @@ def _register_prompts(
     ) -> str:
         authenticated(ctx)
         name = _metric(service, metric)
+        times = _time_needed(service.engine.graph, name)
+        why = "it reads earlier periods or a window, so the request needs one time dimension"
+        if len(times) == 1:
+            dimensions = f' and `dimensions` ["{times[0]}"] ({why})'
+        elif times:
+            options = ", ".join(f"`{t}`" for t in times)
+            dimensions = f" and exactly one of {options} in `dimensions` ({why})"
+        else:
+            dimensions = ""
         return (
             f"Explain how the metric `{name}` is computed, for a business reader.\n\n"
             f"1. Call `explain` with `name` `{name}`: give its definition, formula, owner, "
             "source systems and the business rules it depends on.\n"
-            f'2. Call `show_sql` with `metrics` ["{name}"] and show the SQL the engine '
-            "generates (with the user's row filters already applied), explaining each part "
-            "in plain words.\n"
+            f'2. Call `show_sql` with `metrics` ["{name}"]{dimensions} and show the SQL the '
+            "engine generates (with the user's row filters already applied), explaining each "
+            "part in plain words.\n"
             "3. List the caveats: its `health` and the reasons when it is not `healthy`, "
             "`last_reconciled_at` when it is old or missing, rules whose tests fail, the row "
             "filters that apply to this user, and what the description or the rules leave "
@@ -512,19 +573,28 @@ def _register_prompts(
         start, end, kind = _period("period", period)
         p_start, p_end = _previous(start, end, kind)
         grain = {"year": "__year", "quarter": "__quarter", "month": "__month"}.get(kind)
-        grouping = f", grouped by the metric's time dimension at `{grain}` grain" if grain else ""
+        grouping = f", grouped by the same time dimension at `{grain}` grain" if grain else ""
+        offset = {"year": "12 months", "quarter": "3 months", "month": "1 month"}.get(kind)
+        offsets = (
+            f"A derived metric whose input has an `offset` of `{offset}` reads that input in "
+            "the previous period: when one exists for a metric, query it too, in the same "
+            "request, and check it against the previous period's value."
+            if offset
+            else "No offset matches a range of days; compare the two queries only."
+        )
         return (
             f"Prepare a KPI review of {start} to {end} compared with the previous period, "
             f"{p_start} to {p_end} (days included).\n\n"
             "1. Call `list_members` and take the governed metrics: the `metrics` entries "
             "whose `type` is not `measure`.\n"
-            "2. For each one, call `explain` for its owner, its health and whether a derived "
-            "metric reads it at an offset (an input with an `offset`, such as `1 month` or "
-            "`12 months`).\n"
-            "3. Query each metric for both periods, one `query` per period, filtered on the "
-            f"time dimension with `>=` the first day and `<=` the last day{grouping}. When a "
-            "derived metric with an offset matches the comparison (a previous-month metric "
-            "for a month), query it too and check it against the previous period's value.\n"
+            "2. For each one, call `explain` for its owner, its health, its time dimension "
+            "and whether a derived metric reads it at an offset (an input with an `offset`).\n"
+            "3. Query each metric for both periods, one `query` per period. Filter on the day "
+            "of the metric model's time dimension, `<model>.<time_dimension>__day`, never on "
+            "the time dimension itself (a timestamp at `<=` a day drops the rest of that "
+            'day): `{"dimension": "<model>.<time_dimension>__day", "op": ">=", "value": '
+            '"<first day>"}` and the same with `"<="` and the last day, the dates written as '
+            f"above{grouping}. {offsets}\n"
             "4. Present a table: metric, owner, value in the period, value in the previous "
             "period, absolute and relative change, health. Use only the numbers the tools "
             "returned; when a tool refuses a metric, leave its cells empty and say why.\n"

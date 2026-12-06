@@ -12,9 +12,12 @@ format or the API; such changes are listed under **Changed**.
 - MCP prompts, ready-made workflows for agent users (DEC-102). The MCP server lists three
   prompts, shown as slash commands by Claude Desktop and VS Code: `why_did_it_change(metric,
   before, after)` (`explain_change`, then the evidence), `explain_a_number(metric)` (`explain`,
-  `show_sql`, then the caveats) and `kpi_review(period)` (the governed metrics against the
-  previous period, with offsets where they match, and each one's owner). Periods are
-  `2026-10`, `2026-Q3`, `2026` or `2026-10-01..2026-10-15`. Prompts are text templates: they
+  `show_sql`, naming the time dimension a metric with an offset or a window needs, then the
+  caveats) and `kpi_review(period)` (the governed metrics against the previous period,
+  filtered on the time dimension's `__day` like `explain_change`, with the `1 month`,
+  `3 months` or `12 months` offset metrics where they exist, and each one's owner). Periods are
+  `2026-10`, `2026-Q3`, `2026` or `2026-10-01..2026-10-15`; `before` must end before `after`
+  starts, and periods of different lengths are flagged. Prompts are text templates: they
   carry no data, query nothing and grant nothing, and need the same credential as the tools.
   An argument longer than 200 characters, a name that is not a metric of the model, a period in
   another format, an unknown prompt or a missing argument is refused with an invalid-params

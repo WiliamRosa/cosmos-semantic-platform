@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import re
 
 import pytest
 from mcp import Client
@@ -451,13 +452,65 @@ def test_why_did_it_change_calls_explain_change_with_both_periods(server, monkey
     )
     assert '{"start": "2025-10-01", "end": "2025-12-31"}' in text
     assert '{"start": "2026-01-01", "end": "2026-01-15"}' in text
+    # Periods of different lengths: the agent must say so, the change reflects the length too.
+    assert "differ in length (92 days before, 15 days after)" in text
+    same = prompt_text(
+        server, "why_did_it_change", metric="revenue", before="2026-10", after="2026-12"
+    )
+    assert "differ in length" not in same
+
+
+def test_why_did_it_change_needs_before_to_end_before_after(server, monkeypatch):
+    monkeypatch.setenv("COSMOS_API_KEY", "agente-sul")
+    for before, after in [
+        ("2026-10", "2026-09"),
+        ("2026-10", "2026-10"),
+        ("2026-Q4", "2026-11"),
+        ("2026-10-01..2026-10-15", "2026-10-15..2026-10-31"),
+    ]:
+        error = prompt_error(
+            server, "why_did_it_change", metric="revenue", before=before, after=after
+        )
+        assert "`before` must end before `after` starts" in error.message
 
 
 def test_explain_a_number_chains_explain_and_show_sql(server, monkeypatch):
     monkeypatch.setenv("COSMOS_API_KEY", "agente-sul")
-    text = prompt_text(server, "explain_a_number", metric="revenue_mom_growth")
-    assert "`explain`" in text and "`show_sql`" in text and '["revenue_mom_growth"]' in text
+    text = prompt_text(server, "explain_a_number", metric="revenue")
+    assert "`explain`" in text and "`show_sql`" in text and '["revenue"]' in text
     assert "caveats" in text and "health" in text
+    assert "`dimensions`" not in text  # a plain metric needs no time dimension
+
+
+def _show_sql_as_instructed(server, metric: str) -> dict:
+    """Call `show_sql` with the arguments the `explain_a_number` prompt tells the agent."""
+    text = prompt_text(server, "explain_a_number", metric=metric)
+    dimensions = re.search(r'`dimensions` \["([^"]+)"\]', text)
+    options = re.findall(r"`([a-z_]+\.[a-z_]+__[a-z]+)`", text)
+    arguments = {"metrics": [metric]}
+    if dimensions:
+        arguments["dimensions"] = [dimensions[1]]
+    elif options:
+        arguments["dimensions"] = [options[0]]
+    return call(server, "show_sql", **arguments)
+
+
+def test_explain_a_number_names_the_time_dimension_offsets_and_windows_need(server, monkeypatch):
+    monkeypatch.setenv("COSMOS_API_KEY", "agente-sul")
+    text = prompt_text(server, "explain_a_number", metric="revenue_mom_growth")
+    assert '`dimensions` ["orders.ordered_at__month"]' in text
+    result = _show_sql_as_instructed(server, "revenue_mom_growth")
+    assert "error" not in result, result
+    assert result["sql"]
+    seven_days = prompt_text(server, "explain_a_number", metric="order_count_7_days_earlier")
+    assert '["orders.ordered_at__day"]' in seven_days or '__week"]' in seven_days
+
+
+def test_show_sql_works_as_explain_a_number_instructs_for_every_metric(server, graph, monkeypatch):
+    monkeypatch.setenv("COSMOS_API_KEY", "agente-sul")
+    for metric in graph.metrics:
+        result = _show_sql_as_instructed(server, metric)
+        assert "error" not in result, (metric, result)
 
 
 def test_kpi_review_compares_with_the_previous_period(server, monkeypatch):
@@ -468,11 +521,49 @@ def test_kpi_review_compares_with_the_previous_period(server, monkeypatch):
         "2024": ("2024-01-01 to 2024-12-31", "2023-01-01 to 2023-12-31", "__year"),
         "2026-03-01..2026-03-10": ("2026-03-01 to 2026-03-10", "2026-02-19 to 2026-02-28", None),
     }
+    offsets = {"2026-01": "1 month", "2026-Q1": "3 months", "2024": "12 months"}
     for period, (current, previous, grain) in cases.items():
         text = prompt_text(server, "kpi_review", period=period)
         assert f"{current} compared with the previous period, {previous}" in text
         assert "owner" in text and "offset" in text and "`list_members`" in text
-        assert (grain in text) if grain else ("grain" not in text)
+        assert (grain in text) if grain else ("grouped by" not in text)
+        # A timestamp filtered at `<=` a day drops the rest of that day: filter on `__day`.
+        assert '"dimension": "<model>.<time_dimension>__day", "op": ">="' in text
+        assert '"<="' in text
+        if period in offsets:
+            assert f"`offset` of `{offsets[period]}`" in text
+        else:
+            assert "No offset matches" in text
+
+
+def test_kpi_review_day_filters_give_the_whole_last_day(server, monkeypatch):
+    """The filters the prompt prescribes, on `orders.ordered_at__day`, keep the last day whole:
+    the same total as the month grouped by `__month`."""
+    monkeypatch.setenv("COSMOS_API_KEY", "agente-sul")
+    monthly = call(server, "query", metrics=["revenue"], dimensions=["orders.ordered_at__month"])
+    rows = [r for r in monthly["rows"] if r["revenue"]]
+    assert len(rows) >= 2, monthly
+    row = rows[-2]  # a whole month
+    first = dt.date.fromisoformat(str(row["orders__ordered_at__month"])[:10])
+    last = (first + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
+    text = prompt_text(server, "kpi_review", period=first.strftime("%Y-%m"))
+    assert f"{first} to {last} compared" in text and "<model>.<time_dimension>__day" in text
+    by_day = call(
+        server,
+        "query",
+        metrics=["revenue"],
+        filters=[
+            {"dimension": "orders.ordered_at__day", "op": ">=", "value": first.isoformat()},
+            {"dimension": "orders.ordered_at__day", "op": "<=", "value": last.isoformat()},
+        ],
+    )
+    assert by_day["rows"][0]["revenue"] == pytest.approx(row["revenue"])
+
+
+def test_kpi_review_before_year_one_is_invalid(server, monkeypatch):
+    monkeypatch.setenv("COSMOS_API_KEY", "agente-sul")
+    for period in ("0001", "0001-Q1", "0001-01", "0001-01-01..0001-01-05"):
+        assert "no previous period" in prompt_error(server, "kpi_review", period=period).message
 
 
 def test_prompt_errors_are_invalid_params(server, monkeypatch):
