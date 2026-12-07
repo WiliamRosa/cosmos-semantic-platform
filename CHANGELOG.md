@@ -9,6 +9,18 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos import databricks`, second slice (DEC-86): an aggregate over an expression of the
+  view's own columns (`SUM(quantity * unit_price)`, `SUM(CASE WHEN status = 'completed' THEN
+  amount END)`) becomes a measure with that `expr`, and `MEASURE(a) / MEASURE(b)` a ratio
+  metric, other arithmetic of `MEASURE()` references and numbers a derived metric (in any order
+  in the view, a label from `display_name`). Expressions are translated only when they mean the
+  same on every database: columns, numbers, strings, `+ - *`, `CASE`, `IF`, `COALESCE`, `ABS`,
+  and comparisons, `IN`, `IS NULL`, `AND`, `OR`, `NOT` as conditions; division, casts and other
+  functions inside an aggregate, window measures, `FILTER` clauses, joined tables' columns and
+  inline arithmetic of aggregates stay skipped with a warning that names them. The e-commerce
+  export now reads back with `item_revenue` and `completed_revenue`, and a test checks the
+  imported measures and metrics against hand-written SQL on data with NULLs and a zero
+  denominator. See [docs/interoperability.md](docs/interoperability.md#importing-databricks-metric-views).
 - MCP prompts, ready-made workflows for agent users (DEC-102). The MCP server lists three
   prompts, shown as slash commands by Claude Desktop and VS Code: `why_did_it_change(metric,
   before, after)` (`explain_change`, then the evidence), `explain_a_number(metric)` (`explain`,

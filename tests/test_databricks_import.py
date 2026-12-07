@@ -1,20 +1,24 @@
-"""Import of Databricks metric views (DEC-75, first slice): the e-commerce export read back,
-answering the reference queries it can carry with the hand-written SQL's numbers, and each
-shape the import skips named in a warning."""
+"""Import of Databricks metric views (DEC-75, DEC-86): the e-commerce export read back,
+answering the reference queries it can carry with the hand-written SQL's numbers; aggregates
+over expressions and measures over measures checked against hand-written SQL; and each shape
+the import skips named in a warning."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
 import yaml
 from typer.testing import CliRunner
 
+from cosmos_semantic import demo_data
 from cosmos_semantic.cli import app
 from cosmos_semantic.compiler import compile_project
 from cosmos_semantic.interchange import dump_project, import_model
 from cosmos_semantic.interchange.databricks import export_databricks
 from cosmos_semantic.loader import load_project
+from cosmos_semantic.planner import Planner, QueryRequest
 from cosmos_semantic.reference import load_cases, run_case
 from cosmos_semantic.spec import Project
 
@@ -23,10 +27,9 @@ from .test_interchange import SOURCES, _uses_rule
 
 LOSS_FLAGS = {"allow_policy_loss": True, "allow_metric_loss": True}
 REFERENCE = load_cases(CASES) + load_cases(CASES.with_name("queries_advanced.yml"))
-# Measures the export writes with an expression that is not a plain aggregate of a column:
-# filtered, ratio and derived metrics, and a measure over an expression.
+# Measures the export writes inline, as arithmetic of aggregates rather than with `MEASURE()`:
+# ratio and derived metrics.
 NOT_PLAIN = (
-    "completed_revenue",
     "average_order_value",
     "net_revenue",
     "discount_rate",
@@ -35,8 +38,23 @@ NOT_PLAIN = (
 TIME_DIMENSIONS = ("ordered_at", "created_at", "last_order_at", "paid_at")
 # The reference queries the re-imported model answers as it comes in, and those it also answers
 # once its time dimensions are typed, as the import's warning asks.
-UNTYPED_CASES = ("R05", "R08", "A01", "A02", "A13", "A17", "A19", "A25", "A26", "A28")
-TYPED_CASES = (*UNTYPED_CASES, "R03", "R06", "R07", "A06", "A07", "A86")
+# `item_revenue` (R02, A14, A16) and `completed_revenue` (R14, A21) come back with DEC-86.
+UNTYPED_CASES = (
+    "R02",
+    "R05",
+    "R08",
+    "A01",
+    "A02",
+    "A13",
+    "A14",
+    "A16",
+    "A17",
+    "A19",
+    "A25",
+    "A26",
+    "A28",
+)
+TYPED_CASES = (*UNTYPED_CASES, "R03", "R06", "R07", "R14", "A06", "A07", "A21", "A86")
 
 
 @pytest.fixture(scope="module")
@@ -126,23 +144,27 @@ def test_round_trip_structure(project, tmp_path, version):
         assert [d.type for d in models[name].dimensions] == [
             "boolean" if d.type == "boolean" else "categorical" for d in model.dimensions
         ]
-    # Every plain measure comes back with its aggregation and column (AVG without the CAST the
-    # export adds); `item_revenue` (`quantity * unit_price`) is not a column.
+    # Every measure comes back with its aggregation and expression (AVG without the CAST the
+    # export adds), `item_revenue` (`quantity * unit_price`) too (DEC-86); the filtered metric
+    # `completed_revenue` comes back as a measure over the CASE the export writes.
     back_measures = {x.name: x for m in models.values() for x in m.measures}
-    plain = {x.name: x for m in original.values() for x in m.measures if x.name != "item_revenue"}
-    assert set(back_measures) == set(plain)
-    for name, measure in plain.items():
+    measures = {x.name: x for m in original.values() for x in m.measures}
+    assert set(back_measures) == {*measures, "completed_revenue"}
+    for name, measure in measures.items():
         assert (back_measures[name].agg, back_measures[name].expr) == (measure.agg, measure.expr)
+    assert (back_measures["completed_revenue"].agg, back_measures["completed_revenue"].expr) == (
+        "sum",
+        "CASE WHEN status = 'completed' THEN amount END",
+    )
     assert back.project.metrics == []
     assert back.warnings == [
         *(SYNONYMS if version == "1.1" else []),
         *(
-            f"views.orders.measures.{name}: its expression is not a plain SUM, COUNT, "
-            "COUNT(DISTINCT ...), AVG, MIN or MAX of one source column; skipped"
+            f"views.orders.measures.{name}: its expression is not one SUM, COUNT, "
+            "COUNT(DISTINCT ...), AVG, MIN or MAX of the source's columns, nor arithmetic of "
+            "MEASURE() references; skipped"
             for name in NOT_PLAIN
         ),
-        "views.order_items.measures.item_revenue: its expression is not a plain SUM, COUNT, "
-        "COUNT(DISTINCT ...), AVG, MIN or MAX of one source column; skipped",
         "dimensions: metric views do not declare types, so the 17 dimensions are imported as "
         "categorical (boolean for a comparison); set `type: time` (or number, boolean) where it "
         "applies, so time "
@@ -340,11 +362,21 @@ def test_skips_what_it_cannot_carry(tmp_path):
                 {"name": "revenue", "expr": "SUM(source.amount)"},
                 {"name": "completed", "expr": "SUM(amount) FILTER (WHERE status = 'done')"},
                 {"name": "running", "expr": "SUM(amount)", "window": [{"order": "day"}]},
-                {"name": "share", "expr": "MEASURE(revenue) / 2"},
+                # `completed` is skipped, so a measure over it is too (DEC-86).
+                {"name": "share", "expr": "MEASURE(revenue) / MEASURE(completed)"},
                 {"name": "doubled", "expr": "revenue * 2"},
+                {"name": "rounded", "expr": "ROUND(MEASURE(revenue), 2)"},
+                {"name": "on_column", "expr": "MEASURE(revenue) / SUM(amount)"},
+                {"name": "self_ref", "expr": "MEASURE(self_ref) + 1"},
                 {"name": "ranked", "expr": "SUM(amount) OVER (PARTITION BY status)"},
                 {"name": "customer_total", "expr": "SUM(customers.credit)"},
                 {"name": "net", "expr": "SUM(amount - discount)"},
+                # Division, casts, other functions and a bare predicate are not translated.
+                {"name": "per_unit", "expr": "SUM(amount / quantity)"},
+                {"name": "as_int", "expr": "SUM(CAST(amount AS INT))"},
+                {"name": "upper_count", "expr": "COUNT(DISTINCT UPPER(region))"},
+                {"name": "flagged", "expr": "SUM(amount > 0)"},
+                {"name": "constant", "expr": "SUM(2)"},
                 {"name": "pairs", "expr": "COUNT(DISTINCT customer_id, seller_id)"},
                 {"name": "star_count", "expr": "COUNT(source.*)"},
                 {"name": "star_max", "expr": "MAX(source.*)"},
@@ -371,9 +403,14 @@ def test_skips_what_it_cannot_carry(tmp_path):
     assert [d.name for d in models["orders"].dimensions] == ["status", "discount"]
     assert models["payments"].measures == []
     assert [d.name for d in models["payments"].dimensions] == ["method"]
-    plain = (
-        "its expression is not a plain SUM, COUNT, COUNT(DISTINCT ...), AVG, MIN or MAX of one "
-        "source column; skipped"
+    assert result.project.metrics == []
+    unsafe = (
+        "is not imported in an aggregate (only the source's columns, numbers, strings, + - *, "
+        "CASE, IF, COALESCE, ABS, and comparisons as conditions); skipped"
+    )
+    combined = (
+        "in a measure over other measures is not imported (only `MEASURE(<name>)`, numbers, "
+        "parentheses and + - * /); skipped"
     )
     assert result.warnings == [
         "views.yml#3: `source` is not a table name (a SQL query is not imported); view skipped",
@@ -394,23 +431,36 @@ def test_skips_what_it_cannot_carry(tmp_path):
         "views.orders.measures.completed: a `FILTER` clause has no Cosmos measure (write it as "
         "a metric filter); skipped",
         "views.orders.measures.running: a window measure (`window`) has no Cosmos measure; skipped",
-        "views.orders.measures.share: it refers to other measures, which this slice does not "
-        "import; skipped",
-        "views.orders.measures.doubled: it refers to other measures, which this slice does not "
-        "import; skipped",
+        "views.orders.measures.doubled: it refers to other measures by name; only "
+        "`MEASURE(<name>)` is imported; skipped",
         "views.orders.measures.ranked: a window function has no Cosmos measure; skipped",
         "views.orders.measures.customer_total: it aggregates a joined table's column; a measure "
         "aggregates its own model; skipped",
-        f"views.orders.measures.net: {plain}",
-        f"views.orders.measures.pairs: {plain}",
-        f"views.orders.measures.star_count: {plain}",
-        f"views.orders.measures.star_max: {plain}",
-        f"views.orders.measures.star_sum: {plain}",
+        "views.orders.measures.net: it uses `discount`, which is also the name of a dimension "
+        "of the view with another expression, so it may mean that dimension rather than the "
+        "column; skipped",
+        f"views.orders.measures.per_unit: `amount / quantity` {unsafe}",
+        f"views.orders.measures.as_int: `CAST(amount AS INT)` {unsafe}",
+        f"views.orders.measures.upper_count: `UPPER(region)` {unsafe}",
+        f"views.orders.measures.flagged: `amount > 0` {unsafe}",
+        "views.orders.measures.constant: it aggregates no column of the source; skipped",
+        "views.orders.measures.pairs: `COUNT(DISTINCT ...)` of more than one expression has no "
+        "Cosmos measure; skipped",
+        f"views.orders.measures.star_count: `source.*` {unsafe}",
+        f"views.orders.measures.star_max: `source.*` {unsafe}",
+        f"views.orders.measures.star_sum: `source.*` {unsafe}",
         "views.orders.measures.avg_float: AVG over a cast to FLOAT, not DOUBLE, would not "
         "average as the planner does; skipped",
         "views.orders.measures.discounts: it aggregates `discount`, which is also the name of a "
         "dimension of the view with another expression, so it may mean that dimension rather "
         "than the column; skipped",
+        # The measures over other measures come after the aggregates they refer to.
+        "views.orders.measures.share: it refers to the measure `completed`, which was not "
+        "imported; skipped",
+        f"views.orders.measures.rounded: `ROUND(MEASURE(revenue), 2)` {combined}",
+        f"views.orders.measures.on_column: `SUM(amount)` {combined}",
+        "views.orders.measures.self_ref: it refers to the measure `self_ref`, which was not "
+        "imported; skipped",
         "views.payments: the view's `filter` (status = 'paid') has no model equivalent; its "
         "measures (paid) are skipped, since without it they would aggregate other rows",
         "dimensions: metric views do not declare types, so the 3 dimensions are imported as "
@@ -429,7 +479,208 @@ def test_cli_import_databricks(project, tmp_path):
     out = tmp_path / "semantic" / "databricks.yml"
     result = CliRunner().invoke(app, ["import", "databricks", str(source.parent), "-o", str(out)])
     assert result.exit_code == 0, result.output
-    assert "warning: views.order_items.measures.item_revenue: its expression" in result.output
+    assert "warning: views.orders.measures.net_revenue: its expression" in result.output
     assert "imported into" in result.output and "6 models, 0 metrics" in result.output
     back = Project.model_validate(yaml.safe_load(out.read_text(encoding="utf-8")))
     assert {m.name for m in back.semantic_models} == {m.name for m in project.semantic_models}
+
+
+# -- DEC-86: aggregates over expressions, and measures over measures -------------------------
+
+EXPR_TABLE = "public.dbx_expr_items"
+# (category, status, quantity, unit_price, discount), with NULLs in every numeric column and a
+# category (`c`) whose item revenue is 0, so a ratio over it divides by zero.
+EXPR_ROWS = [
+    ("a", "completed", 2, 10.0, 1.0),
+    ("a", "pending", None, 5.0, 2.0),
+    ("a", "completed", 3, None, None),
+    ("a", "shipped", 1, 4.0, None),
+    ("b", "completed", 1, 2.5, None),
+    ("b", "pending", 4, 1.5, 0.5),
+    ("c", "pending", 0, 7.0, None),
+    ("c", "completed", None, None, None),
+]
+EXPR_VIEW = {
+    "version": 1.1,
+    "source": EXPR_TABLE,
+    "dimensions": [{"name": "category", "expr": "category"}],
+    "measures": [
+        # A measure over measures may come before the ones it refers to, and refer to another
+        # measure over measures.
+        {"name": "share_pct", "expr": "MEASURE(completed_share) * 100"},
+        {
+            "name": "completed_share",
+            "expr": "MEASURE(completed_revenue) / MEASURE(item_revenue)",
+            "display_name": "Completed share",
+            "comment": "Completed revenue over item revenue",
+        },
+        {"name": "item_revenue", "expr": "SUM(source.quantity * source.unit_price)"},
+        {"name": "net_revenue", "expr": "SUM(quantity * unit_price - COALESCE(discount, 0))"},
+        {
+            "name": "completed_revenue",
+            "expr": "SUM(CASE WHEN status = 'completed' THEN quantity * unit_price END)",
+        },
+        {"name": "pending_quantity", "expr": "SUM(IF(status = 'pending', quantity, 0))"},
+        {"name": "big_lines", "expr": "COUNT(CASE WHEN quantity >= 3 THEN 1 END)"},
+        {"name": "avg_line", "expr": "AVG(CAST(quantity * unit_price AS DOUBLE))"},
+        {"name": "max_gap", "expr": "MAX(ABS(quantity - 3))"},
+        {
+            "name": "done_categories",
+            "expr": "COUNT(DISTINCT CASE WHEN status IN ('completed', 'shipped') "
+            "AND NOT (unit_price IS NULL) THEN category END)",
+        },
+        {"name": "lines", "expr": "COUNT(*)"},
+        {
+            "name": "discount_per_line",
+            "expr": "(MEASURE(item_revenue) - MEASURE(net_revenue)) * 100 / MEASURE(lines)",
+        },
+    ],
+}
+# The hand-written SQL of each measure, as the metric view computes it.
+EXPR_SQL = {
+    "item_revenue": "SUM(quantity * unit_price)",
+    "net_revenue": "SUM(quantity * unit_price - COALESCE(discount, 0))",
+    "completed_revenue": "SUM(CASE WHEN status = 'completed' THEN quantity * unit_price END)",
+    "pending_quantity": "SUM(CASE WHEN status = 'pending' THEN quantity ELSE 0 END)",
+    "big_lines": "COUNT(CASE WHEN quantity >= 3 THEN 1 END)",
+    "avg_line": "AVG(quantity * unit_price)",
+    "max_gap": "MAX(ABS(quantity - 3))",
+    "done_categories": "COUNT(DISTINCT CASE WHEN status IN ('completed', 'shipped') "
+    "AND unit_price IS NOT NULL THEN category END)",
+    "lines": "COUNT(*)",
+    "completed_share": "SUM(CASE WHEN status = 'completed' THEN quantity * unit_price END) "
+    "/ NULLIF(SUM(quantity * unit_price), 0)",
+    "share_pct": "SUM(CASE WHEN status = 'completed' THEN quantity * unit_price END) "
+    "/ NULLIF(SUM(quantity * unit_price), 0) * 100",
+    "discount_per_line": "(SUM(quantity * unit_price) - SUM(quantity * unit_price - "
+    "COALESCE(discount, 0))) * 100 / NULLIF(COUNT(*), 0)",
+}
+
+
+def test_imports_expressions_and_measures_over_measures(tmp_path):
+    result = import_model("databricks", _write(tmp_path, EXPR_VIEW))
+    [model] = result.project.semantic_models
+    assert [m.model_dump(exclude_none=True) for m in model.measures] == [
+        {"name": "item_revenue", "agg": "sum", "expr": "quantity * unit_price"},
+        {
+            "name": "net_revenue",
+            "agg": "sum",
+            "expr": "quantity * unit_price - COALESCE(discount, 0)",
+        },
+        {
+            "name": "completed_revenue",
+            "agg": "sum",
+            "expr": "CASE WHEN status = 'completed' THEN quantity * unit_price END",
+        },
+        {
+            "name": "pending_quantity",
+            "agg": "sum",
+            "expr": "CASE WHEN status = 'pending' THEN quantity ELSE 0 END",
+        },
+        {"name": "big_lines", "agg": "count", "expr": "CASE WHEN quantity >= 3 THEN 1 END"},
+        {"name": "avg_line", "agg": "avg", "expr": "quantity * unit_price"},
+        {"name": "max_gap", "agg": "max", "expr": "ABS(quantity - 3)"},
+        {
+            "name": "done_categories",
+            "agg": "count_distinct",
+            "expr": "CASE WHEN status IN ('completed', 'shipped') AND NOT (unit_price IS NULL) "
+            "THEN category END",
+        },
+        {"name": "lines", "agg": "count"},
+    ]
+    metrics = [
+        m.model_dump(exclude_none=True, exclude_defaults=True) for m in result.project.metrics
+    ]
+    assert metrics == [
+        {
+            "name": "completed_share",
+            "type": "ratio",
+            "numerator": "completed_revenue",
+            "denominator": "item_revenue",
+            "label": "Completed share",
+            "description": "Completed revenue over item revenue",
+        },
+        {
+            "name": "discount_per_line",
+            "type": "derived",
+            "expr": "({item_revenue} - {net_revenue}) * 100 / {lines}",
+        },
+        {"name": "share_pct", "type": "derived", "expr": "{completed_share} * 100"},
+    ]
+    assert result.warnings == [
+        "dimensions: metric views do not declare types, so the 1 dimensions are imported as "
+        "categorical (boolean for a comparison); set `type: time` (or number, boolean) where it "
+        "applies, so time dimensions can be queried by grain (`__month`)",
+    ]
+    compile_project(result.project)
+
+
+def _number(value):
+    return None if value is None else round(float(value), 6)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_imported_expressions_match_hand_written_sql(source, request, tmp_path):
+    """The measures over expressions and the ratio and derived metrics the import makes
+    return the numbers of hand-written SQL, in total and by category, on data with NULLs and
+    a zero denominator."""
+    connector = request.getfixturevalue(source)
+    data = pa.table(
+        list(zip(*EXPR_ROWS, strict=True)),
+        schema=pa.schema(
+            [
+                ("category", pa.string()),
+                ("status", pa.string()),
+                ("quantity", pa.int64()),
+                ("unit_price", pa.float64()),
+                ("discount", pa.float64()),
+            ]
+        ),
+    )
+    demo_data.load(connector, {"dbx_expr_items": data})
+    table = f"{connector.config.schema_map.get('public', 'public')}.dbx_expr_items"
+    try:
+        project = import_model("databricks", _write(tmp_path, EXPR_VIEW)).project
+        graph = compile_project(project)
+        planner = Planner(graph, connector.dialect, connector.config.schema_map)
+        metrics = list(EXPR_SQL)
+
+        def cosmos(dimensions: list[str]) -> dict:
+            sql = planner.plan(QueryRequest(metrics=metrics, dimensions=dimensions)).sql
+            out = {}
+            for raw in connector.execute(sql).to_pylist():
+                row = {k.lower(): v for k, v in raw.items()}
+                key = row["dbx_expr_items__category"] if dimensions else None
+                out[key] = {m: _number(row[m]) for m in metrics}
+            return out
+
+        def hand(grouped: bool) -> dict:
+            columns = ", ".join(f"{sql} AS {name}" for name, sql in EXPR_SQL.items())
+            sql = (
+                f"SELECT category, {columns} FROM {table} GROUP BY category"
+                if grouped
+                else f"SELECT {columns} FROM {table}"
+            )
+            out = {}
+            for raw in connector.execute(sql).to_pylist():
+                row = {k.lower(): v for k, v in raw.items()}
+                out[row["category"] if grouped else None] = {m: _number(row[m]) for m in metrics}
+            return out
+
+        expected = {**hand(False), **hand(True)}
+        # A few values worked out by hand, so the hand-written SQL is checked too.
+        assert {k: v["item_revenue"] for k, v in expected.items()} == {
+            "a": 24.0,
+            "b": 8.5,
+            "c": 0.0,
+            None: 32.5,
+        }
+        assert {k: v["completed_share"] for k, v in expected.items()} == {
+            "a": round(20 / 24, 6),
+            "b": round(2.5 / 8.5, 6),
+            "c": None,
+            None: round(22.5 / 32.5, 6),
+        }
+        assert {**cosmos([]), **cosmos(["dbx_expr_items.category"])} == expected
+    finally:
+        connector.run_script(f"DROP TABLE {table}")
