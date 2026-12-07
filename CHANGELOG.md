@@ -9,6 +9,19 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos import powerbi` imports dynamic row-level security as row filters (DEC-89, first
+  slice). Until now every role was skipped with a warning, so an imported model returned every
+  row to every user. When the model has a single `read` role, each of its table filters of the
+  exact form `T[c] = USERPRINCIPALNAME()` (or `USERNAME()`) becomes `{c} = $user.email` on `T`
+  and `{t.c} = $user.email` on every model with a direct many-to-one join to `T` (Power BI
+  restricts the facts through the relationship; a Cosmos row filter applies only when its model
+  takes part in the query). The column `c` becomes a dimension with `sensitivity: personal`
+  (hidden or not), so agents cannot group by the raw emails. `email` is declared in `user_context` as a required claim, so a
+  caller without it is denied; `--rls-claim` names another claim. Several roles, static roles,
+  `LOOKUPVALUE`, other functions and operators stay warnings that name the condition skipped,
+  as do tables more than one relationship away and relationships Power BI may carry the filter
+  across further. Checked against hand-written SQL on every available database. See
+  [docs/interoperability.md](docs/interoperability.md#row-level-security).
 - Console: trust badges per metric and measure in the catalog (DEC-105): verified (a
   reconciliation case with hand-written SQL covers it), reconciled (the latest result of every
   covering case matched; attention when a covering case was skipped or never ran, when older
