@@ -3,11 +3,13 @@
 Five badges, each computed from what the server already has, without querying a data source:
 
 - ``verified``: a reconciliation case with hand-written SQL covers the member. The cases are
-  the ones the operator declared (``COSMOS_CHECK_CASES``) plus those recorded in the check
-  runs log (``COSMOS_RUNS_LOG``), for example by ``cosmos check --cases``.
+  the ones the operator declared (``COSMOS_CHECK_CASES``) when that file is set and readable;
+  otherwise those recorded in the check runs log (``COSMOS_RUNS_LOG``), for example by
+  ``cosmos check --cases``.
 - ``reconciled``: the latest result of every case that covers the member matched (see
-  ``cosmos_semantic.health``). A match older than ``health.max_age``, or recorded under
-  another version of the model than the one the server runs, needs attention.
+  ``cosmos_semantic.health``). A covering case skipped in its latest run or declared but never
+  run, a match older than ``health.max_age``, or one recorded under another version of the
+  model than the one the server runs, needs attention.
 - ``fresh``: the models the member reads that declare ``freshness`` (DEC-64). Freshness is
   measured by a query in every answer that reads such a model; the catalog runs no query, so
   this badge is never a pass: it says whether answers check freshness, and where.
@@ -80,15 +82,18 @@ class TrustBadges:
             for user in users:
                 uses[user].add(used)
         self._uses = uses
-        # Case ids per member name, from the declared cases and from every recorded run.
+        # Case ids per member name: the declared cases when the file is set and readable,
+        # otherwise those recorded in any run.
         self.known_cases: set[str] = set()
         self.covering: dict[str, set[str]] = defaultdict(set)
         self.cases_declared = declared_cases is not None
-        for case_id, metrics in declared_cases or []:
-            self._cover(case_id, metrics)
-        for run in runs:
-            for case in run.get("reconciliations") or []:
-                self._cover(case["id"], case.get("metrics") or [])
+        if declared_cases is not None:
+            for case_id, metrics in declared_cases:
+                self._cover(case_id, metrics)
+        else:
+            for run in runs:
+                for case in run.get("reconciliations") or []:
+                    self._cover(case["id"], case.get("metrics") or [])
         self.latest: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for case in latest_cases:
             for metric in case.get("metrics") or []:
@@ -146,7 +151,15 @@ class TrustBadges:
 
     def reconciled(self, name: str) -> dict[str, Any]:
         cases = self.latest.get(name, [])
-        if not cases:
+        # Declared cases that cover the member but have no latest result.
+        ran = {c["id"] for c in cases}
+        not_run = sorted(self.covering.get(name, set()) - ran) if self.cases_declared else []
+        gaps: list[dict[str, Any]] = [
+            {"code": "case_skipped", "case": c["id"], "title": c.get("title"), "at": c.get("at")}
+            for c in cases
+            if c.get("outcome") not in ("pass", "fail", "error")
+        ] + [{"code": "case_not_run", "case": case_id} for case_id in not_run]
+        if not cases and not gaps:
             return _badge("reconciled", "unknown", {"code": "never_reconciled"})
         bad = [c for c in cases if c.get("outcome") in ("fail", "error")]
         if bad:
@@ -163,15 +176,18 @@ class TrustBadges:
                     }
                     for c in bad
                 ),
+                *gaps,
             )
         passed = [c for c in cases if c.get("outcome") == "pass"]
         if not passed:
-            # Skipped (no data source): nothing was compared.
-            return _badge("reconciled", "unknown", {"code": "reconciliation_skipped"})
+            # Every covering case was skipped (no data source) or never ran: nothing compared.
+            return _badge("reconciled", "unknown", *gaps)
         ats = [c["at"] for c in passed if c.get("at")]
         newest = max(ats, key=lambda a: _parse_at(a) or self.now) if ats else None
         reasons: list[dict[str, Any]] = [{"code": "reconciled", "count": len(passed), "at": newest}]
-        status = "yes"
+        # "yes" only when the latest result of every covering case matched.
+        status = "warn" if gaps else "yes"
+        reasons += gaps
         settings = self.graph.project.health
         max_age = parse_max_age(settings.max_age) if settings and settings.max_age else None
         if max_age is not None:

@@ -71,10 +71,9 @@ def _sort_at(value: Any) -> dt.datetime:
 
 
 def _latest_cases(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The latest result of each case, each with the ``at`` and ``model_hash`` of its run: the
-    partial runs
-    (DEC-45) newer than the latest full run, then that full run. Without partial runs, exactly
-    the latest run's reconciliations."""
+    """The latest result of each case, each with the ``at`` and ``model_hash`` of its run:
+    the partial runs (DEC-45) newer than the latest full run, then that full run. Without
+    partial runs, exactly the latest run's reconciliations."""
     seen: dict[str, dict[str, Any]] = {}
     for run in reversed(runs):
         for case in run.get("reconciliations") or []:

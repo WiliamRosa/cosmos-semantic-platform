@@ -10,8 +10,9 @@ format or the API; such changes are listed under **Changed**.
 ### Added
 
 - Console: trust badges per metric and measure in the catalog (DEC-105): verified (a
-  reconciliation case with hand-written SQL covers it), reconciled (its latest results
-  matched; attention when older than `health.max_age` or recorded under another model hash),
+  reconciliation case with hand-written SQL covers it), reconciled (the latest result of every
+  covering case matched; attention when a covering case was skipped or never ran, when older
+  than `health.max_age` or when recorded under another model hash),
   fresh (which models it reads declare `freshness`; always unknown in the catalog, which runs no
   query), owned, and changed recently (a business rule it reads has a version that took effect
   in the last 30 days or takes effect later). Each badge says why in its tooltip and on the

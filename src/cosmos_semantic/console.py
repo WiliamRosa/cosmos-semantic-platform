@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from cosmos_semantic.auth import AuthSettings
     from cosmos_semantic.planner import Principal
     from cosmos_semantic.service import SemanticService
+    from cosmos_semantic.trust import TrustBadges
 
 
 # The DuckDB file `cosmos demo-data` fills by default, which the Azure Marketplace image ships.
@@ -108,7 +109,7 @@ class Console:
         """State and reasons per knowledge-graph node id (`metric:x`, `rule:y`, ...)."""
         return self.health.states()
 
-    def _trust(self) -> dict[str, list[dict[str, Any]]]:
+    def _trust(self) -> TrustBadges:
         """Trust badges per metric and measure (DEC-105, see ``cosmos_semantic.trust``)."""
         from cosmos_semantic.trust import TrustBadges
 
@@ -128,7 +129,7 @@ class Console:
             cases_unreadable=unreadable,
             runs=runs,
             latest_cases=_latest_cases(runs),
-        ).all()
+        )
 
     # -- views -------------------------------------------------------------------------
 
@@ -372,7 +373,7 @@ class Console:
 
         g = self.graph
         health = self._health()
-        trust = self._trust()
+        trust = self._trust().all()
         usage = Counter(
             m for r in self._audit() for m in (r.get("request") or {}).get("metrics", [])
         )
@@ -551,7 +552,7 @@ class Console:
         out: dict[str, Any] = {"detail": detail, "health": health}
         if kind in ("metric", "measure"):
             out["formula"] = self.service.evidence.formula(detail["name"])
-            out["trust"] = self._trust().get(key)
+            out["trust"] = self._trust().badges(key)
         if kind == "rule":
             out["tests"] = self._rule_tests.get(detail["name"])
         if kind in ("metric", "measure", "rule", "model", "system", "dimension"):

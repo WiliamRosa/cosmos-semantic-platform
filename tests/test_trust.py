@@ -238,8 +238,76 @@ def test_skipped_cases_are_not_a_match(graph):
     assert reconciled == {
         "badge": "reconciled",
         "status": "unknown",
-        "reasons": [{"code": "reconciliation_skipped"}],
+        "reasons": [
+            {
+                "code": "case_skipped",
+                "case": "R2",
+                "title": "Order count dashboard",
+                "at": run["at"],
+            }
+        ],
     }
+
+
+def test_a_skipped_covering_case_beside_a_match_needs_attention(graph, duckdb_connector):
+    """Yes only when the latest result of every covering case matched."""
+    other = MATCHING.model_copy(update={"id": "R3", "title": "Second order count"})
+    passed = run_checks(
+        graph,
+        model_hash=EvidenceBuilder(graph).model_hash,
+        connector=duckdb_connector,
+        source="local",
+        cases=[MATCHING],
+    )
+    skipped = run_checks(graph, model_hash=EvidenceBuilder(graph).model_hash, cases=[other])
+    skipped["partial"] = True  # R3 ran later on its own, without a data source
+    reconciled = _badges(graph, runs=[passed, skipped])["measure:order_count"]["reconciled"]
+    assert reconciled["status"] == "warn"
+    assert reconciled["reasons"] == [
+        {"code": "reconciled", "count": 1, "at": passed["at"]},
+        {"code": "case_skipped", "case": "R3", "title": "Second order count", "at": skipped["at"]},
+    ]
+
+
+def test_a_declared_covering_case_that_never_ran_needs_attention(graph, duckdb_connector):
+    run = run_checks(
+        graph,
+        model_hash=EvidenceBuilder(graph).model_hash,
+        connector=duckdb_connector,
+        source="local",
+        cases=[MATCHING],
+    )
+    declared = [("R2", ["order_count"]), ("R4", ["order_count"])]
+    badges = _badges(graph, runs=[run], declared=declared)["measure:order_count"]
+    assert badges["verified"]["reasons"] == [{"code": "covered_by_cases", "cases": ["R2", "R4"]}]
+    assert badges["reconciled"]["status"] == "warn"
+    assert badges["reconciled"]["reasons"][1:] == [{"code": "case_not_run", "case": "R4"}]
+    # Declared but no case ever ran: unknown, naming the case, never yes.
+    revenue = _badges(graph, runs=[run], declared=[("R5", ["revenue"])])["measure:revenue"]
+    assert revenue["reconciled"] == {
+        "badge": "reconciled",
+        "status": "unknown",
+        "reasons": [{"code": "case_not_run", "case": "R5"}],
+    }
+
+
+def test_a_readable_cases_file_is_the_only_source_of_coverage(graph, duckdb_connector):
+    run = run_checks(
+        graph,
+        model_hash=EvidenceBuilder(graph).model_hash,
+        connector=duckdb_connector,
+        source="local",
+        cases=[MATCHING],
+    )
+    # R2 appears only in an old run; the declared file no longer lists it.
+    verified = _badges(graph, runs=[run], declared=[("R9", ["revenue"])])["measure:order_count"]
+    assert verified["verified"] == {
+        "badge": "verified",
+        "status": "no",
+        "reasons": [{"code": "no_case_covers", "cases": 1}],
+    }
+    # Without a cases file, the recorded runs count.
+    assert _badges(graph, runs=[run])["measure:order_count"]["verified"]["status"] == "yes"
 
 
 def test_declared_cases_count_as_coverage(graph):
@@ -268,7 +336,11 @@ def client(graph, duckdb_connector, tmp_path, monkeypatch):
         "  - id: D1\n"
         "    title: Declared revenue case\n"
         "    request: {metrics: [revenue], dimensions: [orders.status]}\n"
-        "    sql: SELECT status, SUM(amount) FROM public.orders GROUP BY status\n",
+        "    sql: SELECT status, SUM(amount) FROM public.orders GROUP BY status\n"
+        "  - id: R2\n"
+        "    title: Order count dashboard\n"
+        "    request: {metrics: [order_count], dimensions: [orders.status]}\n"
+        "    sql: SELECT status, COUNT(*) FROM public.orders GROUP BY status\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("COSMOS_RUNS_LOG", str(runs))
@@ -300,7 +372,11 @@ def test_catalog_and_member_carry_the_badges(client):
     # The declared case (COSMOS_CHECK_CASES) covers revenue though it never ran.
     revenue = {b["badge"]: b for b in items["measure:revenue"]["trust"]}
     assert revenue["verified"]["reasons"] == [{"code": "covered_by_cases", "cases": ["D1"]}]
-    assert revenue["reconciled"]["status"] == "unknown"
+    assert revenue["reconciled"] == {
+        "badge": "reconciled",
+        "status": "unknown",
+        "reasons": [{"code": "case_not_run", "case": "D1"}],
+    }
     # Rules and concepts carry no badges.
     assert all("trust" not in i for i in items.values() if i["kind"] in ("rule", "concept"))
 
