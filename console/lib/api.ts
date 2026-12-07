@@ -105,6 +105,57 @@ export interface GraphData {
   edges: { source: string; target: string; relation: string }[];
 }
 
+/** Ready for agents (DEC-104): computed from the model and the check runs. */
+export type ReadinessCheckName = "description" | "owner" | "synonyms" | "personal_data" | "examples";
+
+export interface ReadinessCheck {
+  check: ReadinessCheckName;
+  ok: boolean;
+  /** How to fix the gap, in English (the console translates it by `check`). */
+  fix?: string;
+  /** Unclassified dimensions, for `personal_data`. */
+  dimensions?: string[];
+}
+
+export interface MetricReadiness {
+  name: string;
+  type: string;
+  description: string | null;
+  owner: string | null;
+  score: number;
+  ready: boolean;
+  checks: ReadinessCheck[];
+  verified_questions: string[];
+}
+
+export interface VerifiedQuestion {
+  id: string;
+  question: string;
+  request: Record<string, unknown>;
+  has_expect: boolean;
+  problem: string | null;
+  latest: {
+    at: string;
+    run_id: string;
+    outcome: "pass" | "fail" | "error" | "skipped";
+    detail?: string;
+  } | null;
+}
+
+export type ReadinessReason =
+  | "metrics_not_ready"
+  | "no_verified_questions"
+  | "verified_invalid"
+  | "verified_failing";
+
+export interface Readiness {
+  approved: boolean;
+  reasons: { code: ReadinessReason; count?: number }[];
+  checks: ReadinessCheckName[];
+  metrics: MetricReadiness[];
+  verified_questions: VerifiedQuestion[];
+}
+
 export interface CatalogItem {
   id: string;
   kind: "metric" | "measure" | "rule" | "concept";
@@ -437,6 +488,7 @@ export const endpoints = {
     api<GraphData>(`/v1/console/graph${focus ? `?focus=${encodeURIComponent(focus)}` : ""}`),
   catalog: () => api<{ items: CatalogItem[] }>("/v1/console/catalog"),
   modelMap: () => api<ModelMap>("/v1/console/model-map"),
+  readiness: () => api<Readiness>("/v1/console/readiness"),
   member: (id: string) => api<Member>(`/v1/console/members/${encodeURIComponent(id)}`),
   answers: async ({
     metric,

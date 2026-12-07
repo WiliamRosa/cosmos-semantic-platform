@@ -1413,6 +1413,61 @@
       ],
       "title": "UserContextField",
       "type": "object"
+    },
+    "VerifiedQuestion": {
+      "additionalProperties": false,
+      "description": "A question people ask, tied to the request that answers it (DEC-104).\n\n``cosmos check`` plans every verified question as an AI agent would ask it and, with a\ndata source, runs it and compares the result with ``expect``. Agents receive them as\nexamples (the MCP tool ``verified_questions``).",
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "pattern": "^[a-z_][a-z0-9_]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "question": {
+          "description": "The question, as people ask it.",
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "request": {
+          "additionalProperties": true,
+          "description": "The request that answers it, as `query` takes it: `metrics`, `dimensions`, `filters` and the other fields.",
+          "title": "Request",
+          "type": "object"
+        },
+        "user": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "User context the question is checked with, such as `region: Midwest`, when row filters need it.",
+          "title": "User",
+          "type": "object"
+        },
+        "expect": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The expected rows, keyed by output column, such as `net_revenue: 1234.5`; order does not matter and numbers match within 1e-6. Without it, the request only has to run.",
+          "title": "Expect"
+        }
+      },
+      "required": [
+        "id",
+        "question",
+        "request"
+      ],
+      "title": "VerifiedQuestion",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -1538,6 +1593,15 @@
         "$ref": "#/$defs/Process"
       },
       "title": "Processes",
+      "type": "array"
+    },
+    "verified_questions": {
+      "default": [],
+      "description": "Questions tied to the request that answers them (DEC-104).",
+      "items": {
+        "$ref": "#/$defs/VerifiedQuestion"
+      },
+      "title": "Verified Questions",
       "type": "array"
     },
     "custom_extensions": {

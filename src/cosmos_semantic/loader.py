@@ -18,11 +18,13 @@ _LIST_KEYS = (
     "teams",
     "systems",
     "processes",
+    "verified_questions",
 )
 
 
-# The key that names an item of each top-level list (``glossary`` items are concepts).
-_NAME_KEYS = {"glossary": "concept"}
+# The key that names an item of each top-level list (``glossary`` items are concepts,
+# verified questions have an ``id``).
+_NAME_KEYS = {"glossary": "concept", "verified_questions": "id"}
 
 
 class ModelFileError(ModelError):

@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../../schema/cosmos-semantic.v1.schema.json
+#
+# Verified questions (DEC-104): questions people ask, tied to the request that answers them.
+# `cosmos check` plans each one as an AI agent would ask it and, with a data source, runs it
+# and compares the rows with `expect`. Agents receive them as examples (MCP `verified_questions`).
+# The expected values are those of the data `cosmos demo-data` loads by default (2,000
+# customers, seed 42); they do not depend on the anchor date.
+version: 1
+
+verified_questions:
+  - id: net_revenue_by_status
+    question: What is net revenue by order status?
+    request:
+      metrics: [net_revenue]
+      dimensions: [orders.status]
+    expect:
+      - { orders__status: completed, net_revenue: 12172822.37 }
+      - { orders__status: pending, net_revenue: 1530376.17 }
+      - { orders__status: canceled, net_revenue: 1466046.54 }
+
+  - id: discount_rate_overall
+    question: What share of gross revenue went to discounts?
+    request:
+      metrics: [discount_rate]
+    expect:
+      - { discount_rate: 0.0313 }
+
+  - id: average_order_value_by_discount
+    question: Do orders with a discount have a higher average order value?
+    request:
+      metrics: [average_order_value]
+      dimensions: [orders.has_discount]

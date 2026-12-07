@@ -6,6 +6,9 @@ a JSONL log (``COSMOS_RUNS_LOG``), so the console can show health over time inst
 the last terminal output. Schedule it in CI or cron; it reads the data source and never
 writes to it. A case compares values within the tolerance its metric declares
 (``reconciliation``, DEC-39), and each record states the tolerance that applied.
+
+A run of ``cosmos check`` also checks the model's verified questions (DEC-104): each must plan
+as an agent would ask it and, with a data source, return its expected rows.
 """
 
 from __future__ import annotations
@@ -37,12 +40,15 @@ def run_checks(
     cases: list[ZooCase] | None = None,
     principal: Principal | None = None,
     reports: dict[str, dict[str, Any]] | None = None,
+    verified_questions: bool = False,
 ) -> dict[str, Any]:
     """One check run. Reconciliations need a connector; rule tests run on DuckDB alone.
 
     ``principal`` runs the governed side of every case as that user instead of the case's own
     ``user`` (the API and MCP, DEC-45). ``reports``, when given, receives each case's full
-    reconciliation report (row diff, diagnosis) by case id; the run itself keeps a summary."""
+    reconciliation report (row diff, diagnosis) by case id; the run itself keeps a summary.
+    ``verified_questions`` also checks the model's verified questions (DEC-104): planned
+    without a connector, run and compared with their expected rows with one."""
     from cosmos_semantic.reconcile import check_zoo_case
 
     started = time.perf_counter()
@@ -91,7 +97,7 @@ def run_checks(
                 item.update(outcome="error", detail=detail)
         reconciliations.append(item)
     failed = [t for t in tests if not t.passed]
-    return {
+    run: dict[str, Any] = {
         "event": "check",
         "run_id": f"run_{uuid.uuid4().hex[:16]}",
         "at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
@@ -114,13 +120,35 @@ def run_checks(
         },
         "reconciliations": reconciliations,
     }
+    if verified_questions:
+        run["verified_questions"] = _verified(graph, connector)
+        run["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    return run
+
+
+def _verified(graph: SemanticGraph, connector: Connector | None) -> list[dict[str, Any]]:
+    from cosmos_semantic.readiness import check_verified_question, verified_question_issues
+
+    problems = {i.location.split(".", 1)[1]: i.message for i in verified_question_issues(graph)}
+    out = []
+    for vq in graph.project.verified_questions:
+        item: dict[str, Any] = {"id": vq.id, "question": vq.question}
+        if vq.id in problems:
+            item.update(outcome="error", detail=problems[vq.id])
+        elif connector is None:
+            item.update(outcome="skipped", detail="planned; no data source to run it")
+        else:
+            item = check_verified_question(vq, graph, connector)
+        out.append(item)
+    return out
 
 
 def run_ok(run: dict[str, Any]) -> bool:
-    """A run is healthy when every rule test passes and no reconciliation fails or errors."""
+    """A run is healthy when every rule test passes and no reconciliation or verified question
+    fails or errors."""
     bad = {"fail", "error"}
     return run["rule_tests"]["failed"] == 0 and not any(
-        r["outcome"] in bad for r in run["reconciliations"]
+        r["outcome"] in bad for r in run["reconciliations"] + run.get("verified_questions", [])
     )
 
 
