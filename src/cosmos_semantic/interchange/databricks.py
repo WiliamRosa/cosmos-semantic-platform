@@ -38,8 +38,15 @@ measures whose ``expr`` is a plain ``SUM``, ``COUNT``, ``COUNT(DISTINCT ...)``, 
 or ``MAX`` of one of the source's columns (or ``COUNT(*)``) become measures. ``comment`` becomes
 a description and a measure's ``display_name`` a simple metric with that label over a
 ``<name>__base`` measure. Metric views have no dimension types, so every dimension comes in as
-``categorical``. Everything else (window measures, ``FILTER`` clauses, other expressions,
-measures that refer to other measures, nested joins, a view ``filter``, SQL sources) is skipped
+``categorical``.
+
+Import, second slice (DEC-86): an aggregate over an expression of the source's own columns
+(``SUM(quantity * unit_price)``, ``SUM(CASE WHEN status = 'completed' THEN amount END)``)
+becomes a measure with that expression, when the expression uses only what means the same in
+Databricks and in every database the planner writes for (see ``_unsafe``); ``MEASURE(a) /
+MEASURE(b)`` becomes a ratio metric, and other arithmetic of ``MEASURE()`` references and
+numbers a derived metric. Everything else (window measures, ``FILTER`` clauses, joined
+tables' columns, other expressions, nested joins, a view ``filter``, SQL sources) is skipped
 with a warning that names it.
 """
 
@@ -567,8 +574,12 @@ _TABLE = re.compile(r"^`?[A-Za-z0-9_]+`?(\.`?[A-Za-z0-9_]+`?){0,2}$")
 _VIEW_KEYS = ("version", "source", "joins", "dimensions", "measures", "comment", "filter")
 _JOIN_KEYS = ("name", "source", "on", "using", "joins")
 _MEMBER_KEYS = ("name", "expr", "comment", "display_name", "synonyms")
-_PLAIN = {exp.Sum: "sum", exp.Avg: "avg", exp.Min: "min", exp.Max: "max"}
-_PLAIN_TEXT = "a plain SUM, COUNT, COUNT(DISTINCT ...), AVG, MIN or MAX of one source column"
+_AGGREGATES = {exp.Sum: "sum", exp.Avg: "avg", exp.Min: "min", exp.Max: "max"}
+_COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+_ACCEPTED = (
+    "one SUM, COUNT, COUNT(DISTINCT ...), AVG, MIN or MAX of the source's columns, nor "
+    "arithmetic of MEASURE() references"
+)
 
 
 class _Skip(Exception):
@@ -721,13 +732,22 @@ class _Reader:
                 for d in doc.get("dimensions") or []
                 if isinstance(d, dict) and isinstance(d.get("name"), str)
             }
+            read = functools.partial(self._measure, model, names, dims, set())
+            # Aggregates first, then the measures over other measures (DEC-86), each once
+            # the measures it refers to are read, so a reference does not depend on order.
+            pending = []
             for measure in measures:
-                self._member(
-                    where,
-                    "measures",
-                    measure,
-                    functools.partial(self._measure, model, names, dims),
-                )
+                if _refs(measure) is None:
+                    self._member(where, "measures", measure, read)
+                else:
+                    pending.append(measure)
+            while pending:
+                waiting = {m.get("name") for m in pending}
+                ready = [m for m in pending if not (_refs(m) & waiting - {m.get("name")})]
+                for measure in ready or pending:
+                    self._member(where, "measures", measure, read)
+                done = {id(m) for m in ready} if ready else {id(m) for m in pending}
+                pending = [m for m in pending if id(m) not in done]
         if self.dimensions:
             self.warnings.append(
                 f"dimensions: metric views do not declare types, so the {self.dimensions} "
@@ -866,35 +886,53 @@ class _Reader:
         dims.append(item)
         self.dimensions += 1
 
-    def _measure(self, model: str, names: set, dims: dict[str, Any], measure: dict) -> None:
+    def _measure(
+        self, model: str, names: set, dims: dict[str, Any], imported: set, measure: dict
+    ) -> None:
         name = measure["name"]
         if "window" in measure:
             raise _Skip("a window measure (`window`) has no Cosmos measure")
         tree = _parse(measure.get("expr"))
-        plain = _plain(tree)
-        if plain is None:
-            raise _Skip(_why_not_plain(tree, names - {name}))
-        column = plain[1]
-        if column is not None and column in dims and _dimension_column(dims[column]) != column:
-            # In a metric view a name in a measure may refer to the view's dimension, which
-            # here is not the column of the same name.
-            raise _Skip(
-                f"it aggregates `{column}`, which is also the name of a dimension of the view "
-                "with another expression, so it may mean that dimension rather than the column"
-            )
+        if _measure_calls(tree):
+            self._combined(name, tree, imported, measure)
+            imported.add(name)
+            return
+        found = _aggregate(tree)
+        if found is None:
+            raise _Skip(_why_not(tree, names - {name}))
+        agg, arg = found
+        text = None
+        if arg is not None:
+            bad = _unsafe(arg)
+            if bad is not None:
+                raise _Skip(_why_not(tree, names - {name}, bad))
+            columns = list(dict.fromkeys(_own_column(c) for c in arg.find_all(exp.Column)))
+            if not columns:
+                raise _Skip("it aggregates no column of the source")
+            text = _standard(arg)
+            for column in columns:
+                if column in dims and _dimension_column(dims[column]) != column:
+                    # In a metric view a name in a measure may refer to the view's dimension,
+                    # which here is not the column of the same name.
+                    verb = "aggregates" if column == text else "uses"
+                    raise _Skip(
+                        f"it {verb} `{column}`, which is also the name of a dimension of the "
+                        "view with another expression, so it may mean that dimension rather "
+                        "than the column"
+                    )
         label = measure.get("display_name")
         base = f"{name}__base" if label else name
         if name in self.taken or base in self.taken:
             raise _Skip("another measure or metric already has this name")
         self.taken.update({name, base})
-        agg, column = plain
         item: dict[str, Any] = {"name": base, "agg": agg}
-        if column is not None:
-            item["expr"] = column
+        if text is not None:
+            item["expr"] = text
         comment = str(measure["comment"]) if measure.get("comment") else None
         if comment and not label:
             item["description"] = comment
         self.models[model].setdefault("measures", []).append(item)
+        imported.add(name)
         if label:
             # A label belongs to a metric: the measure becomes `<name>__base`, as in the Cube
             # import, and the metric keeps the name queries use.
@@ -907,6 +945,38 @@ class _Reader:
             if comment:
                 metric["description"] = comment
             self.metrics.append(metric)
+
+    def _combined(self, name: str, tree: exp.Expression, imported: set, measure: dict) -> None:
+        """A measure over other measures of the view (DEC-86): ``MEASURE(a) / MEASURE(b)`` is
+        a ratio metric, any other arithmetic of ``MEASURE()`` calls and numbers a derived
+        metric. Both divide as Databricks does (a real division), and are null on a zero
+        denominator, where Databricks returns null or fails."""
+        for call in _measure_calls(tree):
+            ref = _measure_ref(call)
+            if ref is None:
+                raise _Skip(
+                    f"`{_snippet(call)}`: `MEASURE()` takes the name of one of the view's measures"
+                )
+            if ref not in imported:
+                raise _Skip(f"it refers to the measure `{ref}`, which was not imported")
+        if name in self.taken:
+            raise _Skip("another measure or metric already has this name")
+        top = tree
+        while isinstance(top, exp.Paren):
+            top = top.this
+        numerator = _measure_ref(top.this) if isinstance(top, exp.Div) else None
+        denominator = _measure_ref(top.expression) if isinstance(top, exp.Div) else None
+        metric: dict[str, Any] = {"name": name}
+        if numerator and denominator:
+            metric.update(type="ratio", numerator=numerator, denominator=denominator)
+        else:
+            metric.update(type="derived", expr=_render(tree))
+        self.taken.add(name)
+        if measure.get("display_name"):
+            metric["label"] = str(measure["display_name"])
+        if measure.get("comment"):
+            metric["description"] = str(measure["comment"])
+        self.metrics.append(metric)
 
 
 def _own_column(node: exp.Expression) -> str | None:
@@ -931,9 +1001,10 @@ def _dimension_column(text: Any) -> str | None:
         return None
 
 
-def _plain(tree: exp.Expression) -> tuple[str, str | None] | None:
-    """(agg, column) when ``tree`` is a plain aggregate of one source column (``column`` is
-    None for ``COUNT(*)`` and ``COUNT(1)``); None otherwise."""
+def _aggregate(tree: exp.Expression) -> tuple[str, exp.Expression | None] | None:
+    """(agg, argument) when ``tree`` is one ``SUM``, ``COUNT``, ``COUNT(DISTINCT ...)``,
+    ``AVG``, ``MIN`` or ``MAX`` (the argument is None for ``COUNT(*)`` and ``COUNT(1)``); None
+    otherwise. Whether the argument can be imported is ``_unsafe``'s call."""
     if isinstance(tree, exp.Count):
         arg = tree.this
         if isinstance(arg, exp.Star) or (
@@ -941,13 +1012,14 @@ def _plain(tree: exp.Expression) -> tuple[str, str | None] | None:
         ):
             return "count", None
         if isinstance(arg, exp.Distinct):
-            if len(arg.expressions) == 1 and (col := _own_column(arg.expressions[0])):
-                return "count_distinct", col
-            return None
-        col = _own_column(arg)
-        return ("count", col) if col else None
-    agg = _PLAIN.get(type(tree))
-    if agg is None:
+            if len(arg.expressions) != 1:
+                raise _Skip(
+                    "`COUNT(DISTINCT ...)` of more than one expression has no Cosmos measure"
+                )
+            return "count_distinct", arg.expressions[0]
+        return ("count", arg) if arg is not None else None
+    agg = _AGGREGATES.get(type(tree))
+    if agg is None or tree.this is None:
         return None
     arg = tree.this
     if agg == "avg" and isinstance(arg, exp.Cast):
@@ -955,36 +1027,166 @@ def _plain(tree: exp.Expression) -> tuple[str, str | None] | None:
         # which the planner averages as a double. Any other cast (FLOAT is 32-bit in
         # Databricks) changes the numbers, so it is skipped.
         if arg.to.this != exp.DataType.Type.DOUBLE:
-            return None
+            raise _Skip(
+                f"AVG over a cast to {arg.to.sql(dialect=DIALECT)}, not DOUBLE, would not "
+                "average as the planner does"
+            )
         arg = arg.this
-    col = _own_column(arg)
-    return (agg, col) if col else None
+    return agg, arg
 
 
-def _why_not_plain(tree: exp.Expression, measures: set) -> str:
+def _unsafe(node: exp.Expression, condition: bool = False) -> exp.Expression | None:
+    """The first part of an aggregate's argument outside what the import translates (DEC-86),
+    None when there is none. The argument may use the source's columns, numbers, strings and
+    NULL, ``+``, ``-`` and ``*``, ``CASE``, ``IF``, ``COALESCE`` and ``ABS``; comparisons,
+    ``IN`` lists, ``IS [NOT] NULL``, ``AND``, ``OR`` and ``NOT`` only as the condition of a
+    ``CASE`` or an ``IF``. Each of these means the same in Databricks and in every database
+    the planner writes for. Division (an error or a null on zero, integer or not, depending on
+    the database), casts, other functions and subqueries are left out."""
+    if isinstance(node, exp.Paren):
+        return _unsafe(node.this, condition)
+    if condition:
+        if isinstance(node, exp.And | exp.Or):
+            return _unsafe(node.this, True) or _unsafe(node.expression, True)
+        if isinstance(node, exp.Not):
+            return _unsafe(node.this, True)
+        if isinstance(node, _COMPARISONS):
+            return _unsafe(node.this) or _unsafe(node.expression)
+        if isinstance(node, exp.Is) and isinstance(node.expression, exp.Null):
+            return _unsafe(node.this)
+        if isinstance(node, exp.In) and set(_set_args(node)) == {"this", "expressions"}:
+            return _first_unsafe(node.this, *node.expressions)
+        return node
+    if isinstance(node, exp.Column):
+        return None if _own_column(node) else node
+    if isinstance(node, exp.Null | exp.Literal):
+        return None
+    if isinstance(node, exp.Add | exp.Sub | exp.Mul):
+        return _unsafe(node.this) or _unsafe(node.expression)
+    if isinstance(node, exp.Neg | exp.Abs) and _set_args(node) == ["this"]:
+        return _unsafe(node.this)
+    if isinstance(node, exp.Coalesce) and set(_set_args(node)) <= {"this", "expressions"}:
+        return _first_unsafe(node.this, *node.expressions)
+    if isinstance(node, exp.Case):
+        operand = node.this
+        found = _unsafe(operand) if operand is not None else None
+        for branch in node.args.get("ifs") or []:
+            if not isinstance(branch, exp.If) or branch.args.get("false") is not None:
+                return branch
+            found = (
+                found
+                or _unsafe(branch.this, condition=operand is None)
+                or _unsafe(branch.args["true"])
+            )
+        default = node.args.get("default")
+        return found or (_unsafe(default) if default is not None else None)
+    if isinstance(node, exp.If):
+        false = node.args.get("false")
+        return (
+            _unsafe(node.this, True)
+            or _unsafe(node.args["true"])
+            or (_unsafe(false) if false is not None else None)
+        )
+    return node
+
+
+def _set_args(node: exp.Expression) -> list[str]:
+    return [k for k, v in node.args.items() if v is not None and v != [] and v is not False]
+
+
+def _first_unsafe(*nodes: exp.Expression) -> exp.Expression | None:
+    return next((bad for n in nodes if (bad := _unsafe(n)) is not None), None)
+
+
+def _refs(measure: Any) -> set[str] | None:
+    """The names a measure refers to with ``MEASURE()``; None when it refers to none (an
+    aggregate, or an entry the import skips on the way)."""
+    if not isinstance(measure, dict) or "window" in measure:
+        return None
+    try:
+        calls = _measure_calls(_parse(measure.get("expr")))
+    except _Skip:
+        return None
+    return {_measure_ref(c) or "" for c in calls} or None
+
+
+def _measure_calls(tree: exp.Expression) -> list[exp.Expression]:
+    return [
+        n for n in tree.walk() if isinstance(n, exp.Anonymous) and str(n.this).upper() == "MEASURE"
+    ]
+
+
+def _measure_ref(node: exp.Expression) -> str | None:
+    """The measure's name when ``node`` is ``MEASURE(<name>)``."""
+    if (
+        isinstance(node, exp.Anonymous)
+        and str(node.this).upper() == "MEASURE"
+        and len(node.expressions) == 1
+        and isinstance(node.expressions[0], exp.Column)
+        and isinstance(node.expressions[0].this, exp.Identifier)
+        and not node.expressions[0].table
+    ):
+        return node.expressions[0].name
+    return None
+
+
+_OPERATORS = {exp.Add: "+", exp.Sub: "-", exp.Mul: "*", exp.Div: "/"}
+_NUMBER = re.compile(r"\d+(\.\d+)?")
+
+
+def _render(node: exp.Expression) -> str:
+    """A combination of measures as a derived metric's ``expr``: ``MEASURE(a)`` is ``{a}``,
+    and only numbers, parentheses and ``+``, ``-``, ``*`` and ``/`` are kept, written in the
+    order read (the parser keeps the parentheses, so the operations group the same way)."""
+    ref = _measure_ref(node)
+    if ref is not None:
+        return f"{{{ref}}}"
+    if isinstance(node, exp.Paren):
+        return f"({_render(node.this)})"
+    if isinstance(node, exp.Literal) and not node.is_string and _NUMBER.fullmatch(node.this):
+        return node.this
+    if isinstance(node, exp.Neg):
+        inner = _render(node.this)
+        return f"-{inner}" if inner[0] in "({" or inner[0].isdigit() else f"-({inner})"
+    op = _OPERATORS.get(type(node))
+    if op is not None:
+        return f"{_render(node.this)} {op} {_render(node.expression)}"
+    raise _Skip(
+        f"`{_snippet(node)}` in a measure over other measures is not imported (only "
+        "`MEASURE(<name>)`, numbers, parentheses and + - * /)"
+    )
+
+
+def _snippet(node: exp.Expression) -> str:
+    text = node.sql(dialect=DIALECT)
+    return text if len(text) <= 60 else f"{text[:57]}..."
+
+
+def _why_not(tree: exp.Expression, measures: set, bad: exp.Expression | None = None) -> str:
     nodes = list(tree.walk())
     if any(
-        (isinstance(n, exp.Anonymous) and str(n.this).upper() == "MEASURE")
-        or (isinstance(n, exp.Column) and not n.table and n.name in measures)
+        isinstance(n, exp.Column)
+        and not n.table
+        and n.name in measures
+        and n.find_ancestor(exp.AggFunc) is None
         for n in nodes
     ):
-        return "it refers to other measures, which this slice does not import"
-    if (
-        isinstance(tree, exp.Avg)
-        and isinstance(tree.this, exp.Cast)
-        and tree.this.to.this != exp.DataType.Type.DOUBLE
-    ):
-        return (
-            f"AVG over a cast to {tree.this.to.sql(dialect=DIALECT)}, not DOUBLE, would not "
-            "average as the planner does"
-        )
+        return "it refers to other measures by name; only `MEASURE(<name>)` is imported"
     if any(isinstance(n, exp.Filter) for n in nodes):
         return "a `FILTER` clause has no Cosmos measure (write it as a metric filter)"
     if any(isinstance(n, exp.Window) for n in nodes):
         return "a window function has no Cosmos measure"
-    if any(isinstance(n, exp.Column) and n.table not in ("", SOURCE) for n in nodes):
+    if any(
+        isinstance(n, exp.Column) and (n.table not in ("", SOURCE) or n.args.get("db"))
+        for n in nodes
+    ):
         return "it aggregates a joined table's column; a measure aggregates its own model"
-    return f"its expression is not {_PLAIN_TEXT}"
+    if bad is not None:
+        return (
+            f"`{_snippet(bad)}` is not imported in an aggregate (only the source's columns, "
+            "numbers, strings, + - *, CASE, IF, COALESCE, ABS, and comparisons as conditions)"
+        )
+    return f"its expression is not {_ACCEPTED}"
 
 
 def _join_keys(join: dict[str, Any], name: str) -> tuple[str, str] | None:

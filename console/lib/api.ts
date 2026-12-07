@@ -16,6 +16,19 @@ export type Reason =
 
 export type Labels = Record<string, string>;
 
+/** Trust badges per metric and measure (DEC-105): missing data is `unknown`, never `yes`. */
+export type TrustBadgeName = "verified" | "reconciled" | "fresh" | "owned" | "changed";
+export type TrustStatus = "yes" | "no" | "warn" | "unknown";
+export interface TrustReason {
+  code: string;
+  [param: string]: unknown;
+}
+export interface TrustBadge {
+  badge: TrustBadgeName;
+  status: TrustStatus;
+  reasons: TrustReason[];
+}
+
 export interface RunSummary {
   run_id: string;
   at: string;
@@ -122,6 +135,8 @@ export interface CatalogItem {
   label?: Labels;
   synonyms?: Record<string, string[]>;
   maps_to?: string | null;
+  /** Metrics and measures only. */
+  trust?: TrustBadge[];
 }
 
 /** A metric, measure or business rule on the model map, with its health. */
@@ -290,6 +305,7 @@ export interface Member {
     last_tests_run_at?: string | null;
   } | null;
   formula?: string;
+  trust?: TrustBadge[] | null;
   tests?: { total: number; failed: number; failures: string[] };
   impact?: {
     affected: Record<string, string[]>;
