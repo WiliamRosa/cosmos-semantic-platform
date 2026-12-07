@@ -487,6 +487,13 @@ export const endpoints = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
     }),
+  /** The existing `POST /v1/explain-change` (DEC-63): four audited queries, the caller's row filters. */
+  explainChange: (request: ChangeRequest) =>
+    api<ChangeResult>("/v1/explain-change", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    }),
 };
 
 /** `GET /v1/members`: what a request can ask for. */
@@ -567,4 +574,79 @@ export interface QueryResult {
   row_count: number;
   truncated: boolean;
   evidence: Evidence;
+}
+
+/** A range of days, both included, in the model's time zone (Period in service.py). */
+export interface Period {
+  start: string;
+  end: string;
+}
+
+/** The body of `POST /v1/explain-change` (ChangeRequest in service.py). */
+export interface ChangeRequest {
+  metric: string;
+  before: Period;
+  after: Period;
+  dimensions: string[];
+  time_dimension?: string;
+  filters?: (string | StructuredFilter)[];
+  limit?: number;
+}
+
+/** One value of a dimension's split, as the server ranked it (largest contribution first). */
+export interface ChangeValue {
+  value: string | number | boolean | null;
+  before: number;
+  after: number;
+  change: number;
+  /** The value's change over the total change; null when the total change is zero. */
+  share_of_change: number | null;
+  present_in: ("before" | "after")[];
+}
+
+/** The values past `limit`, summed by the server. */
+export interface ChangeOther {
+  values: number;
+  before: number;
+  after: number;
+  change: number;
+  share_of_change: number | null;
+}
+
+export interface ChangeBreakdown {
+  dimension: string;
+  values: ChangeValue[];
+  other: ChangeOther | null;
+  value_count: number;
+}
+
+export type ChangeQueryRole = "before" | "after" | "before_total" | "after_total";
+
+/** The response of `POST /v1/explain-change`; only the parts the console shows are typed. */
+export interface ChangeResult {
+  metric: string;
+  time_dimension: string;
+  before: Period & { value: number | null };
+  after: Period & { value: number | null };
+  change: number;
+  relative_change: number | null;
+  limit: number;
+  breakdowns: ChangeBreakdown[];
+  evidence: {
+    query_ids: Record<ChangeQueryRole, string>;
+    model_hash: string;
+    as_of: string | null;
+    data_source: { name: string | null; dialect: string };
+    policies: Evidence["policies"];
+    checks: {
+      contributions_sum_to_total: boolean;
+      contributions: {
+        total_change: number;
+        relative_tolerance: number;
+        by_dimension: Record<string, { sum: number; passed: boolean }>;
+      };
+    };
+    caveats: string[];
+    [key: string]: unknown;
+  };
 }
