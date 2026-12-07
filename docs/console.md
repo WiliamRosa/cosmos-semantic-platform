@@ -102,7 +102,7 @@ and `<token>` where the credential goes. See [Connect agents](connect-agents.md)
 | Model map | What is in the model, and how does it fit together? Each data model as a box, each join as a line marked many → one, and the metrics, measures and rules of a model in a side panel |
 | Catalog | What does this metric or rule mean, and can I trust it? Definition, formula, versions, reconciliations, trust badges, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
-| Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope |
+| Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope. "Why did this change?" splits the change between two periods by dimension values |
 | Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
 | Usage and cost | Who asks what, and at what estimated cost? Admins only |
 
@@ -179,6 +179,27 @@ An answer has two downloads (DEC-94), both built in the browser from the respons
 - **Download evidence**: the evidence envelope as pretty-printed JSON: the query id, the SQL and its hash, the rules, the row filters applied, the caveats, the reference date and the rest of what the API returned.
 
 The files are named after the metric and the query id (`cosmos-revenue-<query id>.csv`, `cosmos-revenue-<query id>-evidence.json`). They hold only what the API returned to the console's credential, so personal data the API refuses or masks stays refused or masked. The evidence file includes the caller's identity claims (`user_context`) and the SQL, as the page does; it is saved unencrypted, so handle it like the answer itself.
+
+### Why did this change?
+
+The explorer's second view, **Why did this change?** (`/console/explore/?view=change`, DEC-88), compares a metric between two periods and splits the change by the values of one to three dimensions. It calls the existing `POST /v1/explain-change` ([contribution analysis](architecture.md#contribution-analysis)); there is no console endpoint for it.
+
+| Field | What it sends |
+| --- | --- |
+| Metric | `metric`; `?metric=revenue` preselects it. Only simple metrics over `sum` or `count` measures (and such measures) can be split; the server refuses the others with the reason, which the page shows |
+| Time dimension | `time_dimension`, or nothing: the server uses the only time dimension of the metric's model |
+| Before and After | `before` and `after`, each `{"start", "end"}`, ISO days, both included. The page opens on the two whole months before the current one |
+| Split by | `dimensions`: one to three categorical or boolean dimensions |
+| Values per dimension | `limit`, 20 by default, at most 100; the rest are summed into "Other" |
+
+**Explain the change** shows:
+- the value of each period, the change and the change relative to the before value;
+- the `contributions_sum_to_total` check, with each dimension's sum of contributions against the change: green when every split adds up to the change, amber when one does not (the caveats then say which);
+- per dimension, a table ranked by contribution, largest first: each value's before and after values, its contribution (the change) and its share of the change, a mark on a value present in one period only, and an "Other (n values)" row for the values past the limit;
+- the four queries the answer is made of (`before`, `after`, `before_total`, `after_total`), each linked to its audited answer, where its SQL, rules and fingerprints are shown and it can be reproduced;
+- the row filters applied, the caveats and the full evidence as JSON.
+
+The numbers are the endpoint's, shown as they are: the server ranks the values, sums `other` and computes `share_of_change` (a value's change over the total change, empty when the total change is zero). The console only formats them. The request goes with the console's credential, so the same row filters and policies apply as for any API client, and the four queries are audited under the `api` channel.
 
 The explorer sends a structured request, never SQL. Each filter goes as an object (`{"dimension", "op", "value"}`, DEC-50), with the value typed as a number, a boolean or text: the server writes the literal for the data source's dialect, so the console never quotes or escapes a value, and a value with quotes or backslashes stays a value on MySQL, MariaDB and Databricks too. It uses the console's credential, so the same row filters apply as for any API client, and every run, and every refusal, is recorded in the audit log under the `api` channel. A refused request shows the server's reason. The public demo has no server, so the page explains that it needs `cosmos serve`.
 

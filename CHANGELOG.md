@@ -20,6 +20,28 @@ format or the API; such changes are listed under **Changed**.
   Read-only, from the model, the declared cases and the check runs: `trust` on metric and
   measure rows of `GET /v1/console/catalog` and on `GET /v1/console/members/{id}`. See
   [docs/console.md](docs/console.md#trust-badges).
+- `cosmos import databricks`, second slice (DEC-86): an aggregate over an expression of the
+  view's own columns (`SUM(quantity * unit_price)`, `SUM(CASE WHEN status = 'completed' THEN
+  amount END)`) becomes a measure with that `expr`, and `MEASURE(a) / MEASURE(b)` a ratio
+  metric, other arithmetic of `MEASURE()` references and numbers a derived metric (in any order
+  in the view, a label from `display_name`). Expressions are translated only when they mean the
+  same on every database: columns, numbers, strings, `+ - *`, `CASE`, `IF`, `COALESCE`, `ABS`,
+  and comparisons, `IN`, `IS NULL`, `AND`, `OR`, `NOT` as conditions; division, casts and other
+  functions inside an aggregate, window measures, `FILTER` clauses, joined tables' columns and
+  inline arithmetic of aggregates stay skipped with a warning that names them. The e-commerce
+  export now reads back with `item_revenue` and `completed_revenue`, and a test checks the
+  imported measures and metrics against hand-written SQL on data with NULLs and a zero
+  denominator. See [docs/interoperability.md](docs/interoperability.md#importing-databricks-metric-views).
+- Console: "Why did this change?" on the Explore page (DEC-88). A second view of the query
+  explorer (`/console/explore/?view=change`) compares a metric between two periods and splits
+  the change by one to three dimensions, through the existing `POST /v1/explain-change` with the
+  console's credential, so the caller's row filters and policies apply and the four queries are
+  audited. It shows each period's value and the change, the `contributions_sum_to_total` check
+  per dimension, a table per dimension ranked by contribution with each value's share of the
+  change and an "Other" row for the values past the limit, and links to the audited answer of
+  each of the four `query_id`s, where it can be reproduced. The endpoint's numbers are shown
+  unchanged; the console only formats them. Strings in English and Portuguese. See
+  [docs/console.md](docs/console.md#why-did-this-change).
 - MCP prompts, ready-made workflows for agent users (DEC-102). The MCP server lists three
   prompts, shown as slash commands by Claude Desktop and VS Code: `why_did_it_change(metric,
   before, after)` (`explain_change`, then the evidence), `explain_a_number(metric)` (`explain`,
