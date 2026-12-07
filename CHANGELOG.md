@@ -9,6 +9,17 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: trust badges per metric and measure in the catalog (DEC-105): verified (a
+  reconciliation case with hand-written SQL covers it), reconciled (the latest result of every
+  covering case matched; attention when a covering case was skipped or never ran, when older
+  than `health.max_age` or when recorded under another model hash),
+  fresh (which models it reads declare `freshness`; always unknown in the catalog, which runs no
+  query), owned, and changed recently (a business rule it reads has a version that took effect
+  in the last 30 days or takes effect later). Each badge says why in its tooltip and on the
+  member page, in English and Portuguese; missing data is shown as unknown, never as a pass.
+  Read-only, from the model, the declared cases and the check runs: `trust` on metric and
+  measure rows of `GET /v1/console/catalog` and on `GET /v1/console/members/{id}`. See
+  [docs/console.md](docs/console.md#trust-badges).
 - `cosmos import databricks`, second slice (DEC-86): an aggregate over an expression of the
   view's own columns (`SUM(quantity * unit_price)`, `SUM(CASE WHEN status = 'completed' THEN
   amount END)`) becomes a measure with that `expr`, and `MEASURE(a) / MEASURE(b)` a ratio
