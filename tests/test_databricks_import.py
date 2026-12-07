@@ -655,7 +655,8 @@ def test_imported_expressions_match_hand_written_sql(source, request, tmp_path):
             return out
 
         def hand(grouped: bool) -> dict:
-            columns = ", ".join(f"{sql} AS {name}" for name, sql in EXPR_SQL.items())
+            # Prefixed aliases: `lines` is a reserved word on MySQL and MariaDB.
+            columns = ", ".join(f"{sql} AS h_{name}" for name, sql in EXPR_SQL.items())
             sql = (
                 f"SELECT category, {columns} FROM {table} GROUP BY category"
                 if grouped
@@ -664,7 +665,9 @@ def test_imported_expressions_match_hand_written_sql(source, request, tmp_path):
             out = {}
             for raw in connector.execute(sql).to_pylist():
                 row = {k.lower(): v for k, v in raw.items()}
-                out[row["category"] if grouped else None] = {m: _number(row[m]) for m in metrics}
+                out[row["category"] if grouped else None] = {
+                    m: _number(row[f"h_{m}"]) for m in metrics
+                }
             return out
 
         expected = {**hand(False), **hand(True)}
