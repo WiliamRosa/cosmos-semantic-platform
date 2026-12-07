@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from cosmos_semantic.checks import run_ok
 from cosmos_semantic.errors import CosmosError, NotFoundError, PolicyError, QueryError
 from cosmos_semantic.expressions import describe_filter
-from cosmos_semantic.health import RANK, Health, _parse_at
+from cosmos_semantic.health import RANK, Health, _latest_cases, _parse_at
 
 if TYPE_CHECKING:
     from cosmos_semantic.auth import AuthSettings
@@ -107,6 +107,28 @@ class Console:
     def _health(self) -> dict[str, dict[str, Any]]:
         """State and reasons per knowledge-graph node id (`metric:x`, `rule:y`, ...)."""
         return self.health.states()
+
+    def _trust(self) -> dict[str, list[dict[str, Any]]]:
+        """Trust badges per metric and measure (DEC-105, see ``cosmos_semantic.trust``)."""
+        from cosmos_semantic.trust import TrustBadges
+
+        declared: list[tuple[str, list[str]]] | None = None
+        unreadable = False
+        if self.service.cases_path is not None:
+            try:
+                declared = [(c.id, list(c.request.metrics)) for c in self.service._cases()]
+            except QueryError:
+                unreadable = True
+        runs = self._runs()
+        return TrustBadges(
+            self.graph,
+            self.health.deps,
+            model_hash=self.service.evidence.model_hash,
+            declared_cases=declared,
+            cases_unreadable=unreadable,
+            runs=runs,
+            latest_cases=_latest_cases(runs),
+        ).all()
 
     # -- views -------------------------------------------------------------------------
 
@@ -350,6 +372,7 @@ class Console:
 
         g = self.graph
         health = self._health()
+        trust = self._trust()
         usage = Counter(
             m for r in self._audit() for m in (r.get("request") or {}).get("metrics", [])
         )
@@ -369,6 +392,7 @@ class Console:
                 "state": state["state"],
                 "reasons": state["reasons"],
                 "concepts": concepts_for.get(member, []),
+                **({"trust": trust[member]} if member in trust else {}),
                 **extra,
             }
 
@@ -527,6 +551,7 @@ class Console:
         out: dict[str, Any] = {"detail": detail, "health": health}
         if kind in ("metric", "measure"):
             out["formula"] = self.service.evidence.formula(detail["name"])
+            out["trust"] = self._trust().get(key)
         if kind == "rule":
             out["tests"] = self._rule_tests.get(detail["name"])
         if kind in ("metric", "measure", "rule", "model", "system", "dimension"):

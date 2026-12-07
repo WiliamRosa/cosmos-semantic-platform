@@ -100,7 +100,7 @@ and `<token>` where the credential goes. See [Connect agents](connect-agents.md)
 | Overview | Can we trust the numbers? Ownership, tests, metric health, the last check, 30 days of answers by agents and people |
 | Processes | What does this process depend on, and who owns each part? A graph from source systems to metrics and rules, colored by health |
 | Model map | What is in the model, and how does it fit together? Each data model as a box, each join as a line marked many → one, and the metrics, measures and rules of a model in a side panel |
-| Catalog | What does this metric or rule mean? Definition, formula, versions, reconciliations, what depends on it, recent answers |
+| Catalog | What does this metric or rule mean, and can I trust it? Definition, formula, versions, reconciliations, trust badges, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
 | Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope |
 | Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
@@ -116,6 +116,20 @@ and `<token>` where the credential goes. See [Connect agents](connect-agents.md)
 | Get more room | Collapse the sidebar at its bottom; on a phone the menu opens as a drawer |
 
 Long lists are paged and can be sorted by any column. The catalog keeps its search, filters, sort and page in the address, so a link reproduces the same view and "Back" from a metric returns to it. Answers and check runs are paged by the server: `GET /v1/console/answers` and `GET /v1/console/runs` take `limit` (at most 500) and `offset`, and return `total`, so every answer in the audit log is reachable, not only the latest ones.
+
+## Trust badges
+
+Each metric and measure in the catalog carries five badges (DEC-105). Hover a badge to read why; the member page lists every reason. They are computed by the server from what it already holds, without querying a data source, and they are read-only: `GET /v1/console/catalog` returns them as `trust` on each metric and measure row, and `GET /v1/console/members/{id}` as `trust`, with the same credentials as the other console views and no data value.
+
+| Badge | Yes when | Otherwise |
+| --- | --- | --- |
+| Verified | A reconciliation case with hand-written SQL covers the member: one declared in `COSMOS_CHECK_CASES` or recorded in the check runs log (`COSMOS_RUNS_LOG`), for example by `cosmos check --cases` | No when cases exist but none covers it; unknown when no case is declared or recorded, or the cases file cannot be read |
+| Reconciled | The latest result of every case that covers it matched | No when one failed or errored; needs attention when the oldest match is older than `health.max_age`, or the run recorded another model hash than the server's (the model changed since); unknown when never reconciled or every case was skipped |
+| Fresh | Never | Unknown, always: freshness (DEC-64) is measured by a query in every answer that reads a model with `freshness`, under the caller's row filters, and the catalog runs no query. The reason names the models that declare it (and their `max_age`) or says none does |
+| Owned | The member has an owner (a measure inherits its model's) | Needs attention when the owner is not a declared team; no when none is declared |
+| Changed recently | A business rule it reads has a version that took effect in the last 30 days, or takes effect later | Unknown: the server does not track edits to a member's own YAML (use `cosmos diff`, DEC-80, to compare two versions), so it never claims "unchanged" |
+
+Status is `yes`, `no`, `warn` or `unknown`; reasons are codes with parameters, like health reasons, so the console words them in English or Portuguese. Missing data is always `unknown`, never `yes`. Row filters and policies are unchanged: the reasons carry case ids and titles, model names, owners and rule dates, which any authenticated user already sees in the catalog and check runs.
 
 ## Model map
 

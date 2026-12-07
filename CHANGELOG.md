@@ -9,6 +9,16 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: trust badges per metric and measure in the catalog (DEC-105): verified (a
+  reconciliation case with hand-written SQL covers it), reconciled (its latest results
+  matched; attention when older than `health.max_age` or recorded under another model hash),
+  fresh (which models it reads declare `freshness`; always unknown in the catalog, which runs no
+  query), owned, and changed recently (a business rule it reads has a version that took effect
+  in the last 30 days or takes effect later). Each badge says why in its tooltip and on the
+  member page, in English and Portuguese; missing data is shown as unknown, never as a pass.
+  Read-only, from the model, the declared cases and the check runs: `trust` on metric and
+  measure rows of `GET /v1/console/catalog` and on `GET /v1/console/members/{id}`. See
+  [docs/console.md](docs/console.md#trust-badges).
 - MCP prompts, ready-made workflows for agent users (DEC-102). The MCP server lists three
   prompts, shown as slash commands by Claude Desktop and VS Code: `why_did_it_change(metric,
   before, after)` (`explain_change`, then the evidence), `explain_a_number(metric)` (`explain`,
