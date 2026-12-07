@@ -41,6 +41,7 @@ def run_checks(
     principal: Principal | None = None,
     reports: dict[str, dict[str, Any]] | None = None,
     verified_questions: bool = False,
+    verified_details: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """One check run. Reconciliations need a connector; rule tests run on DuckDB alone.
 
@@ -48,7 +49,9 @@ def run_checks(
     ``user`` (the API and MCP, DEC-45). ``reports``, when given, receives each case's full
     reconciliation report (row diff, diagnosis) by case id; the run itself keeps a summary.
     ``verified_questions`` also checks the model's verified questions (DEC-104): planned
-    without a connector, run and compared with their expected rows with one."""
+    without a connector, run and compared with their expected rows with one. The run keeps no
+    value of their answers; ``verified_details``, when given, receives each question's full
+    detail (the values that differ) by id, for the terminal."""
     from cosmos_semantic.reconcile import check_zoo_case
 
     started = time.perf_counter()
@@ -121,24 +124,32 @@ def run_checks(
         "reconciliations": reconciliations,
     }
     if verified_questions:
-        run["verified_questions"] = _verified(graph, connector)
+        run["verified_questions"] = _verified(graph, connector, verified_details)
         run["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
     return run
 
 
-def _verified(graph: SemanticGraph, connector: Connector | None) -> list[dict[str, Any]]:
+def _verified(
+    graph: SemanticGraph, connector: Connector | None, details: dict[str, str] | None
+) -> list[dict[str, Any]]:
     from cosmos_semantic.readiness import check_verified_question, verified_question_issues
 
     problems = {i.location.split(".", 1)[1]: i.message for i in verified_question_issues(graph)}
     out = []
     for vq in graph.project.verified_questions:
-        item: dict[str, Any] = {"id": vq.id, "question": vq.question}
+        item: dict[str, Any] = {
+            "id": vq.id,
+            "question": vq.question,
+            "checked": vq.expect is not None,
+        }
         if vq.id in problems:
             item.update(outcome="error", detail=problems[vq.id])
         elif connector is None:
             item.update(outcome="skipped", detail="planned; no data source to run it")
         else:
-            item = check_verified_question(vq, graph, connector)
+            item, full = check_verified_question(vq, graph, connector)
+            if details is not None:
+                details[vq.id] = full
         out.append(item)
     return out
 

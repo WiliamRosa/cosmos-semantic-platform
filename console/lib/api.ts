@@ -138,6 +138,9 @@ export interface VerifiedQuestion {
     at: string;
     run_id: string;
     outcome: "pass" | "fail" | "error" | "skipped";
+    /** Whether the run compared the rows with `expect`; a pass without it is not proof. */
+    checked?: boolean;
+    /** Never a value of the answer: which columns or how many rows differ. */
     detail?: string;
   } | null;
 }
@@ -146,7 +149,9 @@ export type ReadinessReason =
   | "metrics_not_ready"
   | "no_verified_questions"
   | "verified_invalid"
-  | "verified_failing";
+  | "verified_failing"
+  | "verified_not_run"
+  | "verified_unchecked";
 
 export interface Readiness {
   approved: boolean;

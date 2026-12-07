@@ -420,7 +420,10 @@ class Console:
         approved for agents. Computed from the model and the check runs, never set by hand."""
         from cosmos_semantic.readiness import readiness_report
 
-        return readiness_report(self.graph, self._runs())
+        # Only runs of this version of the model prove its verified questions.
+        return readiness_report(
+            self.graph, self._runs(), model_hash=self.service.evidence.model_hash
+        )
 
     @cached_property
     def _metrics_by_model(self) -> dict[str, list[str]]:

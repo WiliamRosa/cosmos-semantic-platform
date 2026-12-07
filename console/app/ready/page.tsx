@@ -68,7 +68,7 @@ function Approval({ r }: { r: Readiness }) {
           <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm">
             {r.reasons.map((reason) => (
               <li key={reason.code}>
-                {t(`ready.reason.${reason.code}` as Key, { count: reason.count ?? 0 })}
+                <Rich text={t(`ready.reason.${reason.code}` as Key, { count: reason.count ?? 0 })} />
               </li>
             ))}
           </ul>
@@ -187,7 +187,10 @@ function QuestionTable({ questions }: { questions: VerifiedQuestion[] }) {
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-          {questions.map((q) => (
+          {questions.map((q) => {
+            // A pass without `expect` only proves the request runs.
+            const unchecked = q.latest?.outcome === "pass" && (q.latest.checked === false || !q.has_expect);
+            return (
             <tr key={q.id} className="align-top">
               <td className="px-4 py-3">
                 <div className="font-medium text-slate-900 dark:text-slate-100">{q.question}</div>
@@ -202,8 +205,8 @@ function QuestionTable({ questions }: { questions: VerifiedQuestion[] }) {
               <td className="px-4 py-3 text-right">
                 {q.latest ? (
                   <>
-                    <div className={`font-medium ${OUTCOME_STYLE[q.latest.outcome] ?? ""}`}>
-                      {t(`ready.outcome.${q.latest.outcome}` as Key)}
+                    <div className={`font-medium ${OUTCOME_STYLE[unchecked ? "skipped" : q.latest.outcome] ?? ""}`}>
+                      {unchecked ? t("ready.outcome.unchecked") : t(`ready.outcome.${q.latest.outcome}` as Key)}
                     </div>
                     <div className="text-xs text-slate-500">{date(q.latest.at)}</div>
                     {q.latest.outcome !== "pass" && q.latest.detail && (
@@ -217,7 +220,8 @@ function QuestionTable({ questions }: { questions: VerifiedQuestion[] }) {
                 )}
               </td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
     </TableFrame>

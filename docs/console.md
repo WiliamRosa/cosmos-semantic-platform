@@ -100,7 +100,7 @@ and `<token>` where the credential goes. See [Connect agents](connect-agents.md)
 | Overview | Can we trust the numbers? Ownership, tests, metric health, the last check, 30 days of answers by agents and people |
 | Processes | What does this process depend on, and who owns each part? A graph from source systems to metrics and rules, colored by health |
 | Model map | What is in the model, and how does it fit together? Each data model as a box, each join as a line marked many → one, and the metrics, measures and rules of a model in a side panel |
-| Ready for agents | Is the model ready for AI agents? Each metric's score (description, owner, synonyms, personal-data classification, example questions) with how to fix each gap, the verified questions with their latest check, and whether the model is approved for agents (DEC-104) |
+| Ready for agents | Is the model ready for AI agents? Each metric's score (description, owner, synonyms, personal-data classification by a heuristic on names, example questions) with how to fix each gap, the verified questions with their latest check, and whether the model is approved for agents: every verified question passed its latest run on the current model (DEC-104) |
 | Catalog | What does this metric or rule mean? Definition, formula, versions, reconciliations, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
 | Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope |

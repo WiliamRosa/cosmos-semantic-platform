@@ -15,6 +15,7 @@ from cosmos_semantic.checks import append_run, run_checks, run_ok
 from cosmos_semantic.cli import app
 from cosmos_semantic.compiler import compile_project
 from cosmos_semantic.connectors import DataSourceConfig, connect
+from cosmos_semantic.evidence import EvidenceBuilder
 from cosmos_semantic.loader import load_project, locate_members
 from cosmos_semantic.readiness import (
     agent_examples,
@@ -132,24 +133,61 @@ def test_personal_data_names_the_unclassified_dimensions_an_agent_could_reach():
 
 
 def test_approved_for_agents_is_computed_from_the_checks_and_the_runs():
-    ready = _project(metrics=_project()["metrics"][:1])
-    graph = compile_project(Project.model_validate(ready))
-    assert readiness_report(graph)["approved"] is True
-    failing = {
-        "at": "2026-12-07T00:00:00+00:00",
-        "run_id": "run_x",
-        "verified_questions": [{"id": "revenue_by_status", "outcome": "fail"}],
-    }
-    report = readiness_report(graph, [failing])
-    assert report["approved"] is False
+    project = _project(metrics=_project()["metrics"][:1])
+    project["verified_questions"][0]["expect"] = [{"orders__status": "completed"}]
+    graph = compile_project(Project.model_validate(project))
+    model = "hash_now"
+
+    def run(outcome: str, model_hash: str = model, run_id: str = "run_x") -> dict:
+        return {
+            "at": "2026-12-07T00:00:00+00:00",
+            "run_id": run_id,
+            "model_hash": model_hash,
+            "verified_questions": [{"id": "revenue_by_status", "outcome": outcome}],
+        }
+
+    def reasons(runs) -> list[dict]:
+        return readiness_report(graph, runs, model_hash=model)["reasons"]
+
+    # Every metric is ready, but nothing proves the question yet.
+    not_run = [{"code": "verified_not_run", "count": 1}]
+    assert readiness_report(graph, [], model_hash=model)["approved"] is False
+    assert reasons([]) == not_run
+    # Planned only (no data source) is not proof.
+    assert reasons([run("skipped")]) == not_run
+    # A pass on another version of the model is not proof either.
+    assert reasons([run("pass", model_hash="hash_before")]) == not_run
+    # Without the current model's hash, no run counts.
+    assert readiness_report(graph, [run("pass")])["approved"] is False
+    # A failure on this model.
+    report = readiness_report(graph, [run("fail")], model_hash=model)
     assert report["reasons"] == [{"code": "verified_failing", "count": 1}]
     assert report["verified_questions"][0]["latest"]["outcome"] == "fail"
-    # A later passing run clears it.
-    passing = {**failing, "verified_questions": [{"id": "revenue_by_status", "outcome": "pass"}]}
-    assert readiness_report(graph, [failing, passing])["approved"] is True
+    # A later passing run on the same model approves it.
+    report = readiness_report(graph, [run("fail"), run("pass", run_id="run_y")], model_hash=model)
+    assert report["approved"] is True and report["reasons"] == []
+    assert report["verified_questions"][0]["latest"]["run_id"] == "run_y"
+
+    # A question without `expect` runs, but its values are not checked: not verified.
+    unchecked = compile_project(Project.model_validate(_project(metrics=project["metrics"])))
+    report = readiness_report(unchecked, [run("pass")], model_hash=model)
+    assert report["reasons"] == [{"code": "verified_unchecked", "count": 1}]
+
     # Not ready metrics and no verified questions are reasons too.
     report = readiness_report(_graph(verified_questions=[]))
     assert {r["code"] for r in report["reasons"]} == {"metrics_not_ready", "no_verified_questions"}
+
+
+def test_invalid_questions_count_neither_as_examples_nor_for_agents():
+    bad = {"id": "bad", "question": "?", "request": {"metrics": ["gross_revenue"], "x": 1}}
+    graph = _graph(verified_questions=[bad])
+    examples = next(
+        c
+        for c in _metric(readiness_report(graph), "gross_revenue")["checks"]
+        if c["check"] == "examples"
+    )
+    assert not examples["ok"]
+    assert agent_examples(graph) == []
 
 
 @pytest.mark.parametrize(
@@ -233,7 +271,19 @@ def test_check_runs_the_verified_questions_and_compares_the_rows(default_data):
     wrong = compile_project(project)
     run = run_checks(wrong, model_hash="h", connector=default_data, verified_questions=True)
     failed = next(q for q in run["verified_questions"] if q["id"] == "discount_rate_overall")
-    assert failed["outcome"] == "fail" and "expected" in failed["detail"]
+    # The run (and so the console) gets no value; the terminal gets them through details.
+    assert failed["outcome"] == "fail"
+    assert failed["detail"] == "values differ in ['discount_rate']"
+    assert "0.5" not in json.dumps(run["verified_questions"])
+    details: dict[str, str] = {}
+    run_checks(
+        wrong,
+        model_hash="h",
+        connector=default_data,
+        verified_questions=True,
+        verified_details=details,
+    )
+    assert "expected {'discount_rate': 0.5}" in details["discount_rate_overall"]
     assert not run_ok(run)
 
     # Without a data source they are planned only; partial runs (no flag) leave them out.
@@ -309,7 +359,7 @@ def test_console_readiness_view(graph, duckdb_connector, tmp_path, monkeypatch):
         runs,
         run_checks(
             graph,
-            model_hash="h",
+            model_hash=EvidenceBuilder(graph).model_hash,
             connector=duckdb_connector,
             verified_questions=True,
         ),
@@ -326,6 +376,9 @@ def test_console_readiness_view(graph, duckdb_connector, tmp_path, monkeypatch):
     assert {r["code"] for r in body["reasons"]} >= {"metrics_not_ready", "verified_failing"}
     net = next(m for m in body["metrics"] if m["name"] == "net_revenue")
     assert net["score"] == 100 and net["ready"]
+    assert all(
+        "got" not in (q["latest"].get("detail") or "") for q in body["verified_questions"]
+    ), "no value of a failing question reaches the console"
     latest = {q["id"]: q["latest"]["outcome"] for q in body["verified_questions"]}
     assert latest == {
         "net_revenue_by_status": "fail",

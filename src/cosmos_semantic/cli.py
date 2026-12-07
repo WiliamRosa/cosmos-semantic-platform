@@ -1016,6 +1016,8 @@ def check(
     try:
         graph = compile_project(load_project(model))
         loaded, cases_hash = cases_from_bytes(cases.read_bytes()) if cases else ([], None)
+        # The values behind a failing verified question: printed here, never logged.
+        details: dict[str, str] = {}
         name = None
         conns = None
         if loaded or run_questions:
@@ -1039,6 +1041,7 @@ def check(
             source=name,
             cases=loaded,
             verified_questions=True,
+            verified_details=details,
         )
         # The cases file this run read: the API and MCP (COSMOS_CHECK_CASES) should read the
         # same one, since health matches cases by id.
@@ -1059,7 +1062,7 @@ def check(
         tests = run["rule_tests"]
         typer.echo(f"rule tests       {tests['passed']}/{tests['total']} pass")
         if github:
-            _print_check_annotations(run, model, cases)
+            _print_check_annotations(run, model, cases, details)
         for failure in [] if github else tests["failures"]:
             typer.secho(
                 f"  FAIL {failure['rule']} #{failure['test']}: {failure['detail']}", fg="red"
@@ -1086,7 +1089,8 @@ def check(
             if github and item["outcome"] in ("fail", "error"):
                 continue
             typer.secho(
-                f"{item['id']:30} {item['outcome']:7} {item.get('detail', '')}",
+                f"{item['id']:30} {item['outcome']:7} "
+                f"{details.get(item['id'], item.get('detail', ''))}",
                 fg=typer.colors.RED
                 if item["outcome"] in ("fail", "error")
                 else typer.colors.GREEN
@@ -1115,7 +1119,9 @@ def _locate_cases(cases: Path) -> dict[str, int]:
     return found
 
 
-def _print_check_annotations(run: dict, model: Path, cases: Path | None) -> None:
+def _print_check_annotations(
+    run: dict, model: Path, cases: Path | None, details: dict[str, str] | None = None
+) -> None:
     """A check run's failures as GitHub Actions annotations: each failing rule test on its
     rule's YAML, each failing or erroring reconciliation case on its case."""
     from cosmos_semantic.loader import locate_members, member_source
@@ -1161,7 +1167,8 @@ def _print_check_annotations(run: dict, model: Path, cases: Path | None) -> None
         typer.echo(
             _annotation(
                 "error",
-                f"{item['question']}: {item.get('detail', item['outcome'])}",
+                f"{item['question']}: "
+                f"{(details or {}).get(item['id'], item.get('detail', item['outcome']))}",
                 file=source[0] if source else None,
                 line=source[1] if source else None,
                 title=member,

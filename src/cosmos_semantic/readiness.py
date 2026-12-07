@@ -7,16 +7,17 @@ Readiness is computed from the model, never set by hand. Each metric gets five c
 - ``owner``: a team answers for it (its own ``owner``);
 - ``synonyms``: a glossary concept maps to it with at least one synonym, so agents find it
   from the words people use;
-- ``personal_data``: every dimension an agent could group it by whose name looks like
-  personal or sensitive data (an e-mail, a tax id, a health plan) is classified with
-  ``sensitivity``;
-- ``examples``: a verified question asks for it.
+- ``personal_data`` (a heuristic on names): every dimension an agent could group it by whose
+  name looks like personal or sensitive data (an e-mail, a tax id, a health plan) is
+  classified with ``sensitivity``;
+- ``examples``: a verified question an agent can ask asks for it.
 
 A verified question is a question tied to the request that answers it. ``cosmos check``
 plans each one as an agent would ask it and, with a data source, runs it and compares the
 rows with its ``expect``. The model is "approved for agents" when every metric passes every
-check, every verified question plans, and the latest check run that ran them found no
-failure.
+check and every verified question has ``expect`` and passed its latest run on the current
+model (the same ``model_hash``): planned only, never run, or run on an earlier version of the
+model is not proof.
 """
 
 from __future__ import annotations
@@ -74,8 +75,12 @@ def unclassified_dimensions(graph: SemanticGraph, metric: str) -> list[str]:
     return out
 
 
-def metric_readiness(graph: SemanticGraph) -> list[dict[str, Any]]:
-    """One row per metric: each check with whether it passes and, when not, how to fix it."""
+def metric_readiness(graph: SemanticGraph, invalid: set[str] | None = None) -> list[dict[str, Any]]:
+    """One row per metric: each check with whether it passes and, when not, how to fix it.
+    ``invalid`` are the ids of verified questions an agent cannot ask: they do not count as
+    examples."""
+    if invalid is None:
+        invalid = invalid_question_ids(graph)
     with_synonyms = {
         c.maps_to
         for c in graph.project.glossary
@@ -84,6 +89,8 @@ def metric_readiness(graph: SemanticGraph) -> list[dict[str, Any]]:
     concepts = {c.maps_to for c in graph.project.glossary if c.maps_to}
     asked: dict[str, list[str]] = {}
     for vq in graph.project.verified_questions:
+        if vq.id in invalid:
+            continue
         for name in vq.request.get("metrics") or []:
             if isinstance(name, str):
                 asked.setdefault(name, []).append(vq.id)
@@ -150,41 +157,62 @@ def _check(check: str, ok: bool, fix: str, **params: Any) -> dict[str, Any]:
 
 
 def readiness_report(
-    graph: SemanticGraph, runs: list[dict[str, Any]] | None = None
+    graph: SemanticGraph,
+    runs: list[dict[str, Any]] | None = None,
+    *,
+    model_hash: str | None = None,
 ) -> dict[str, Any]:
     """Readiness of every metric, the verified questions with their latest outcome, and
-    whether the model is approved for agents. ``runs`` are check runs, oldest first."""
-    metrics = metric_readiness(graph)
+    whether the model is approved for agents. ``runs`` are check runs, oldest first; only the
+    runs of the current model (``model_hash``) count, so a pass on an earlier version of the
+    model proves nothing about this one."""
     problems = {i.location.split(".", 1)[1]: i.message for i in verified_question_issues(graph)}
+    metrics = metric_readiness(graph, set(problems))
     latest: dict[str, dict[str, Any]] = {}
     for run in runs or []:
+        if model_hash is None or run.get("model_hash") != model_hash:
+            continue
         for item in run.get("verified_questions") or []:
             latest[item["id"]] = {"at": run["at"], "run_id": run["run_id"], **item}
     questions = []
     for vq in graph.project.verified_questions:
-        item = {
-            "id": vq.id,
-            "question": vq.question,
-            "request": vq.request,
-            "has_expect": vq.expect is not None,
-            "problem": problems.get(vq.id),
-            "latest": latest.get(vq.id),
-        }
-        questions.append(item)
+        questions.append(
+            {
+                "id": vq.id,
+                "question": vq.question,
+                "request": vq.request,
+                "has_expect": vq.expect is not None,
+                "problem": problems.get(vq.id),
+                "latest": latest.get(vq.id),
+            }
+        )
+
+    def outcome(q: dict[str, Any]) -> str | None:
+        return q["latest"]["outcome"] if q["latest"] else None
+
     reasons = []
     not_ready = [m["name"] for m in metrics if not m["ready"]]
     if not_ready:
         reasons.append({"code": "metrics_not_ready", "count": len(not_ready)})
     if not questions:
         reasons.append({"code": "no_verified_questions"})
-    invalid = [q["id"] for q in questions if q["problem"]]
-    if invalid:
-        reasons.append({"code": "verified_invalid", "count": len(invalid)})
-    failing = [
-        q["id"] for q in questions if q["latest"] and q["latest"]["outcome"] in ("fail", "error")
-    ]
-    if failing:
-        reasons.append({"code": "verified_failing", "count": len(failing)})
+    groups = {
+        "verified_invalid": [q for q in questions if q["problem"]],
+        "verified_failing": [q for q in questions if outcome(q) in ("fail", "error")],
+        # Planned only, or no run of this model yet: nothing proves the answer.
+        "verified_not_run": [
+            q for q in questions if not q["problem"] and outcome(q) in (None, "skipped")
+        ],
+        # It runs, but without `expect` nothing checks its values.
+        "verified_unchecked": [
+            q
+            for q in questions
+            if not q["problem"] and outcome(q) == "pass" and not q["has_expect"]
+        ],
+    }
+    for code, items in groups.items():
+        if items:
+            reasons.append({"code": code, "count": len(items)})
     return {
         "approved": not reasons,
         "reasons": reasons,
@@ -229,14 +257,32 @@ def verified_question_issues(graph: SemanticGraph) -> list[Issue]:
     return issues
 
 
+def invalid_question_ids(graph: SemanticGraph) -> set[str]:
+    return {i.location.split(".", 1)[1] for i in verified_question_issues(graph)}
+
+
 def check_verified_question(
     vq: VerifiedQuestion, graph: SemanticGraph, connector: Connector
-) -> dict[str, Any]:
-    """Runs one verified question as an agent and compares the rows with ``expect``."""
+) -> tuple[dict[str, Any], str]:
+    """Runs one verified question as an agent and compares the rows with ``expect``.
+
+    Returns the item for the runs log and the full detail. The item's ``detail`` never holds a
+    value: the runs log reaches every console user, and the values were computed under the
+    question's own ``user`` context, not theirs. The full detail, with the values that
+    differ, is for the terminal and CI annotations of the person who ran the check."""
     from cosmos_semantic.planner import Planner, Principal, QueryRequest
     from cosmos_semantic.reference import _close, _norm, server_today
 
-    item: dict[str, Any] = {"id": vq.id, "question": vq.question}
+    item: dict[str, Any] = {
+        "id": vq.id,
+        "question": vq.question,
+        "checked": vq.expect is not None,
+    }
+
+    def done(outcome: str, detail: str, full: str | None = None) -> tuple[dict[str, Any], str]:
+        item.update(outcome=outcome, detail=detail)
+        return item, full or detail
+
     try:
         request = QueryRequest.model_validate(vq.request)
         if request.as_of is None:
@@ -245,17 +291,17 @@ def check_verified_question(
         compiled = planner.plan(request, Principal(user=vq.user, channel="mcp"))
         rows = connector.execute(compiled.sql).to_pylist()
     except (CosmosError, ValidationError) as exc:
-        item.update(outcome="error", detail=f"{type(exc).__name__}: {exc}")
-        return item
+        # A database message may quote values: the log keeps the error type only.
+        return done(
+            "error", f"{type(exc).__name__}: question could not run", f"{type(exc).__name__}: {exc}"
+        )
     item["rows"] = len(rows)
     if vq.expect is None:
-        item.update(outcome="pass", detail="ran; no expected values")
-        return item
+        return done("pass", "ran; values not checked (no `expect`)")
     columns = [c.name for c in compiled.columns]
     unknown = sorted({k for row in vq.expect for k in row} - set(columns))
     if unknown:
-        item.update(outcome="fail", detail=f"`expect` names columns the answer lacks: {unknown}")
-        return item
+        return done("fail", f"`expect` names columns the answer lacks: {unknown}")
     keys = [c for c in columns if any(c in row for row in vq.expect)]
 
     def norm(value: Any) -> Any:
@@ -270,24 +316,27 @@ def check_verified_question(
     got = sorted((tuple(norm(r.get(c)) for c in keys) for r in rows), key=key)
     want = sorted((tuple(norm(r.get(c)) for c in keys) for r in vq.expect), key=key)
     if len(got) != len(want):
-        item.update(outcome="fail", detail=f"{len(got)} rows, expected {len(want)}")
-        return item
+        return done("fail", f"{len(got)} rows, expected {len(want)}")
     for g_row, w_row in zip(got, want, strict=True):
         if not _close(g_row, w_row):
-            item.update(
-                outcome="fail",
-                detail=f"got {dict(zip(keys, g_row, strict=True))}, "
+            differ = [
+                k for k, g, w in zip(keys, g_row, w_row, strict=True) if not _close((g,), (w,))
+            ]
+            return done(
+                "fail",
+                f"values differ in {differ}",
+                f"got {dict(zip(keys, g_row, strict=True))}, "
                 f"expected {dict(zip(keys, w_row, strict=True))}",
             )
-            return item
-    item.update(outcome="pass", detail=f"{len(got)} row{'' if len(got) == 1 else 's'} as expected")
-    return item
+    return done("pass", f"{len(got)} row{'' if len(got) == 1 else 's'} as expected")
 
 
 def agent_examples(graph: SemanticGraph, metric: str | None = None) -> list[dict[str, Any]]:
-    """Verified questions as examples for agents: the question and the request to send."""
+    """Verified questions as examples for agents: the question and the request to send.
+    Questions an agent cannot ask (``verified_question_issues``) are left out."""
+    invalid = invalid_question_ids(graph)
     return [
         {"id": vq.id, "question": vq.question, "request": vq.request}
         for vq in graph.project.verified_questions
-        if metric is None or metric in (vq.request.get("metrics") or [])
+        if vq.id not in invalid and (metric is None or metric in (vq.request.get("metrics") or []))
     ]

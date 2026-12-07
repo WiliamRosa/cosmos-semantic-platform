@@ -715,8 +715,10 @@ class VerifiedQuestion(_Base):
         None,
         description=(
             "The expected rows, keyed by output column, such as `net_revenue: 1234.5`; order "
-            "does not matter and numbers match within 1e-6. Without it, the request only has "
-            "to run."
+            "does not matter. Numbers are rounded to 4 decimals on both sides, then match "
+            "within a relative or absolute tolerance of 1e-6. A column left out is not "
+            "compared. Without it, the request only has to run, and the question does not "
+            "count as verified."
         ),
     )
 
