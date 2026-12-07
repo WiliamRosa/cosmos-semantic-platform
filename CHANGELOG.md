@@ -22,6 +22,16 @@ format or the API; such changes are listed under **Changed**.
   as do tables more than one relationship away and relationships Power BI may carry the filter
   across further. Checked against hand-written SQL on every available database. See
   [docs/interoperability.md](docs/interoperability.md#row-level-security).
+- Console: "Why did this change?" on the Explore page (DEC-88). A second view of the query
+  explorer (`/console/explore/?view=change`) compares a metric between two periods and splits
+  the change by one to three dimensions, through the existing `POST /v1/explain-change` with the
+  console's credential, so the caller's row filters and policies apply and the four queries are
+  audited. It shows each period's value and the change, the `contributions_sum_to_total` check
+  per dimension, a table per dimension ranked by contribution with each value's share of the
+  change and an "Other" row for the values past the limit, and links to the audited answer of
+  each of the four `query_id`s, where it can be reproduced. The endpoint's numbers are shown
+  unchanged; the console only formats them. Strings in English and Portuguese. See
+  [docs/console.md](docs/console.md#why-did-this-change).
 - MCP prompts, ready-made workflows for agent users (DEC-102). The MCP server lists three
   prompts, shown as slash commands by Claude Desktop and VS Code: `why_did_it_change(metric,
   before, after)` (`explain_change`, then the evidence), `explain_a_number(metric)` (`explain`,
