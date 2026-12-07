@@ -1587,9 +1587,10 @@ def _row_level_security(
             f"{where} ({' '.join(text.split())}) imported as row filters on `{tname}` and "
             f"{joined}, reading `$user.{field}` (claim `{claim}`). Differences: they apply to "
             "every caller, while Power BI applies them to the role's members (non-members see "
-            "nothing, workspace admins, members and contributors see everything); DAX compares text ignoring case and "
-            "Cosmos compares it exactly; USERNAME() returns DOMAIN\\user outside the Power BI "
-            "service"
+            "nothing, workspace admins, members and contributors see everything); DAX compares "
+            "text ignoring case, while Cosmos compares it as the database does (exactly on most "
+            "databases, ignoring case under the default collations of SQL Server, MySQL and "
+            "MariaDB); USERNAME() returns DOMAIN\\user outside the Power BI service"
         )
         used = True
     if not used:

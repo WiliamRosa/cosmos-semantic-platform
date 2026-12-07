@@ -322,8 +322,9 @@ def test_cli_rls_claim(tmp_path):
 SELLERS = [
     (1, "Ana", "West", "alice@example.com"),
     (2, "Bruno", "East", "bob@example.com"),
-    # DAX compares text ignoring case, so Power BI would also show this seller to alice;
-    # Cosmos compares exactly and does not (documented, fails closed).
+    # DAX compares text ignoring case, so Power BI also shows this seller to alice. Cosmos
+    # compares as the database does: exactly on most, ignoring case under the default
+    # collations of SQL Server, MySQL and MariaDB.
     (3, "Carla", "West", "Alice@Example.com"),
     (4, "Davi", "East", None),
 ]
@@ -409,7 +410,13 @@ def test_filtered_answer_matches_hand_written_sql(source, request, tmp_path):
             )
             assert by_name == hand("p.seller_name, SUM(s.amount)", "GROUP BY p.seller_name")
         alice = cosmos(QueryRequest(metrics=["amount"]), "alice@example.com")
-        assert alice == [(150.0,)]  # not seller 3 (`Alice@Example.com`), not the unassigned sale
+        # Never the unassigned sale; seller 3 (`Alice@Example.com`) only where the database
+        # compares text ignoring case, as DAX does.
+        ignores_case = _values(
+            connector,
+            f"SELECT COUNT(*) FROM {t['sellers']} p WHERE p.email = 'ALICE@EXAMPLE.COM'",
+        ) != [(0,)]
+        assert alice == ([(180.0,)] if ignores_case else [(150.0,)])
         # The email dimension is personal: an agent gets the same filtered answer, but cannot
         # group by the raw emails.
         assert cosmos(QueryRequest(metrics=["amount"]), "alice@example.com", "mcp") == alice
