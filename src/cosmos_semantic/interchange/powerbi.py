@@ -1544,6 +1544,9 @@ def _row_level_security(
         dims = target.model.setdefault("dimensions", [])
         if info["spec"] not in dims:  # a hidden column becomes a dimension the filter reads
             dims.append(info["spec"])
+        # The identity column of a security filter (usually an email) is personal data, so
+        # agents cannot group by it or list its values.
+        info["spec"].setdefault("sensitivity", "personal")
         rname, tname = ident(role["name"]), target.model["name"]
         user = f"$user.{field}"
         target.model.setdefault("row_filters", []).append(

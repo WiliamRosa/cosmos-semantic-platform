@@ -154,13 +154,35 @@ def test_user_principal_name_becomes_row_filters(tmp_path, dax):
     assert (context["email"].claim, context["email"].required) == ("email", True)
     # The hidden column becomes a dimension because the filter reads it.
     sellers = next(m for m in result.project.semantic_models if m.name == "sellers")
-    assert "email" in {d.name for d in sellers.dimensions}
+    sensitivity = {d.name: d.sensitivity for d in sellers.dimensions}
+    # The identity column of the security filter is personal data; the others are not.
+    assert sensitivity == {"seller_name": None, "region": None, "email": "personal"}
     joined = "\n".join(result.warnings)
     assert "imported as row filters on `sellers` and `sales`" in joined
     assert "ignoring case" in joined
     # `Lines` is two relationships away from `Sellers`: reported, not filtered.
     assert "also restricts `Lines` in Power BI" in joined
     assert not [i for i in graph.issues if i.severity == "error"]
+
+
+def test_a_visible_rls_column_is_marked_personal_too(tmp_path):
+    path = _bim(tmp_path)
+    model = json.loads(path.read_text(encoding="utf-8"))
+    email = model["model"]["tables"][0]["columns"][3]
+    assert email["name"] == "email"
+    del email["isHidden"]
+    path.write_text(json.dumps(model), encoding="utf-8")
+    result, graph = _imported(path)
+    sellers = next(m for m in result.project.semantic_models if m.name == "sellers")
+    assert [(d.name, d.sensitivity) for d in sellers.dimensions if d.name == "email"] == [
+        ("email", "personal")
+    ]
+    # Agents cannot group by it; the row filters that read it still apply to them.
+    planner = Planner(graph, "duckdb")
+    agent = Principal(user={"email": "alice@example.com"}, channel="mcp")
+    with pytest.raises(PolicyError, match="personal data"):
+        planner.plan(QueryRequest(metrics=["amount"], dimensions=["sellers.email"]), agent)
+    assert "ALICE@EXAMPLE.COM" in planner.plan(QueryRequest(metrics=["amount"]), agent).sql.upper()
 
 
 def test_rls_claim_names_the_token_claim(tmp_path):
@@ -367,8 +389,8 @@ def test_filtered_answer_matches_hand_written_sql(source, request, tmp_path):
         _, graph = _imported(_bim(tmp_path))
         planner = Planner(graph, connector.dialect, connector.config.schema_map)
 
-        def cosmos(req: QueryRequest, email: str) -> list[tuple]:
-            sql = planner.plan(req, Principal(user={"email": email})).sql
+        def cosmos(req: QueryRequest, email: str, channel: str = "cli") -> list[tuple]:
+            sql = planner.plan(req, Principal(user={"email": email}, channel=channel)).sql
             return _values(connector, sql)
 
         def hand(select: str, group: str = "") -> list[tuple]:
@@ -388,6 +410,14 @@ def test_filtered_answer_matches_hand_written_sql(source, request, tmp_path):
             assert by_name == hand("p.seller_name, SUM(s.amount)", "GROUP BY p.seller_name")
         alice = cosmos(QueryRequest(metrics=["amount"]), "alice@example.com")
         assert alice == [(150.0,)]  # not seller 3 (`Alice@Example.com`), not the unassigned sale
+        # The email dimension is personal: an agent gets the same filtered answer, but cannot
+        # group by the raw emails.
+        assert cosmos(QueryRequest(metrics=["amount"]), "alice@example.com", "mcp") == alice
+        with pytest.raises(PolicyError, match="personal data"):
+            planner.plan(
+                QueryRequest(metrics=["amount"], dimensions=["sellers.email"]),
+                Principal(user={"email": "alice@example.com"}, channel="mcp"),
+            )
 
         # `Lines` is two relationships away: not restricted (reported by the import).
         lines = cosmos(QueryRequest(metrics=["quantity"]), "alice@example.com")

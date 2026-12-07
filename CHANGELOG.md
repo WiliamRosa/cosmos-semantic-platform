@@ -15,7 +15,8 @@ format or the API; such changes are listed under **Changed**.
   exact form `T[c] = USERPRINCIPALNAME()` (or `USERNAME()`) becomes `{c} = $user.email` on `T`
   and `{t.c} = $user.email` on every model with a direct many-to-one join to `T` (Power BI
   restricts the facts through the relationship; a Cosmos row filter applies only when its model
-  takes part in the query). `email` is declared in `user_context` as a required claim, so a
+  takes part in the query). The column `c` becomes a dimension with `sensitivity: personal`
+  (hidden or not), so agents cannot group by the raw emails. `email` is declared in `user_context` as a required claim, so a
   caller without it is denied; `--rls-claim` names another claim. Several roles, static roles,
   `LOOKUPVALUE`, other functions and operators stay warnings that name the condition skipped,
   as do tables more than one relationship away and relationships Power BI may carry the filter

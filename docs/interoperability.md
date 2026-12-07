@@ -101,7 +101,7 @@ Reported as warnings, never dropped silently: other iterators (`COUNTX`, `PRODUC
 
 Without row filters, an imported model returns every row to every user. The import translates one dynamic pattern, the most common, and fails closed on everything else (DEC-89): when the model has exactly one role, with model permission `read`, each of its table filters of the exact form `T[c] = USERPRINCIPALNAME()` or `T[c] = USERNAME()` (either side first, `T` the role's own table, `c` an imported text column) becomes:
 
-- the row filter `{c} = $user.email` on `T` (a hidden `c` becomes a dimension, since the filter reads it);
+- the row filter `{c} = $user.email` on `T` (a hidden `c` becomes a dimension, since the filter reads it). The dimension `c`, hidden or not, gets `sensitivity: personal`: it is the identity column of a security filter, so AI agents cannot group or filter by the raw emails and its values are never listed; the row filters that read it still apply to every caller;
 - the row filter `{t.c} = $user.email` on each model with a direct many-to-one join to `T`. In Power BI the role's filter on a dimension table restricts the facts through the relationship; in Cosmos a row filter applies only when its model takes part in the query, so revenue alone, which reads the facts only, would otherwise not be restricted;
 - `email` in `user_context`, a required claim: a caller whose token has no such claim is denied, not shown every row. `cosmos import powerbi ... --rls-claim upn` reads the claim `upn` (`$user.upn`) instead.
 
