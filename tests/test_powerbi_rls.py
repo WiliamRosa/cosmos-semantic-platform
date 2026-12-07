@@ -1,0 +1,401 @@
+"""Power BI row-level security imported as row filters (DEC-89).
+
+Only the exact dynamic pattern `T[c] = USERPRINCIPALNAME()` (or `USERNAME()`) on the role's own
+table, in a model with a single role, is translated; everything else stays a warning. The
+filtered answers are checked against hand-written SQL on every available database."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pyarrow as pa
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from cosmos_semantic import demo_data
+from cosmos_semantic.cli import app
+from cosmos_semantic.compiler import compile_project
+from cosmos_semantic.errors import PolicyError
+from cosmos_semantic.interchange import dump_project, import_model
+from cosmos_semantic.planner import Planner, Principal, QueryRequest
+from cosmos_semantic.spec import Project
+
+SOURCES = [
+    "duckdb_connector",
+    "postgres_connector",
+    "sqlserver_connector",
+    "databricks_connector",
+    "snowflake_connector",
+    "mysql_connector",
+    "mariadb_connector",
+    "oracle_connector",
+    "bigquery_connector",
+    "trino_connector",
+]
+RLS = "Sellers[email] = USERPRINCIPALNAME()"
+
+
+def _table(name: str, physical: str, columns, measures: dict[str, str] | None = None):
+    return {
+        "name": name,
+        "columns": [
+            {"name": c, "dataType": t, "sourceColumn": c, **({"isHidden": True} if h else {})}
+            for c, t, h in columns
+        ],
+        "partitions": [
+            {"name": name, "source": {"type": "query", "query": f"SELECT * FROM {physical}"}}
+        ],
+        "measures": [{"name": k, "expression": v} for k, v in (measures or {}).items()],
+    }
+
+
+def _bim(
+    directory: Path,
+    roles: list[dict] | None = None,
+    relationships: list[dict] | None = None,
+) -> Path:
+    """`Sellers` (the hidden `email` the role reads), `Sales` (many-to-one to `Sellers`) and
+    `Lines` (many-to-one to `Sales`, so two relationships away from `Sellers`)."""
+    tables = [
+        _table(
+            "Sellers",
+            "public.powerbi_rls_sellers",
+            [
+                ("seller_id", "int64", True),
+                ("seller_name", "string", False),
+                ("region", "string", False),
+                ("email", "string", True),
+            ],
+        ),
+        _table(
+            "Sales",
+            "public.powerbi_rls_sales",
+            [("sale_id", "int64", True), ("seller_id", "int64", True), ("amount", "double", False)],
+            {"Amount": "SUM(Sales[amount])", "Sales Count": "COUNTROWS(Sales)"},
+        ),
+        _table(
+            "Lines",
+            "public.powerbi_rls_lines",
+            [("line_id", "int64", True), ("sale_id", "int64", True), ("qty", "int64", False)],
+            {"Quantity": "SUM(Lines[qty])"},
+        ),
+    ]
+    if relationships is None:
+        relationships = [
+            {
+                "name": "sales_seller",
+                "fromTable": "Sales",
+                "fromColumn": "seller_id",
+                "toTable": "Sellers",
+                "toColumn": "seller_id",
+            },
+            {
+                "name": "lines_sale",
+                "fromTable": "Lines",
+                "fromColumn": "sale_id",
+                "toTable": "Sales",
+                "toColumn": "sale_id",
+            },
+        ]
+    if roles is None:
+        roles = [_role("Own sales", RLS)]
+    model = {"model": {"tables": tables, "relationships": relationships, "roles": roles}}
+    path = directory / "m.bim"
+    path.write_text(json.dumps(model), encoding="utf-8")
+    return path
+
+
+def _role(name: str, *filters: str, table: str = "Sellers", permission: str = "read") -> dict:
+    return {
+        "name": name,
+        "modelPermission": permission,
+        "tablePermissions": [{"name": table, "filterExpression": f} for f in filters],
+    }
+
+
+def _imported(path: Path, **options):
+    result = import_model("powerbi", path, **options)
+    # The generated YAML must be a valid v1 model on its own.
+    project = Project.model_validate(yaml.safe_load(dump_project(result.project)))
+    graph = compile_project(project)
+    return result, graph
+
+
+def _filters(result) -> dict[str, list[tuple[str, str]]]:
+    return {
+        m.name: [(f.name, f.filter) for f in m.row_filters]
+        for m in result.project.semantic_models
+        if m.row_filters
+    }
+
+
+@pytest.mark.parametrize(
+    "dax",
+    [
+        RLS,
+        "'Sellers'[email] = USERPRINCIPALNAME()",
+        "USERPRINCIPALNAME() = Sellers[email]",
+        "Sellers[email] = USERNAME()",
+        "Sellers[email] == USERPRINCIPALNAME()",
+        "(Sellers[email] = USERPRINCIPALNAME())",
+    ],
+)
+def test_user_principal_name_becomes_row_filters(tmp_path, dax):
+    result, graph = _imported(_bim(tmp_path, roles=[_role("Own sales", dax)]))
+    assert _filters(result) == {
+        "sellers": [("rls_own_sales", "{email} = $user.email")],
+        # The facts with a direct many-to-one join to `Sellers` get the filter too.
+        "sales": [("rls_own_sales_sellers", "{sellers.email} = $user.email")],
+    }
+    context = result.project.user_context
+    assert list(context) == ["email"]
+    assert (context["email"].claim, context["email"].required) == ("email", True)
+    # The hidden column becomes a dimension because the filter reads it.
+    sellers = next(m for m in result.project.semantic_models if m.name == "sellers")
+    assert "email" in {d.name for d in sellers.dimensions}
+    joined = "\n".join(result.warnings)
+    assert "imported as row filters on `sellers` and `sales`" in joined
+    assert "ignoring case" in joined
+    # `Lines` is two relationships away from `Sellers`: reported, not filtered.
+    assert "also restricts `Lines` in Power BI" in joined
+    assert not [i for i in graph.issues if i.severity == "error"]
+
+
+def test_rls_claim_names_the_token_claim(tmp_path):
+    result, _ = _imported(_bim(tmp_path), rls_claim="upn")
+    assert _filters(result)["sales"] == [("rls_own_sales_sellers", "{sellers.email} = $user.upn")]
+    assert result.project.user_context["upn"].claim == "upn"
+    result, _ = _imported(_bim(tmp_path), rls_claim="preferred_username")
+    assert result.project.user_context["preferred_username"].claim == "preferred_username"
+    for bad in ("", "has space", "$user", "1abc"):
+        with pytest.raises(ValueError, match="invalid claim name"):
+            import_model("powerbi", _bim(tmp_path), rls_claim=bad)
+
+
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        ('Sellers[region] = "West"', "a static role"),
+        ('[region] = "West"', "a static role"),
+        (
+            "Sellers[region] = LOOKUPVALUE(Managers[region], Managers[email], USERPRINCIPALNAME())",
+            "LOOKUPVALUE",
+        ),
+        ("Sellers[email] = USEROBJECTID()", "USEROBJECTID is not translated"),
+        ("Sellers[email] = CUSTOMDATA()", "CUSTOMDATA is not translated"),
+        ("LOWER(Sellers[email]) = USERPRINCIPALNAME()", "only `Sellers[column] ="),
+        ("Sellers[email] = LOWER(USERPRINCIPALNAME())", "only `Sellers[column] ="),
+        ("[email] = USERPRINCIPALNAME()", "only `Sellers[column] ="),
+        ("Sellers[email] <> USERPRINCIPALNAME()", "only `Sellers[column] ="),
+        ("Sellers[email] IN {USERPRINCIPALNAME()}", "only `Sellers[column] ="),
+        (
+            'Sellers[email] = USERPRINCIPALNAME() && Sellers[region] = "West"',
+            "only `Sellers[column] =",
+        ),
+        (
+            'Sellers[email] = USERPRINCIPALNAME() || Sellers[region] = "West"',
+            "only `Sellers[column] =",
+        ),
+        ('Sellers[email] = USERPRINCIPALNAME() & ""', "only `Sellers[column] ="),
+        ("Sales[seller_id] = USERPRINCIPALNAME()", "not the role's table `Sellers`"),
+        ("Sellers[seller_id] = USERPRINCIPALNAME()", "is not text"),
+        ("Sellers[missing] = USERPRINCIPALNAME()", "was not imported"),
+        ("Sellers[email] = USERPRINCIPALNAME(1)", "with arguments"),
+        ("NOT(Sellers[email] = USERPRINCIPALNAME())", "could not be read"),
+        ("VAR u = USERPRINCIPALNAME() RETURN Sellers[email] = u", "could not be read"),
+        ("FALSE()", "FALSE is not translated"),
+    ],
+)
+def test_other_role_filters_stay_warnings(tmp_path, dax, reason):
+    result, _ = _imported(_bim(tmp_path, roles=[_role("Own sales", dax)]))
+    assert _filters(result) == {}
+    assert result.project.user_context == {}
+    joined = "\n".join(result.warnings)
+    assert "role `Own sales`: row-level security on `Sellers`" in joined
+    assert reason in joined, joined
+    assert " ".join(dax.split()) in joined  # the warning names the condition it skipped
+
+
+def test_several_roles_stay_warnings(tmp_path):
+    roles = [_role("Own sales", RLS), _role("Everyone")]
+    result, _ = _imported(_bim(tmp_path, roles=roles))
+    assert _filters(result) == {}
+    assert result.project.user_context == {}
+    joined = "\n".join(result.warnings)
+    assert "the model has 2 roles (`Own sales`, `Everyone`)" in joined
+    assert RLS in joined
+
+
+def test_a_role_that_is_not_read_stays_a_warning(tmp_path):
+    result, _ = _imported(_bim(tmp_path, roles=[_role("Own sales", RLS, permission="none")]))
+    assert _filters(result) == {}
+    assert "model permission is `none`" in "\n".join(result.warnings)
+
+
+def test_a_role_on_a_table_that_was_not_imported_stays_a_warning(tmp_path):
+    role = _role("Own sales", "Managers[email] = USERPRINCIPALNAME()", table="Managers")
+    result, _ = _imported(_bim(tmp_path, roles=[role]))
+    assert _filters(result) == {}
+    assert "table `Managers` was not imported" in "\n".join(result.warnings)
+
+
+def test_paths_power_bi_may_follow_are_reported(tmp_path):
+    relationships = [
+        {
+            "fromTable": "Sales",
+            "fromColumn": "seller_id",
+            "toTable": "Sellers",
+            "toColumn": "seller_id",
+            "securityFilteringBehavior": "bothDirections",
+        },
+        {
+            "fromTable": "Lines",
+            "fromColumn": "sale_id",
+            "toTable": "Sellers",
+            "toColumn": "seller_id",
+            "fromCardinality": "one",
+            "toCardinality": "one",
+        },
+    ]
+    result, _ = _imported(_bim(tmp_path, relationships=relationships))
+    joined = "\n".join(result.warnings)
+    assert "Sales[seller_id] -> Sellers[seller_id] (security filter in both directions)" in joined
+    assert "Lines[sale_id] -> Sellers[seller_id] (one-to-one)" in joined
+    # The direct many-to-one join still carries the filter.
+    assert _filters(result)["sales"] == [("rls_own_sales_sellers", "{sellers.email} = $user.email")]
+
+
+def test_a_partial_role_imports_the_supported_filters_only(tmp_path):
+    role = _role("Own sales", RLS)
+    role["tablePermissions"].append({"name": "Sales", "filterExpression": "Sales[amount] > 0"})
+    result, _ = _imported(_bim(tmp_path, roles=[role]))
+    assert set(_filters(result)) == {"sellers", "sales"}
+    assert "row-level security on `Sales` (Sales[amount] > 0) not imported" in "\n".join(
+        result.warnings
+    )
+
+
+def test_cli_rls_claim(tmp_path):
+    runner = CliRunner()
+    out = tmp_path / "out.yml"
+    done = runner.invoke(
+        app, ["import", "powerbi", str(_bim(tmp_path)), "-o", str(out), "--rls-claim", "upn"]
+    )
+    assert done.exit_code == 0, done.output
+    written = yaml.safe_load(out.read_text(encoding="utf-8"))
+    assert list(written["user_context"]) == ["upn"]
+    assert written["user_context"]["upn"]["claim"] == "upn"
+    assert written["user_context"]["upn"].get("required", True) is True
+    refused = runner.invoke(
+        app, ["import", "cube", str(tmp_path), "-o", str(out), "--rls-claim", "upn"]
+    )
+    assert refused.exit_code == 1
+    assert "--rls-claim applies to the Power BI import only" in refused.output
+
+
+# -- the filtered answer, against hand-written SQL --------------------------------------------
+
+SELLERS = [
+    (1, "Ana", "West", "alice@example.com"),
+    (2, "Bruno", "East", "bob@example.com"),
+    # DAX compares text ignoring case, so Power BI would also show this seller to alice;
+    # Cosmos compares exactly and does not (documented, fails closed).
+    (3, "Carla", "West", "Alice@Example.com"),
+    (4, "Davi", "East", None),
+]
+SALES = [
+    (10, 1, 100.0),
+    (11, 1, 50.0),
+    (12, 2, 70.0),
+    (13, 3, 30.0),
+    (14, 4, 20.0),
+    (15, None, 5.0),  # no seller: Power BI's blank row, which the role filter removes too
+]
+LINES = [(100, 10, 1), (101, 11, 2), (102, 12, 3), (103, 13, 4), (104, 15, 5)]
+
+
+def _load(connector) -> dict[str, str]:
+    schema = connector.config.schema_map.get("public", "public")
+    data = {
+        "powerbi_rls_sellers": pa.table(
+            list(zip(*SELLERS, strict=True)),
+            schema=pa.schema(
+                [
+                    ("seller_id", pa.int64()),
+                    ("seller_name", pa.string()),
+                    ("region", pa.string()),
+                    ("email", pa.string()),
+                ]
+            ),
+        ),
+        "powerbi_rls_sales": pa.table(
+            list(zip(*SALES, strict=True)),
+            schema=pa.schema(
+                [("sale_id", pa.int64()), ("seller_id", pa.int64()), ("amount", pa.float64())]
+            ),
+        ),
+        "powerbi_rls_lines": pa.table(
+            list(zip(*LINES, strict=True)),
+            schema=pa.schema(
+                [("line_id", pa.int64()), ("sale_id", pa.int64()), ("qty", pa.int64())]
+            ),
+        ),
+    }
+    demo_data.load(connector, data)
+    return {name.removeprefix("powerbi_rls_"): f"{schema}.{name}" for name in data}
+
+
+def _values(connector, sql: str) -> list[tuple]:
+    out = []
+    for row in connector.execute(sql).to_pylist():
+        out.append(
+            tuple(
+                round(float(v), 4) if isinstance(v, int | float) and not isinstance(v, bool) else v
+                for v in row.values()
+            )
+        )
+    return sorted(out, key=str)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_filtered_answer_matches_hand_written_sql(source, request, tmp_path):
+    connector = request.getfixturevalue(source)
+    t = _load(connector)
+    try:
+        _, graph = _imported(_bim(tmp_path))
+        planner = Planner(graph, connector.dialect, connector.config.schema_map)
+
+        def cosmos(req: QueryRequest, email: str) -> list[tuple]:
+            sql = planner.plan(req, Principal(user={"email": email})).sql
+            return _values(connector, sql)
+
+        def hand(select: str, group: str = "") -> list[tuple]:
+            return _values(
+                connector,
+                f"SELECT {select} FROM {t['sales']} s JOIN {t['sellers']} p "
+                f"ON s.seller_id = p.seller_id WHERE p.email = '{email}' {group}",
+            )
+
+        for email in ("alice@example.com", "bob@example.com", "nobody@example.com"):
+            # Revenue alone reads `sales` only: its own row filter restricts it.
+            alone = cosmos(QueryRequest(metrics=["amount", "sales_count"]), email)
+            assert alone == hand("SUM(s.amount), COUNT(*)")
+            by_name = cosmos(
+                QueryRequest(metrics=["amount"], dimensions=["sellers.seller_name"]), email
+            )
+            assert by_name == hand("p.seller_name, SUM(s.amount)", "GROUP BY p.seller_name")
+        alice = cosmos(QueryRequest(metrics=["amount"]), "alice@example.com")
+        assert alice == [(150.0,)]  # not seller 3 (`Alice@Example.com`), not the unassigned sale
+
+        # `Lines` is two relationships away: not restricted (reported by the import).
+        lines = cosmos(QueryRequest(metrics=["quantity"]), "alice@example.com")
+        assert lines == _values(connector, f"SELECT SUM(qty) FROM {t['lines']}")
+
+        # A caller without the claim is denied, not shown every row.
+        with pytest.raises(PolicyError, match="email"):
+            planner.plan(QueryRequest(metrics=["amount"]), Principal(user={}))
+    finally:
+        for table in t.values():
+            connector.run_script(f"DROP TABLE {table}")

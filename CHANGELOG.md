@@ -9,6 +9,18 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos import powerbi` imports dynamic row-level security as row filters (DEC-89, first
+  slice). Until now every role was skipped with a warning, so an imported model returned every
+  row to every user. When the model has a single `read` role, each of its table filters of the
+  exact form `T[c] = USERPRINCIPALNAME()` (or `USERNAME()`) becomes `{c} = $user.email` on `T`
+  and `{t.c} = $user.email` on every model with a direct many-to-one join to `T` (Power BI
+  restricts the facts through the relationship; a Cosmos row filter applies only when its model
+  takes part in the query). `email` is declared in `user_context` as a required claim, so a
+  caller without it is denied; `--rls-claim` names another claim. Several roles, static roles,
+  `LOOKUPVALUE`, other functions and operators stay warnings that name the condition skipped,
+  as do tables more than one relationship away and relationships Power BI may carry the filter
+  across further. Checked against hand-written SQL on every available database. See
+  [docs/interoperability.md](docs/interoperability.md#row-level-security).
 - MCP prompts, ready-made workflows for agent users (DEC-102). The MCP server lists three
   prompts, shown as slash commands by Claude Desktop and VS Code: `why_did_it_change(metric,
   before, after)` (`explain_change`, then the evidence), `explain_a_number(metric)` (`explain`,
