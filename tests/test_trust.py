@@ -157,18 +157,286 @@ def test_changed_recently_comes_from_rule_versions(graph):
     assert _badges(graph)["metric:completed_revenue"]["changed"]["status"] == "unknown"
 
 
-def test_fresh_names_the_models_that_declare_freshness_but_never_passes():
+# -- fresh: from the freshness `cosmos check` records (DEC-116) -------------------------
+
+
+def _last_order_day(connector, as_of: dt.date | None = None) -> dt.date:
+    """The latest day with orders up to ``as_of``, by hand-written SQL (orders has no row
+    filter)."""
+    sql = "SELECT MAX(CAST(ordered_at AS DATE)) AS d FROM public.orders"
+    if as_of is not None:
+        sql += f" WHERE CAST(ordered_at AS DATE) <= DATE '{as_of.isoformat()}'"
+    return connector.execute(sql).to_pylist()[0]["d"]
+
+
+def _freshness_run(graph, model_hash, *, as_of, entries):
+    return {
+        "event": "check",
+        "at": f"{as_of.isoformat()}T12:00:00+00:00",
+        "model_hash": model_hash,
+        "rule_tests": {"total": 0, "passed": 0, "failed": 0, "failures": []},
+        "reconciliations": [],
+        "freshness": entries,
+    }
+
+
+def _entry(status, *, as_of, through=None, model="orders"):
+    entry = {
+        "model": model,
+        "time_dimension": f"{model}.ordered_at",
+        "max_age": "1 day",
+        "max_age_days": 1,
+        "status": status,
+        "as_of": as_of.isoformat(),
+    }
+    if through is not None:
+        entry["data_through"] = through.isoformat()
+        entry["age_days"] = (as_of - through).days
+    return entry
+
+
+def test_without_a_freshness_record_fresh_is_unknown():
     badges = _badges(compile_project(_project(freshness=True)))
     fresh = badges["metric:completed_revenue"]["fresh"]
-    assert fresh["status"] == "unknown"
-    assert fresh["reasons"] == [
-        {
-            "code": "freshness_checked_per_answer",
-            "models": [{"model": "orders", "max_age": "1 day"}],
-        }
-    ]
+    assert fresh == {
+        "badge": "fresh",
+        "status": "unknown",
+        "reasons": [{"code": "freshness_not_checked", "model": "orders", "max_age": "1 day"}],
+    }
     customers = badges["measure:customer_count"]["fresh"]
     assert customers["reasons"] == [{"code": "freshness_not_declared", "models": ["customers"]}]
+
+
+def test_check_records_freshness_as_the_evidence_measures_it(duckdb_connector):
+    """The recorded day matches hand-written SQL; only dates and a status are kept."""
+    graph = compile_project(_project(freshness=True))
+    last = _last_order_day(duckdb_connector)
+    run = run_checks(graph, model_hash="h", connector=duckdb_connector, freshness=True, as_of=last)
+    assert run["freshness"] == [
+        {
+            "model": "orders",
+            "time_dimension": "orders.ordered_at",
+            "max_age": "1 day",
+            "max_age_days": 1,
+            "as_of": last.isoformat(),
+            "data_through": last.isoformat(),
+            "age_days": 0,
+            "status": "ok",
+        }
+    ]
+    later = last + dt.timedelta(days=3)
+    [stale] = run_checks(
+        graph, model_hash="h", connector=duckdb_connector, freshness=True, as_of=later
+    )["freshness"]
+    assert (stale["status"], stale["age_days"]) == ("stale", 3)
+    # No day after as_of counts, as in an answer's evidence.
+    earlier = last - dt.timedelta(days=10)
+    [past] = run_checks(
+        graph, model_hash="h", connector=duckdb_connector, freshness=True, as_of=earlier
+    )["freshness"]
+    assert past["data_through"] <= earlier.isoformat()
+    # Without a data source nothing about freshness is recorded: the run is as before.
+    assert "freshness" not in run_checks(graph, model_hash="h", freshness=True)
+    # Without the option, or with no model declaring freshness, the run is as before.
+    assert "freshness" not in run_checks(graph, model_hash="h", connector=duckdb_connector)
+    plain = compile_project(_project())
+    assert "freshness" not in run_checks(
+        plain, model_hash="h", connector=duckdb_connector, freshness=True
+    )
+
+
+def test_a_model_whose_row_filters_need_a_user_is_skipped(duckdb_connector):
+    """`customers` filters by `$user.region`: its freshness differs per user, so the check,
+    which runs with no user context, records no day for it."""
+    project = _project(freshness=True)
+    for model in project.semantic_models:
+        for dim in model.dimensions:
+            if f"{model.name}.{dim.name}" == "customers.created_at":
+                dim.freshness = Freshness(max_age="2 weeks")
+    graph = compile_project(project)
+    entries = {
+        e["model"]: e
+        for e in run_checks(graph, model_hash="h", connector=duckdb_connector, freshness=True)[
+            "freshness"
+        ]
+    }
+    assert entries["customers"]["status"] == "skipped"
+    assert entries["customers"]["reason"] == "row_filters_need_user"
+    assert entries["customers"]["detail"].startswith("PolicyError:")
+    assert "data_through" not in entries["customers"]
+    assert entries["orders"]["status"] in ("ok", "stale")
+    # The badge says why it stays unknown.
+    run = _freshness_run(
+        graph,
+        EvidenceBuilder(graph).model_hash,
+        as_of=dt.date(2026, 12, 7),
+        entries=[entries["customers"]],
+    )
+    fresh = _badges(graph, runs=[run])["measure:customer_count"]["fresh"]
+    assert fresh == {
+        "badge": "fresh",
+        "status": "unknown",
+        "reasons": [{"code": "freshness_needs_user", "model": "customers", "max_age": "2 weeks"}],
+    }
+
+
+def test_a_model_is_measured_only_on_the_source_answers_read_it_from(duckdb_connector):
+    """A model without `data_source` is read from the default connection: a check on another
+    source (`--source`) must not record that source's day for it."""
+    graph = compile_project(_project(freshness=True))
+
+    def entry(**kw):
+        [e] = run_checks(graph, model_hash="h", connector=duckdb_connector, freshness=True, **kw)[
+            "freshness"
+        ]
+        return e
+
+    assert entry(source="local", default_source="local")["status"] in ("ok", "stale")
+    other = entry(source="staging", default_source="local")
+    assert other["status"] == "skipped" and "data_through" not in other
+    # A model that names its source is measured only on that source.
+    project = _project(freshness=True)
+    next(m for m in project.semantic_models if m.name == "orders").data_source = "staging"
+    named = compile_project(project)
+    [on_staging] = run_checks(
+        named,
+        model_hash="h",
+        connector=duckdb_connector,
+        freshness=True,
+        source="staging",
+        default_source="local",
+    )["freshness"]
+    assert on_staging["status"] in ("ok", "stale")
+    [elsewhere] = run_checks(
+        named,
+        model_hash="h",
+        connector=duckdb_connector,
+        freshness=True,
+        source="local",
+        default_source="local",
+    )["freshness"]
+    assert elsewhere["status"] == "skipped"
+    assert elsewhere["detail"] == "on data source `staging`, not `local`"
+
+
+def test_an_error_keeps_the_error_type_only():
+    class Failing:
+        dialect = "duckdb"
+
+        class config:  # noqa: N801
+            schema_map = None
+
+        def execute(self, sql, **kwargs):
+            from cosmos_semantic.errors import ConnectorError
+
+            raise ConnectorError("boom near 'secret literal'")
+
+    graph = compile_project(_project(freshness=True))
+    details: dict[str, str] = {}
+    [entry] = run_checks(
+        graph, model_hash="h", connector=Failing(), freshness=True, freshness_details=details
+    )["freshness"]
+    assert entry["status"] == "error" and entry["detail"] == "ConnectorError"
+    assert "secret literal" in details["orders"]
+
+
+def test_fresh_badge_reads_the_latest_record():
+    graph = compile_project(_project(freshness=True))
+    current = EvidenceBuilder(graph).model_hash
+    today = dt.date(2026, 12, 7)
+
+    def fresh(*runs, model_hash=current):
+        runs = [_freshness_run(graph, model_hash, as_of=a, entries=e) for a, e in runs]
+        return _badges(graph, today=today, runs=runs)["metric:completed_revenue"]["fresh"]
+
+    # Fresh at the check and still within max_age today: yes.
+    checked = today - dt.timedelta(days=1)
+    yes = fresh((checked, [_entry("ok", as_of=checked, through=checked)]))
+    assert yes == {
+        "badge": "fresh",
+        "status": "yes",
+        "reasons": [
+            {
+                "code": "fresh_through",
+                "model": "orders",
+                "max_age": "1 day",
+                "checked_on": checked.isoformat(),
+                "data_through": checked.isoformat(),
+                "age_days": 1,
+            }
+        ],
+    }
+    # Stale at the check: no.
+    stale = fresh((today, [_entry("stale", as_of=today, through=today - dt.timedelta(days=4))]))
+    assert stale["status"] == "no"
+    assert stale["reasons"][0]["code"] == "stale_at_check"
+    assert stale["reasons"][0]["age_days"] == 4
+    # Fresh at the check, but aged past max_age since: unknown, not yes.
+    aged = fresh((checked, [_entry("ok", as_of=checked, through=checked - dt.timedelta(days=1))]))
+    assert aged["status"] == "unknown"
+    assert aged["reasons"][0]["code"] == "freshness_aged_since_check"
+    # A record older than max_age says nothing, whatever it said.
+    old_day = today - dt.timedelta(days=2)
+    old = fresh((old_day, [_entry("stale", as_of=old_day, through=old_day)]))
+    assert old["status"] == "unknown"
+    assert old["reasons"] == [
+        {
+            "code": "freshness_record_old",
+            "model": "orders",
+            "max_age": "1 day",
+            "checked_on": old_day.isoformat(),
+        }
+    ]
+    # The check could not measure it: needs attention.
+    failed = fresh((today, [_entry("error", as_of=today) | {"detail": "ConnectorError"}]))
+    assert failed["status"] == "warn"
+    assert failed["reasons"][0]["code"] == "freshness_check_failed"
+    # A later run that measured nothing (no data source) leaves the measured record in place.
+    kept = fresh(
+        (checked, [_entry("ok", as_of=checked, through=checked)]),
+        (today, [{"model": "orders", "status": "skipped", "detail": "no data source"}]),
+    )
+    assert kept["status"] == "yes"
+    # Measured under another version of the model: needs attention.
+    changed = fresh((checked, [_entry("ok", as_of=checked, through=checked)]), model_hash="old")
+    assert changed["status"] == "warn"
+    assert changed["reasons"][0]["code"] == "fresh_through_model_changed"
+
+
+def test_the_worst_declared_model_decides_and_undeclared_ones_are_listed():
+    project = _project(freshness=True)
+    for model in project.semantic_models:
+        for dim in model.dimensions:
+            if f"{model.name}.{dim.name}" == "customers.created_at":
+                dim.freshness = Freshness(max_age="1 day")
+    graph = compile_project(project)
+    today = dt.date(2026, 12, 7)
+    run = _freshness_run(
+        graph,
+        EvidenceBuilder(graph).model_hash,
+        as_of=today,
+        entries=[
+            _entry("ok", as_of=today, through=today),
+            _entry("stale", as_of=today, through=today - dt.timedelta(days=5), model="customers"),
+        ],
+    )
+    badges = _badges(graph, today=today, runs=[run])
+    # customers was stale at the check, orders fresh.
+    assert badges["measure:customer_count"]["fresh"]["status"] == "no"
+    assert badges["metric:completed_revenue"]["fresh"]["status"] == "yes"
+    # Reading orders and payments, which declares no freshness: yes, naming payments.
+    gap = badges["metric:collection_gap"]["fresh"]
+    assert gap["status"] == "yes"
+    assert gap["reasons"][0]["undeclared"] == ["payments"]
+    # A record of one model that is missing for the other: the unknown one wins over yes.
+    only_orders = _freshness_run(
+        graph,
+        EvidenceBuilder(graph).model_hash,
+        as_of=today,
+        entries=[_entry("ok", as_of=today, through=today)],
+    )
+    mixed = _badges(graph, today=today, runs=[only_orders])
+    assert mixed["measure:customer_count"]["fresh"]["status"] == "unknown"
 
 
 def test_verified_and_reconciled_from_check_runs(graph, duckdb_connector):
@@ -383,3 +651,39 @@ def test_catalog_and_member_carry_the_badges(client):
     member = client.get("/v1/console/members/metric:completed_revenue", headers=ANALYST).json()
     assert [b["badge"] for b in member["trust"]] == list(BADGES)
     assert client.get("/v1/console/catalog").status_code == 401
+
+
+def test_catalog_fresh_badge_reads_the_runs_log(duckdb_connector, tmp_path, monkeypatch):
+    """The catalog runs no data query: the badge comes from the check run in the log."""
+    graph = compile_project(_project(freshness=True))
+    runs = tmp_path / "runs.jsonl"
+    monkeypatch.setenv("COSMOS_RUNS_LOG", str(runs))
+    monkeypatch.delenv("COSMOS_CHECK_CASES", raising=False)
+    engine = Engine(graph, ConnectionsFile(data_sources={"local": DataSourceConfig(type="duckdb")}))
+    engine._connectors["local"] = duckdb_connector
+    service = SemanticService(engine, audit_path=tmp_path / "audit.jsonl")
+    settings = AuthSettings(dev_keys={"analyst": DevKey(subject="analyst@example.com")})
+    client = TestClient(create_app(service, Authenticator(settings, graph.project.user_context)))
+
+    def fresh():
+        items = client.get("/v1/console/catalog", headers=ANALYST).json()["items"]
+        row = next(i for i in items if i["id"] == "metric:completed_revenue")
+        return next(b for b in row["trust"] if b["badge"] == "fresh")
+
+    assert fresh()["reasons"][0]["code"] == "freshness_not_checked"
+    run = run_checks(
+        graph,
+        model_hash=EvidenceBuilder(graph).model_hash,
+        connector=duckdb_connector,
+        source="local",
+        default_source="local",
+        freshness=True,
+    )
+    append_run(runs, run)
+    as_of = dt.date.fromisoformat(run["freshness"][0]["as_of"])
+    badge = fresh()
+    # The demo data ends about today, so the check finds it within its 1 day max_age.
+    assert badge["status"] == "yes", badge
+    assert (
+        badge["reasons"][0]["data_through"] == _last_order_day(duckdb_connector, as_of).isoformat()
+    )
