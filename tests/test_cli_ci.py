@@ -65,11 +65,11 @@ def test_validate_json_on_a_valid_model(model):
     assert result.exit_code == text.exit_code == 0, result.output
     report = json.loads(result.output)
     issues = report.pop("issues")
-    assert report == {"ok": True, "models": 6, "measures": 15, "metrics": 20}
+    assert report == {"ok": True, "models": 6, "measures": 15, "metrics": 21}
     assert [(i["severity"], i["member"]) for i in issues] == [
         ("warning", f"semantic_models.{m}") for m in ROW_FILTER_GAPS
     ]
-    assert text.output.endswith("\nok: 6 models, 15 measures, 20 metrics\n")
+    assert text.output.endswith("\nok: 6 models, 15 measures, 21 metrics\n")
     assert text.output.count("[warning] semantic_models.") == len(ROW_FILTER_GAPS)
 
 
@@ -176,7 +176,7 @@ def test_validate_github_on_a_valid_model_keeps_the_summary(model):
     result = _run("validate", "-m", str(model), "--github")
     assert result.exit_code == 0
     *warnings, summary = result.output.splitlines()
-    assert summary == "ok: 6 models, 15 measures, 20 metrics"
+    assert summary == "ok: 6 models, 15 measures, 21 metrics"
     # The example's only warnings: the `customers` row filter does not reach these models
     # (DEC-83).
     titles = [w.split("title=", 1)[1].split("::", 1)[0] for w in warnings]

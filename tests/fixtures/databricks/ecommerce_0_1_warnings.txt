@@ -10,6 +10,7 @@ metrics.revenue_month_to_date: it is a running total or a rolling window, which 
 metrics.max_order_value_year_to_date: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
 metrics.revenue_rolling_7_days: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
 metrics.smallest_order_rolling_7_days: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
+metrics.active_customers_30d: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
 metrics.revenue_rolling_3_months: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
 metrics.order_count_rolling_12_months: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
 metrics.largest_order_rolling_3_months: it is a running total or a rolling window, which this slice does not export to metric views; it is not exported to Databricks
@@ -21,7 +22,7 @@ semantic_models.order_items: the dimensions of customers are reached through mor
 semantic_models.payments: the dimensions of customers are reached through more than one join and are not exported (no nested joins in this slice)
 user_context: region not exported to Databricks (only row filters use it)
 timezone: not exported to Databricks; relative dates such as today follow the warehouse session, not America/New_York
-descriptions, labels and owners: not exported to Databricks in this slice (26 members have them)
+descriptions, labels and owners: not exported to Databricks in this slice (27 members have them)
 business_rules: not exported to Databricks yet (3 in the project)
 glossary: not exported to Databricks yet (6 in the project)
 teams: not exported to Databricks yet (4 in the project)
