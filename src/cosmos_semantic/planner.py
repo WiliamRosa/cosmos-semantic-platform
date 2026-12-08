@@ -1064,7 +1064,8 @@ class Planner:
             )
 
         dim_exprs = [
-            exp.column(d.alias, table="bridge")
+            # Oracle groups by the bridge's time column truncated again (DEC-67, DEC-78).
+            dialects.bridged_time(exp.column(d.alias, table="bridge"), d.grain, self.dialect)
             if bridge is not None and d in remote_dims
             else dim_sql(d)
             for d in dims

@@ -137,6 +137,26 @@ format or the API; such changes are listed under **Changed**.
   each query's evidence, `--json` the full answer and `--csv` one row per value. A period that
   is not `START..END` with ISO dates is refused with a clear message. See `docs/quickstart.md`.
 
+### Fixed
+
+- Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
+  bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
+  customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
+  "BRIDGE"."PAYMENTS__PAID_AT__DAY": must appear in the GROUP BY clause` (draw #89 of the
+  randomized cross-database test on #139), although the aggregate that groups by the bridge's
+  column runs on its own, as does the same request without the rolling window. A diagnostic
+  run on Oracle (DEC-78) tried hand-made variants of that SQL: only grouping the aggregate by
+  an expression over the bridge's column, and an `INLINE` hint, ran; `ROWNUM` fences on the
+  bridge and the aggregate, a renamed column, reading the aggregate once and a `MATERIALIZE`
+  hint did not. On Oracle the aggregate that reads a bridge now selects and groups by the
+  bridge's time column truncated again (`CAST(TRUNC(bridge.payments__paid_at__day, 'DD') AS
+  TIMESTAMP)`), the same value, with no hint, which Autonomous Data Warehouse would ignore. The
+  numbers do not change; Oracle's SQL and `sql_hash` change for requests grouped by a time
+  dimension reached through a bridge only, and every other dialect's SQL stays byte-identical
+  (pinned in `tests/test_bridge_fence.py`). Reference case A81 checks the request against
+  hand-written SQL, and the cross-database test runs it, and the same metrics without the
+  window at each grain, on every source.
+
 ## [0.6.0] - 2026-12-05
 
 This release adds rolling windows in months, over distinct counts and over averages, `metric_filters` on running totals, rolling windows and offsets, periods with no facts (`fill_periods`), opt-in data freshness in answers, reconciliation through MCP and REST, TPC-H reference cases on every container database, and a Databricks metric view export with descriptions, labels and synonyms. The console gains a Get started page and a model map. Date filters now choose the output rows of running totals and offsets without cutting the earlier period they read, expressions are read as standard SQL on every data source, and BigQuery gains safety guards and `TIMESTAMP` support.
