@@ -100,9 +100,9 @@ and `<token>` where the credential goes. See [Connect agents](connect-agents.md)
 | Overview | Can we trust the numbers? Ownership, tests, metric health, the last check, 30 days of answers by agents and people |
 | Processes | What does this process depend on, and who owns each part? A graph from source systems to metrics and rules, colored by health |
 | Model map | What is in the model, and how does it fit together? Each data model as a box, each join as a line marked many → one, and the metrics, measures and rules of a model in a side panel |
-| Catalog | What does this metric or rule mean? Definition, formula, versions, reconciliations, what depends on it, recent answers |
+| Catalog | What does this metric or rule mean, and can I trust it? Definition, formula, versions, reconciliations, trust badges, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
-| Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope |
+| Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope. "Why did this change?" splits the change between two periods by dimension values |
 | Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
 | Usage and cost | Who asks what, and at what estimated cost? Admins only |
 
@@ -116,6 +116,20 @@ and `<token>` where the credential goes. See [Connect agents](connect-agents.md)
 | Get more room | Collapse the sidebar at its bottom; on a phone the menu opens as a drawer |
 
 Long lists are paged and can be sorted by any column. The catalog keeps its search, filters, sort and page in the address, so a link reproduces the same view and "Back" from a metric returns to it. Answers and check runs are paged by the server: `GET /v1/console/answers` and `GET /v1/console/runs` take `limit` (at most 500) and `offset`, and return `total`, so every answer in the audit log is reachable, not only the latest ones.
+
+## Trust badges
+
+Each metric and measure in the catalog carries five badges (DEC-105). Hover a badge to read why; the member page lists every reason. They are computed by the server from what it already holds, without querying a data source, and they are read-only: `GET /v1/console/catalog` returns them as `trust` on each metric and measure row, and `GET /v1/console/members/{id}` as `trust`, with the same credentials as the other console views and no data value.
+
+| Badge | Yes when | Otherwise |
+| --- | --- | --- |
+| Verified | A reconciliation case with hand-written SQL covers the member: one declared in `COSMOS_CHECK_CASES` when that file is set and readable, otherwise one recorded in the check runs log (`COSMOS_RUNS_LOG`), for example by `cosmos check --cases` | No when cases exist but none covers it; unknown when no case is declared or recorded, or the cases file cannot be read |
+| Reconciled | The latest result of every case that covers it matched | No when one failed or errored; needs attention when a covering case was skipped in its latest run or is declared but has no result yet, when the oldest match is older than `health.max_age`, or when the run recorded another model hash than the server's (the model changed since); unknown when no covering case was ever compared |
+| Fresh | Never | Unknown, always: freshness (DEC-64) is measured by a query in every answer that reads a model with `freshness`, under the caller's row filters, and the catalog runs no query. The reason names the models that declare it (and their `max_age`) or says none does |
+| Owned | The member has an owner (a measure inherits its model's) | Needs attention when the owner is not a declared team; no when none is declared |
+| Changed recently | A business rule it reads has a version that took effect in the last 30 days, or takes effect later | Unknown: the server does not track edits to a member's own YAML (use `cosmos diff`, DEC-80, to compare two versions), so it never claims "unchanged" |
+
+Status is `yes`, `no`, `warn` or `unknown`; reasons are codes with parameters, like health reasons, so the console words them in English or Portuguese. Missing data is always `unknown`, never `yes`. Row filters and policies are unchanged: the reasons carry case ids and titles, model names, owners and rule dates, which any authenticated user already sees in the catalog and check runs.
 
 ## Model map
 
@@ -165,6 +179,27 @@ An answer has two downloads (DEC-94), both built in the browser from the respons
 - **Download evidence**: the evidence envelope as pretty-printed JSON: the query id, the SQL and its hash, the rules, the row filters applied, the caveats, the reference date and the rest of what the API returned.
 
 The files are named after the metric and the query id (`cosmos-revenue-<query id>.csv`, `cosmos-revenue-<query id>-evidence.json`). They hold only what the API returned to the console's credential, so personal data the API refuses or masks stays refused or masked. The evidence file includes the caller's identity claims (`user_context`) and the SQL, as the page does; it is saved unencrypted, so handle it like the answer itself.
+
+### Why did this change?
+
+The explorer's second view, **Why did this change?** (`/console/explore/?view=change`, DEC-88), compares a metric between two periods and splits the change by the values of one to three dimensions. It calls the existing `POST /v1/explain-change` ([contribution analysis](architecture.md#contribution-analysis)); there is no console endpoint for it.
+
+| Field | What it sends |
+| --- | --- |
+| Metric | `metric`; `?metric=revenue` preselects it. Only simple metrics over `sum` or `count` measures (and such measures) can be split; the server refuses the others with the reason, which the page shows |
+| Time dimension | `time_dimension`, or nothing: the server uses the only time dimension of the metric's model |
+| Before and After | `before` and `after`, each `{"start", "end"}`, ISO days, both included. The page opens on the two whole months before the current one |
+| Split by | `dimensions`: one to three categorical or boolean dimensions |
+| Values per dimension | `limit`, 20 by default, at most 100; the rest are summed into "Other" |
+
+**Explain the change** shows:
+- the value of each period, the change and the change relative to the before value;
+- the `contributions_sum_to_total` check, with each dimension's sum of contributions against the change: green when every split adds up to the change, amber when one does not (the caveats then say which);
+- per dimension, a table ranked by contribution, largest first: each value's before and after values, its contribution (the change) and its share of the change, a mark on a value present in one period only, and an "Other (n values)" row for the values past the limit;
+- the four queries the answer is made of (`before`, `after`, `before_total`, `after_total`), each linked to its audited answer, where its SQL, rules and fingerprints are shown and it can be reproduced;
+- the row filters applied, the caveats and the full evidence as JSON.
+
+The numbers are the endpoint's, shown as they are: the server ranks the values, sums `other` and computes `share_of_change` (a value's change over the total change, empty when the total change is zero). The console only formats them. The request goes with the console's credential, so the same row filters and policies apply as for any API client, and the four queries are audited under the `api` channel.
 
 The explorer sends a structured request, never SQL. Each filter goes as an object (`{"dimension", "op", "value"}`, DEC-50), with the value typed as a number, a boolean or text: the server writes the literal for the data source's dialect, so the console never quotes or escapes a value, and a value with quotes or backslashes stays a value on MySQL, MariaDB and Databricks too. It uses the console's credential, so the same row filters apply as for any API client, and every run, and every refusal, is recorded in the audit log under the `api` channel. A refused request shows the server's reason. The public demo has no server, so the page explains that it needs `cosmos serve`.
 

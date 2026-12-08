@@ -9,6 +9,52 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos import powerbi` imports dynamic row-level security as row filters (DEC-89, first
+  slice). Until now every role was skipped with a warning, so an imported model returned every
+  row to every user. When the model has a single `read` role, each of its table filters of the
+  exact form `T[c] = USERPRINCIPALNAME()` (or `USERNAME()`) becomes `{c} = $user.email` on `T`
+  and `{t.c} = $user.email` on every model with a direct many-to-one join to `T` (Power BI
+  restricts the facts through the relationship; a Cosmos row filter applies only when its model
+  takes part in the query). The column `c` becomes a dimension with `sensitivity: personal`
+  (hidden or not), so agents cannot group by the raw emails. `email` is declared in `user_context` as a required claim, so a
+  caller without it is denied; `--rls-claim` names another claim. Several roles, static roles,
+  `LOOKUPVALUE`, other functions and operators stay warnings that name the condition skipped,
+  as do tables more than one relationship away and relationships Power BI may carry the filter
+  across further. Checked against hand-written SQL on every available database. See
+  [docs/interoperability.md](docs/interoperability.md#row-level-security).
+- Console: trust badges per metric and measure in the catalog (DEC-105): verified (a
+  reconciliation case with hand-written SQL covers it), reconciled (the latest result of every
+  covering case matched; attention when a covering case was skipped or never ran, when older
+  than `health.max_age` or when recorded under another model hash),
+  fresh (which models it reads declare `freshness`; always unknown in the catalog, which runs no
+  query), owned, and changed recently (a business rule it reads has a version that took effect
+  in the last 30 days or takes effect later). Each badge says why in its tooltip and on the
+  member page, in English and Portuguese; missing data is shown as unknown, never as a pass.
+  Read-only, from the model, the declared cases and the check runs: `trust` on metric and
+  measure rows of `GET /v1/console/catalog` and on `GET /v1/console/members/{id}`. See
+  [docs/console.md](docs/console.md#trust-badges).
+- `cosmos import databricks`, second slice (DEC-86): an aggregate over an expression of the
+  view's own columns (`SUM(quantity * unit_price)`, `SUM(CASE WHEN status = 'completed' THEN
+  amount END)`) becomes a measure with that `expr`, and `MEASURE(a) / MEASURE(b)` a ratio
+  metric, other arithmetic of `MEASURE()` references and numbers a derived metric (in any order
+  in the view, a label from `display_name`). Expressions are translated only when they mean the
+  same on every database: columns, numbers, strings, `+ - *`, `CASE`, `IF`, `COALESCE`, `ABS`,
+  and comparisons, `IN`, `IS NULL`, `AND`, `OR`, `NOT` as conditions; division, casts and other
+  functions inside an aggregate, window measures, `FILTER` clauses, joined tables' columns and
+  inline arithmetic of aggregates stay skipped with a warning that names them. The e-commerce
+  export now reads back with `item_revenue` and `completed_revenue`, and a test checks the
+  imported measures and metrics against hand-written SQL on data with NULLs and a zero
+  denominator. See [docs/interoperability.md](docs/interoperability.md#importing-databricks-metric-views).
+- Console: "Why did this change?" on the Explore page (DEC-88). A second view of the query
+  explorer (`/console/explore/?view=change`) compares a metric between two periods and splits
+  the change by one to three dimensions, through the existing `POST /v1/explain-change` with the
+  console's credential, so the caller's row filters and policies apply and the four queries are
+  audited. It shows each period's value and the change, the `contributions_sum_to_total` check
+  per dimension, a table per dimension ranked by contribution with each value's share of the
+  change and an "Other" row for the values past the limit, and links to the audited answer of
+  each of the four `query_id`s, where it can be reproduced. The endpoint's numbers are shown
+  unchanged; the console only formats them. Strings in English and Portuguese. See
+  [docs/console.md](docs/console.md#why-did-this-change).
 - MCP prompts, ready-made workflows for agent users (DEC-102). The MCP server lists three
   prompts, shown as slash commands by Claude Desktop and VS Code: `why_did_it_change(metric,
   before, after)` (`explain_change`, then the evidence), `explain_a_number(metric)` (`explain`,
@@ -74,6 +120,26 @@ format or the API; such changes are listed under **Changed**.
   dimension, the `contributions_sum_to_total` check and the four `query_id`s; `--evidence` adds
   each query's evidence, `--json` the full answer and `--csv` one row per value. A period that
   is not `START..END` with ISO dates is refused with a clear message. See `docs/quickstart.md`.
+
+### Fixed
+
+- Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
+  bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
+  customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
+  "BRIDGE"."PAYMENTS__PAID_AT__DAY": must appear in the GROUP BY clause` (draw #89 of the
+  randomized cross-database test on #139), although the aggregate that groups by the bridge's
+  column runs on its own, as does the same request without the rolling window. A diagnostic
+  run on Oracle (DEC-78) tried hand-made variants of that SQL: only grouping the aggregate by
+  an expression over the bridge's column, and an `INLINE` hint, ran; `ROWNUM` fences on the
+  bridge and the aggregate, a renamed column, reading the aggregate once and a `MATERIALIZE`
+  hint did not. On Oracle the aggregate that reads a bridge now selects and groups by the
+  bridge's time column truncated again (`CAST(TRUNC(bridge.payments__paid_at__day, 'DD') AS
+  TIMESTAMP)`), the same value, with no hint, which Autonomous Data Warehouse would ignore. The
+  numbers do not change; Oracle's SQL and `sql_hash` change for requests grouped by a time
+  dimension reached through a bridge only, and every other dialect's SQL stays byte-identical
+  (pinned in `tests/test_bridge_fence.py`). Reference case A81 checks the request against
+  hand-written SQL, and the cross-database test runs it, and the same metrics without the
+  window at each grain, on every source.
 
 ## [0.6.0] - 2026-12-05
 
