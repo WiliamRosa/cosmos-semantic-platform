@@ -19,7 +19,9 @@ format or the API; such changes are listed under **Changed**.
   today, no when it was stale at the check, needs attention when the check failed or the model
   changed since, and unknown with no record, with a record older than `max_age`, or with data
   that has aged past `max_age` since the check. A model whose row filters need a user attribute
-  is skipped. Stale data does not change the exit code. See `docs/ci.md` and `docs/console.md`.
+  is skipped (the badge says why), and a model is measured only on the data source answers read
+  it from. Without a data source the check's output and record are unchanged. Stale data does
+  not change the exit code. See `docs/ci.md` and `docs/console.md`.
 - Azure Marketplace: connect your own database in the deployment wizard. A new "Data source"
   step in `deploy/azure/createUiDefinition.json` keeps the e-commerce demo as the default, or
   takes a PostgreSQL or Azure SQL Database / SQL Server host, port, database, user, password

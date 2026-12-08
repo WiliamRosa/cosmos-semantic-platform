@@ -358,8 +358,19 @@ def test_check_with_freshness_records_each_declared_model(model, tmp_path, table
         "age_days",
         "status",
     }
-    # Without a data source the run says so and measures nothing.
+    # Without a data source the output and the record are as before: no freshness.
     plain = _run("check", "-m", str(model), "--log", str(log))
     assert plain.exit_code == 0, plain.output
+    assert "freshness orders" not in plain.output
+    last = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+    assert "freshness" not in last
+    # Another source than the default: models without `data_source` are not measured on it.
+    connections.write_text(
+        f"default: local\ndata_sources:\n  local:\n    type: duckdb\n    path: {db.as_posix()}\n"
+        f"  other:\n    type: duckdb\n    path: {db.as_posix()}\n",
+        encoding="utf-8",
+    )
+    result = _run(*args, "--freshness", "--source", "other")
+    assert result.exit_code == 0, result.output
     last = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
     assert last["freshness"][0]["status"] == "skipped"

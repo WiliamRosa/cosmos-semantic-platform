@@ -10,7 +10,8 @@ writes to it. A case compares values within the tolerance its metric declares
 A run of ``cosmos check`` also checks the model's verified questions (DEC-104): each must plan
 as an agent would ask it and, with a data source, return its expected rows.
 
-With a data source, a run also records the freshness of each model that declares it (DEC-116):
+With a data source, a run also records the freshness of each model that declares it (DEC-116);
+without one it records nothing about freshness:
 the same query an answer's evidence runs (DEC-64), at the run's ``as_of``, under the model's
 own row filters, as an operator with no user context. Each entry keeps the model, the latest
 day with rows (``data_through``), its age, ``max_age`` and a status (``ok``, ``stale``,
@@ -52,6 +53,7 @@ def run_checks(
     freshness: bool = False,
     freshness_connector: Connector | None = None,
     freshness_details: dict[str, str] | None = None,
+    default_source: str | None = None,
     as_of: dt.date | None = None,
 ) -> dict[str, Any]:
     """One check run. Reconciliations need a connector; rule tests run on DuckDB alone.
@@ -143,6 +145,7 @@ def run_checks(
             graph,
             freshness_connector or connector,
             source=source,
+            default_source=default_source,
             as_of=as_of,
             details=freshness_details,
         )
@@ -157,6 +160,7 @@ def check_freshness(
     connector: Connector | None,
     *,
     source: str | None = None,
+    default_source: str | None = None,
     as_of: dt.date | None = None,
     details: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
@@ -165,8 +169,11 @@ def check_freshness(
     The query is the one an answer's evidence runs (DEC-64, ``plan_time_range``): the latest
     local day with rows of the model, under the model's own row filters (DEC-91), reading no
     day after ``as_of`` (default: today in the project's time zone, as an answer's). It runs as
-    an operator with no user context, so a model whose row filters need one is ``skipped``,
-    as is a model on another data source than the run's. ``status`` is ``ok`` or ``stale``
+    an operator with no user context, so a model whose row filters need one is ``skipped``
+    (``reason: row_filters_need_user``). A model runs on its own ``data_source``, or on
+    ``default_source`` when it names none, as answers resolve it; a model whose source is not
+    the run's ``source`` is ``skipped``. Without a connector nothing is recorded (an empty
+    list), so a check without a data source is as before. ``status`` is ``ok`` or ``stale``
     (``age_days`` above ``max_age``), or ``error`` when the query failed or no row passed the
     filters. The entry keeps the error type only: a database message may quote the SQL;
     ``details``, when given, receives the full message by model, for the terminal."""
@@ -176,6 +183,8 @@ def check_freshness(
     from cosmos_semantic.service import _iso_day
 
     out: list[dict[str, Any]] = []
+    if connector is None:
+        return out
     for name, node in graph.models.items():
         dim = node.spec.freshness_dimension()
         if dim is None or dim.freshness is None:
@@ -186,13 +195,17 @@ def check_freshness(
             "max_age": dim.freshness.max_age,
             "max_age_days": dim.freshness.max_age_days(),
         }
-        wanted = node.spec.data_source
-        if connector is None:
-            out.append(item | {"status": "skipped", "detail": "no data source"})
-            continue
-        if wanted is not None and source is not None and wanted != source:
+        # The source an answer would read the model from (Engine._source_name).
+        wanted = node.spec.data_source or default_source
+        if source is not None and wanted != source:
             out.append(
-                item | {"status": "skipped", "detail": f"on data source `{wanted}`, not `{source}`"}
+                item
+                | {
+                    "status": "skipped",
+                    "detail": f"on data source `{wanted}`, not `{source}`"
+                    if wanted
+                    else f"no data source named for it, and `{source}` is not the default",
+                }
             )
             continue
         planner = Planner(graph, connector.dialect, connector.config.schema_map)
@@ -205,7 +218,16 @@ def check_freshness(
         except PolicyError as exc:
             # A row filter that needs a user context, or a sensitive time dimension: the
             # model's freshness differs per user, so one record cannot stand for it.
-            out.append(item | {"status": "skipped", "detail": f"PolicyError: {exc}"})
+            # (`freshness` cannot be declared on personal or sensitive data, so in practice a
+            # row filter that needs a user attribute.)
+            out.append(
+                item
+                | {
+                    "status": "skipped",
+                    "reason": "row_filters_need_user",
+                    "detail": f"PolicyError: {exc}",
+                }
+            )
             continue
         except CosmosError as exc:
             out.append(item | {"status": "error", "detail": type(exc).__name__})

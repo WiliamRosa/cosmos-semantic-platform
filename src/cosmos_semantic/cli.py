@@ -1030,6 +1030,7 @@ def check(
         details: dict[str, str] = {}
         fresh_details: dict[str, str] = {}
         name = None
+        default = None
         conns = None
         if loaded or run_questions or freshness:
             conns = load_connections(connections)
@@ -1044,6 +1045,10 @@ def check(
                 typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
         if loaded or run_questions or freshness:
             name = source or conns.default or next(iter(conns.data_sources))
+            # The source that answers read a model without `data_source` from.
+            default = conns.default or (
+                next(iter(conns.data_sources)) if len(conns.data_sources) == 1 else None
+            )
             connector = connect(conns.data_sources[name])
         run = run_checks(
             graph,
@@ -1057,6 +1062,7 @@ def check(
             verified_details=details,
             freshness=True,
             freshness_connector=connector,
+            default_source=default,
             freshness_details=fresh_details,
         )
         # The cases file this run read: the API and MCP (COSMOS_CHECK_CASES) should read the

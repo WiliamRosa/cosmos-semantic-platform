@@ -72,9 +72,12 @@ the latest local day with rows, under the model's own row filters (DEC-91), up t
 ```
 
 `status` is `ok`, `stale` (`age_days` above `max_age`), `error` (the query failed, or no row
-passed the row filters) or `skipped`: without a data source, for a model on another data source
-than the check's, and for a model whose row filters need a user attribute (the check runs with
-no user context, and such a model's freshness differs per user). The entry holds dates and a
+passed the row filters) or `skipped`: for a model on another data source than the check's (a
+model without `data_source` is read from the default connection, as answers read it, so a check
+with `--source` on another connection skips it), and for a model whose row filters need a user
+attribute (`reason: row_filters_need_user`: the check runs with no user context, and such a
+model's freshness differs per user). Without a data source, the check records and prints no
+freshness at all, as before. The entry holds dates and a
 status only: no metric value, no SQL, and for an error only its type (the terminal prints the
 full message). The console's Fresh badge reads the latest measured entry of each model, and
 says unknown once that entry is older than the model's `max_age`: schedule the check at least

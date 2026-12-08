@@ -235,9 +235,8 @@ def test_check_records_freshness_as_the_evidence_measures_it(duckdb_connector):
         graph, model_hash="h", connector=duckdb_connector, freshness=True, as_of=earlier
     )["freshness"]
     assert past["data_through"] <= earlier.isoformat()
-    # Without a data source nothing is measured.
-    [skipped] = run_checks(graph, model_hash="h", freshness=True)["freshness"]
-    assert skipped["status"] == "skipped" and "data_through" not in skipped
+    # Without a data source nothing about freshness is recorded: the run is as before.
+    assert "freshness" not in run_checks(graph, model_hash="h", freshness=True)
     # Without the option, or with no model declaring freshness, the run is as before.
     assert "freshness" not in run_checks(graph, model_hash="h", connector=duckdb_connector)
     plain = compile_project(_project())
@@ -262,9 +261,62 @@ def test_a_model_whose_row_filters_need_a_user_is_skipped(duckdb_connector):
         ]
     }
     assert entries["customers"]["status"] == "skipped"
+    assert entries["customers"]["reason"] == "row_filters_need_user"
     assert entries["customers"]["detail"].startswith("PolicyError:")
     assert "data_through" not in entries["customers"]
     assert entries["orders"]["status"] in ("ok", "stale")
+    # The badge says why it stays unknown.
+    run = _freshness_run(
+        graph,
+        EvidenceBuilder(graph).model_hash,
+        as_of=dt.date(2026, 12, 7),
+        entries=[entries["customers"]],
+    )
+    fresh = _badges(graph, runs=[run])["measure:customer_count"]["fresh"]
+    assert fresh == {
+        "badge": "fresh",
+        "status": "unknown",
+        "reasons": [{"code": "freshness_needs_user", "model": "customers", "max_age": "2 weeks"}],
+    }
+
+
+def test_a_model_is_measured_only_on_the_source_answers_read_it_from(duckdb_connector):
+    """A model without `data_source` is read from the default connection: a check on another
+    source (`--source`) must not record that source's day for it."""
+    graph = compile_project(_project(freshness=True))
+
+    def entry(**kw):
+        [e] = run_checks(graph, model_hash="h", connector=duckdb_connector, freshness=True, **kw)[
+            "freshness"
+        ]
+        return e
+
+    assert entry(source="local", default_source="local")["status"] in ("ok", "stale")
+    other = entry(source="staging", default_source="local")
+    assert other["status"] == "skipped" and "data_through" not in other
+    # A model that names its source is measured only on that source.
+    project = _project(freshness=True)
+    next(m for m in project.semantic_models if m.name == "orders").data_source = "staging"
+    named = compile_project(project)
+    [on_staging] = run_checks(
+        named,
+        model_hash="h",
+        connector=duckdb_connector,
+        freshness=True,
+        source="staging",
+        default_source="local",
+    )["freshness"]
+    assert on_staging["status"] in ("ok", "stale")
+    [elsewhere] = run_checks(
+        named,
+        model_hash="h",
+        connector=duckdb_connector,
+        freshness=True,
+        source="local",
+        default_source="local",
+    )["freshness"]
+    assert elsewhere["status"] == "skipped"
+    assert elsewhere["detail"] == "on data source `staging`, not `local`"
 
 
 def test_an_error_keeps_the_error_type_only():
@@ -624,6 +676,7 @@ def test_catalog_fresh_badge_reads_the_runs_log(duckdb_connector, tmp_path, monk
         model_hash=EvidenceBuilder(graph).model_hash,
         connector=duckdb_connector,
         source="local",
+        default_source="local",
         freshness=True,
     )
     append_run(runs, run)

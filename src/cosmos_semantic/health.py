@@ -105,6 +105,17 @@ def latest_freshness(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return seen
 
 
+def freshness_needs_user(runs: list[dict[str, Any]]) -> set[str]:
+    """The models whose latest freshness entry was skipped because their row filters need a
+    user attribute (DEC-116): one record cannot stand for every user."""
+    latest: dict[str, dict[str, Any]] = {}
+    for run in reversed(runs):
+        for entry in run.get("freshness") or []:
+            if "model" in entry:
+                latest.setdefault(entry["model"], entry)
+    return {m for m, e in latest.items() if e.get("reason") == "row_filters_need_user"}
+
+
 class Health:
     def __init__(self, graph: SemanticGraph, *, runs_path: str | Path | None = None) -> None:
         self.graph = graph
