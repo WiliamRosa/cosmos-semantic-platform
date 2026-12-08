@@ -38,10 +38,12 @@ Rules for every phase:
 
 ## Open questions for the maintainer
 
-Answered on 2026-12-05, when the ADR was accepted:
+Questions 1 and 3 were answered on 2026-12-05, when the ADR was accepted, and question 2 on 2026-12-06:
 
 1. **Where the customer's model lives in Azure** in phase 2: **both.** The customer's Git repository is the recommended option, because it is best for governance. Versioned Azure storage is the fallback for teams without Git.
-2. **Open core:** ADR 0012 kept "editing with approval flows" as a candidate for a commercial edition. **Still open.** It must be decided before phase 2 starts: phases 2 and 3 go either in the Apache 2.0 core or in the Marketplace offer.
+2. **Open core:** ADR 0012 kept "editing with approval flows" as a candidate for a commercial edition. **Answered on 2026-12-06: split.**
+   - **Apache 2.0 core:** phase 2, which generates a model in the UI and publishes it as a reviewed draft (a pull request or a versioned file). This is what gets a new customer started, and both Marketplace offers are free today, so it stays open.
+   - **Candidates for a commercial edition, decided later:** approval flows with roles (who proposes, who approves), several teams and projects, audit retention, and phase 3 (plan-then-apply in conversation).
 3. **Sign-in:** **yes.** Phase 2 writes on the user's behalf, so browser OIDC sign-in (Microsoft Entra ID), which ADR 0012 deferred, is a prerequisite of phase 2.
 
 ## Alternatives considered

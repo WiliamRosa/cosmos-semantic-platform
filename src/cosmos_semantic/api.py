@@ -142,6 +142,15 @@ def create_app(
     if mcp_app is not None:
         app.mount("/mcp", MCPAuthGate(mcp_app, authenticator, metadata_url, allow_anonymous))
 
+    @app.get("/v1/console/auth-config", summary="Console: how to sign in (public values only)")
+    def console_auth_config() -> dict[str, Any]:
+        """Unauthenticated, like the protected resource metadata: the console reads it before
+        anyone signs in. Never secrets: the issuer, the console's public client ID (a PKCE
+        client has no secret) and the scopes it asks for (DEC-99)."""
+        if authenticator is None:
+            return {"oidc": False}
+        return authenticator.settings.console_sign_in()
+
     @app.get("/.well-known/oauth-protected-resource", include_in_schema=False)
     @app.get("/.well-known/oauth-protected-resource/mcp", include_in_schema=False)
     def protected_resource(request: Request) -> dict[str, Any]:

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useMemo } from "react";
 import { AnswerList } from "@/components/AnswerList";
 import { ReconciliationTable } from "@/components/ReconciliationTable";
+import { TrustList, TrustPills } from "@/components/TrustBadges";
 import { Pagination, SearchInput, SortHeader, TableFrame } from "@/components/table";
 import {
   BackLink,
@@ -244,6 +245,7 @@ function Filtered({
                   {i.description && (
                     <div className="mt-0.5 max-w-xl text-slate-600 dark:text-slate-400">{i.description}</div>
                   )}
+                  <TrustPills badges={i.trust} />
                 </td>
                 <td className="hidden px-4 py-3 text-slate-600 md:table-cell dark:text-slate-400">
                   {i.kind === "concept" ? i.maps_to : (i.owner ?? t("common.noOwner"))}
@@ -375,6 +377,13 @@ function MemberBody({ m }: { m: Member }) {
           </dl>
         </Card>
       </div>
+
+      {m.trust && m.trust.length > 0 && (
+        <Card title={t("trust.title")}>
+          <p className="mb-4 text-sm text-slate-500">{t("trust.lead")}</p>
+          <TrustList badges={m.trust} />
+        </Card>
+      )}
 
       {kind === "rule" && d.history?.length > 0 && (
         <Card title={t("member.history")}>
