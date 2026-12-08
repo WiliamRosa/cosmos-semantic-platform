@@ -350,6 +350,10 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
     def console_catalog(_user: User) -> dict[str, Any]:
         return console.catalog()
 
+    @app.get("/v1/console/readiness", summary="Console: whether each metric is ready for agents")
+    def console_readiness(_user: User) -> dict[str, Any]:
+        return console.readiness()
+
     @app.get("/v1/console/model-map", summary="Console: models, joins and what each one feeds")
     def console_model_map(user: User) -> dict[str, Any]:
         return console.model_map(user)

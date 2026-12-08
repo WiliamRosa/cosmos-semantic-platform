@@ -439,6 +439,17 @@ class Console:
         ]
         return {"items": items}
 
+    def readiness(self) -> dict[str, Any]:
+        """Ready for agents (DEC-104): each metric's readiness checks with how to fix each
+        gap, the verified questions with their latest check, and whether the model is
+        approved for agents. Computed from the model and the check runs, never set by hand."""
+        from cosmos_semantic.readiness import readiness_report
+
+        # Only runs of this version of the model prove its verified questions.
+        return readiness_report(
+            self.graph, self._runs(), model_hash=self.service.evidence.model_hash
+        )
+
     @cached_property
     def _metrics_by_model(self) -> dict[str, list[str]]:
         """The metrics each model feeds: those that read one of its measures, directly or

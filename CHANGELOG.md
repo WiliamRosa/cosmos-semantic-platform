@@ -32,6 +32,22 @@ format or the API; such changes are listed under **Changed**.
   option, it is raised as a `ConnectorError` with the secret replaced by `***` and without the
   original exception chained. The PostgreSQL and SQL Server drivers were checked not to include
   it today.
+- Ready for agents and verified questions (DEC-104, first slice). A model can declare
+  `verified_questions`: a question tied to the request that answers it, with optional user
+  context and optional expected rows (`expect`). `cosmos validate` and `cosmos check` plan each
+  one as an agent asks it (a duplicate id, an invalid request, an unknown member or personal
+  data is an error), and `cosmos check --run-questions` (or with `--cases`) runs them on the
+  data source and compares the rows; each run records them under `verified_questions`, and a
+  failing one fails the run. Agents get them as examples from the new MCP tool
+  `verified_questions`, which leaves out questions an agent cannot ask. The console's new "Ready for agents" view (`GET
+  /v1/console/readiness`) scores each metric on five computed checks (description, owner,
+  synonyms, personal-data classification by a heuristic on names, example questions), says how
+  to fix each gap, lists the verified questions with their latest check, and marks the model
+  "approved for agents" only when every metric passes every check and every verified question
+  has `expect` and passed its latest run on the current model. The runs log keeps no value of
+  a question's answer; the values that differ appear only in `cosmos check`'s output. The e-commerce example has three verified questions, and the
+  console demo now uses the data `cosmos demo-data` loads by default (seed 42). See
+  [docs/semantic-model.md](docs/semantic-model.md#verified-questions).
 - `cosmos import powerbi` imports dynamic row-level security as row filters (DEC-89, first
   slice). Until now every role was skipped with a warning, so an imported model returned every
   row to every user. When the model has a single `read` role, each of its table filters of the
@@ -143,6 +159,26 @@ format or the API; such changes are listed under **Changed**.
   dimension, the `contributions_sum_to_total` check and the four `query_id`s; `--evidence` adds
   each query's evidence, `--json` the full answer and `--csv` one row per value. A period that
   is not `START..END` with ISO dates is refused with a clear message. See `docs/quickstart.md`.
+
+### Fixed
+
+- Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
+  bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
+  customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
+  "BRIDGE"."PAYMENTS__PAID_AT__DAY": must appear in the GROUP BY clause` (draw #89 of the
+  randomized cross-database test on #139), although the aggregate that groups by the bridge's
+  column runs on its own, as does the same request without the rolling window. A diagnostic
+  run on Oracle (DEC-78) tried hand-made variants of that SQL: only grouping the aggregate by
+  an expression over the bridge's column, and an `INLINE` hint, ran; `ROWNUM` fences on the
+  bridge and the aggregate, a renamed column, reading the aggregate once and a `MATERIALIZE`
+  hint did not. On Oracle the aggregate that reads a bridge now selects and groups by the
+  bridge's time column truncated again (`CAST(TRUNC(bridge.payments__paid_at__day, 'DD') AS
+  TIMESTAMP)`), the same value, with no hint, which Autonomous Data Warehouse would ignore. The
+  numbers do not change; Oracle's SQL and `sql_hash` change for requests grouped by a time
+  dimension reached through a bridge only, and every other dialect's SQL stays byte-identical
+  (pinned in `tests/test_bridge_fence.py`). Reference case A81 checks the request against
+  hand-written SQL, and the cross-database test runs it, and the same metrics without the
+  window at each grain, on every source.
 
 ## [0.6.0] - 2026-12-05
 

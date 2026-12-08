@@ -689,6 +689,40 @@ class Process(_Base):
     )
 
 
+class VerifiedQuestion(_Base):
+    """A question people ask, tied to the request that answers it (DEC-104).
+
+    ``cosmos check`` plans every verified question as an AI agent would ask it and, with a
+    data source, runs it and compares the result with ``expect``. Agents receive them as
+    examples (the MCP tool ``verified_questions``)."""
+
+    id: Name
+    question: str = Field(min_length=1, description="The question, as people ask it.")
+    request: dict[str, Any] = Field(
+        description=(
+            "The request that answers it, as `query` takes it: `metrics`, `dimensions`, "
+            "`filters` and the other fields."
+        )
+    )
+    user: dict[str, Any] = Field(
+        {},
+        description=(
+            "User context the question is checked with, such as `region: Midwest`, when row "
+            "filters need it."
+        ),
+    )
+    expect: list[dict[str, Any]] | None = Field(
+        None,
+        description=(
+            "The expected rows, keyed by output column, such as `net_revenue: 1234.5`; order "
+            "does not matter. Numbers are rounded to 4 decimals on both sides, then match "
+            "within a relative or absolute tolerance of 1e-6. A column left out is not "
+            "compared. Without it, the request only has to run, and the question does not "
+            "count as verified."
+        ),
+    )
+
+
 _MAX_AGE_UNITS = {"hour": "hours", "day": "days", "week": "weeks"}
 
 
@@ -745,6 +779,9 @@ class Project(_Base):
     teams: list[Team] = []
     systems: list[System] = []
     processes: list[Process] = []
+    verified_questions: list[VerifiedQuestion] = Field(
+        [], description="Questions tied to the request that answers them (DEC-104)."
+    )
     custom_extensions: dict[str, Any] = Field(
         {}, description="Information from other tools, preserved on import."
     )

@@ -2,6 +2,7 @@
 
 import {
   Activity,
+  BadgeCheck,
   BookOpen,
   BookText,
   ChevronsLeft,
@@ -37,6 +38,7 @@ const NAV: { href: string; key: Key; icon: typeof Activity }[] = [
   { href: "/", key: "nav.overview", icon: LayoutDashboard },
   { href: "/processes/", key: "nav.processes", icon: Workflow },
   { href: "/catalog/", key: "nav.catalog", icon: BookOpen },
+  { href: "/ready/", key: "nav.ready", icon: BadgeCheck },
   { href: "/model/", key: "model.nav", icon: Network },
   { href: "/answers/", key: "nav.answers", icon: MessageSquareText },
   { href: "/explore/", key: "nav.explore", icon: Telescope },

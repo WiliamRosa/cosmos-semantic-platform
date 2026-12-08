@@ -14,7 +14,8 @@ failing rule test shows on the line of the YAML file that caused it.
 | Command | Checks | Exits with 1 when |
 | --- | --- | --- |
 | `cosmos validate -m semantic` | References, entities, join paths, row filters, the glossary and business rules | Any issue is an error (warnings do not fail) |
-| `cosmos check -m semantic` | The business rules' tests, on DuckDB, without touching a data source | A rule test fails, or the model is invalid |
+| `cosmos check -m semantic` | The business rules' tests, on DuckDB, and the verified questions, planned as an agent asks them, without touching a data source | A rule test fails, a verified question cannot be asked, or the model is invalid |
+| `cosmos check -m semantic -c connections.yml --run-questions` | Also runs the verified questions on the data source and compares their `expect` rows | A verified question fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --cases reconciliations.yml` | Also the reconciliation cases against the legacy reports | A case fails or cannot run |
 
 Both commands take two output formats for CI. The exit codes are the same in every format.
@@ -25,7 +26,7 @@ Both commands take two output formats for CI. The exit codes are the same in eve
   GitHub shows it on that line of the pull request's changed files and in the run summary. The
   rest of the output (the `ok:` summary, the `rule tests` count) stays as in the text mode.
   For `cosmos check`, a failing rule test points at its rule, a failing reconciliation case at
-  the case in the cases file, and a risky data source setting is a warning on
+  the case in the cases file, a failing verified question at the question, and a risky data source setting is a warning on
   `connections.yml`.
 - **`--json`** (`cosmos validate`) prints a report for other tools:
 

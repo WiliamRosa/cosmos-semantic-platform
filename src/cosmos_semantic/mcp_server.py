@@ -40,7 +40,9 @@ Cosmos semantic layer. Before querying:
 1. Call `search_concepts` with the terms of the question: synonyms (in any language the
    glossary covers) lead to the concept and to the member (metric, dimension or rule) that
    defines it, with a usage example.
-2. Call `list_members` to see the available metrics, dimensions and rules.
+2. Call `list_members` to see the available metrics, dimensions and rules, and
+   `verified_questions` for questions already tied to a checked request: when one asks
+   what the user asks, reuse its request.
 3. Call `query` with exact names. Dimensions are `model.dimension`; time accepts `__day`,
    `__week`, `__month`, `__quarter`, `__year`. Predicate business rules are used as the
    filter `{rule.name}`. Filter by a value with an object
@@ -123,6 +125,24 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
     @mcp.tool(description="List the available metrics, dimensions and business rules.")
     def list_members(ctx: Context) -> dict[str, Any]:
         return guarded(lambda: _check(principal(ctx), service.catalog.members()))()
+
+    @mcp.tool(
+        description=(
+            "Verified questions (DEC-104): questions people ask, each with the request that "
+            "answers it, which `cosmos check` proves. When one asks what the user asks, reuse "
+            "its request, changing only the filters or the period the user gave. `metric` "
+            "keeps the questions that ask for that metric."
+        )
+    )
+    def verified_questions(ctx: Context, metric: str | None = None) -> dict[str, Any]:
+        from cosmos_semantic.readiness import agent_examples
+
+        return guarded(
+            lambda: _check(
+                principal(ctx),
+                {"verified_questions": agent_examples(service.engine.graph, metric)},
+            )
+        )()
 
     @mcp.tool(
         description=(
