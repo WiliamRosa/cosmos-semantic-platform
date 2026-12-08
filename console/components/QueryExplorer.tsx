@@ -6,9 +6,10 @@
 // operator and a value (DEC-50). The server writes the value as a literal of the data source's
 // dialect, so the console never quotes or escapes it, and checks it like any other request.
 // The same credential, row filters and audit apply as for any API client. Everything shown is
-// rendered as text.
+// rendered as text. An answer downloads as CSV, and its evidence as JSON (DEC-94), built in
+// the browser from the response alone.
 
-import { Play, Plus, SquareTerminal, X } from "lucide-react";
+import { Download, FileJson, Play, Plus, SquareTerminal, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -20,6 +21,7 @@ import {
   type SqlPreview,
   type StructuredFilter,
 } from "@/lib/api";
+import { downloadName, evidenceJson, saveFile, toCsv } from "@/lib/download";
 import { type Key, useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 import { Card, Code, Empty, Rich } from "./ui";
@@ -471,14 +473,39 @@ function ResultView({ result, limit }: { result: QueryResult; limit: number }) {
     ["result", e.result.hash],
   ];
   const context = Object.entries(e.principal.user_context ?? {});
+  const metricNames = e.metrics.map((m) => m.name);
+  // Built from this response only: the columns and rows the API returned (personal data
+  // already refused or masked there) and the evidence it carries.
+  function downloadCsv() {
+    const csv = toCsv(
+      result.columns.map((c) => ({ name: c.name, label: c.member })),
+      result.rows,
+    );
+    saveFile(csv, downloadName(metricNames, e.query_id, "csv"), "text/csv;charset=utf-8");
+  }
+  function downloadEvidence() {
+    saveFile(evidenceJson(e), downloadName(metricNames, e.query_id, "json", "evidence"), "application/json");
+  }
+  const action =
+    "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50 dark:text-slate-300 dark:ring-slate-700 dark:hover:bg-slate-800";
   return (
     <div className="space-y-6">
       <Card
         title={t("answers.result")}
         action={
-          <span className="text-xs text-slate-500">
-            {count(result.row_count, "answers.row", "answers.rows")} · {e.data_source.name ?? ""} ({e.data_source.dialect})
-          </span>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <span className="text-xs text-slate-500">
+              {count(result.row_count, "answers.row", "answers.rows")} · {e.data_source.name ?? ""} ({e.data_source.dialect})
+            </span>
+            <button type="button" className={action} onClick={downloadCsv} title={t("explore.downloadCsvHint")}>
+              <Download className="h-3.5 w-3.5" aria-hidden />
+              {t("explore.downloadCsv")}
+            </button>
+            <button type="button" className={action} onClick={downloadEvidence} title={t("explore.downloadEvidenceHint")}>
+              <FileJson className="h-3.5 w-3.5" aria-hidden />
+              {t("explore.downloadEvidence")}
+            </button>
+          </div>
         }
       >
         {result.rows.length ? (
