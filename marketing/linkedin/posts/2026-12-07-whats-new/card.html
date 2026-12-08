@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Cosmos Semantic · what's new, 0.6.0</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b1220;--bg2:#0f1a2e;--ink:#f8fafc;--muted:#94a3b8;--sky:#38bdf8;--line:rgba(148,163,184,.18)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#222;font-family:Inter,system-ui,sans-serif;color:var(--ink)}
+#card{width:1080px;height:1350px;position:relative;overflow:hidden;padding:96px 88px;display:flex;flex-direction:column;
+ background:radial-gradient(900px 600px at 110% -10%,rgba(56,189,248,.18),transparent 60%),linear-gradient(180deg,var(--bg),var(--bg2))}
+.kicker{font-size:22px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--sky)}
+h1{margin-top:20px;font-size:76px;line-height:1.05;font-weight:800;letter-spacing:-.03em}
+h1 b{color:var(--sky)}
+.items{margin-top:56px;display:flex;flex-direction:column;gap:28px}
+.item{border:1px solid rgba(56,189,248,.3);background:rgba(56,189,248,.06);border-radius:20px;padding:30px 36px}
+.item h3{font-size:36px;font-weight:800;letter-spacing:-.01em}
+.item p{margin-top:10px;font-size:26px;line-height:1.4;color:#cbd5e1}
+code{font:500 24px "JetBrains Mono",monospace;color:var(--sky)}
+.footer{position:absolute;left:88px;right:88px;bottom:56px;display:flex;justify-content:space-between;font-size:22px;color:var(--muted)}
+</style></head><body>
+<div id="card">
+<div class="kicker">What's new · Cosmos Semantic</div>
+<h1>Release <b>0.6.0</b>, and what landed after it</h1>
+<div class="items">
+<div class="item"><h3>0.6.0: months, freshness, TPC-H everywhere</h3><p>Rolling windows in months, over distinct counts and averages; data freshness in answers; a Databricks metric view export.</p></div>
+<div class="item"><h3><code>cosmos diff</code>: what a model change does</h3><p>Metrics, SQL and owners that change between two versions of the model, for review in CI.</p></div>
+<div class="item"><h3>Row filters that do not reach an answer</h3><p>The evidence now says which of the caller's filters were not applied, and why it matters.</p></div>
+<div class="item"><h3>MCP prompts, and a bigger console</h3><p>Three ready-made agent workflows. Console: sign in with your organization, and download an answer as CSV.</p></div>
+</div>
+<div class="footer"><span>cosmosdata.ai</span><span>Apache 2.0 · pip install cosmos-semantic</span></div>
+</div></body></html>

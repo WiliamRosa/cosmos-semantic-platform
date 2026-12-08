@@ -2058,10 +2058,22 @@ def import_cmd(
             ),
         ),
     ] = False,
+    rls_claim: Annotated[
+        str | None,
+        typer.Option(
+            "--rls-claim",
+            help=(
+                "Power BI: the token claim compared with USERPRINCIPALNAME() in the row filters "
+                "imported from row-level security (default: email)."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Imports a model from dbt (latest and legacy), Apache Ossie, Cube (static YAML), Power BI
     (.bim or TMDL) or Databricks Unity Catalog metric views (YAML, version 0.1 and 1.1).
-    A Cube access_policy Cosmos cannot express is refused unless --allow-policy-loss is given."""
+    A Cube access_policy Cosmos cannot express is refused unless --allow-policy-loss is given.
+    Power BI row-level security of the form T[c] = USERPRINCIPALNAME() becomes row filters
+    reading the --rls-claim claim; other roles are reported as warnings."""
     from cosmos_semantic.interchange import dump_project, import_model
 
     options: dict = (
@@ -2071,6 +2083,10 @@ def import_cmd(
     )
     if kind == "cube" and allow_policy_loss:
         options["allow_policy_loss"] = True
+    if rls_claim is not None:
+        if kind != "powerbi":
+            _fail(ValueError("--rls-claim applies to the Power BI import only"))
+        options["rls_claim"] = rls_claim
     try:
         result = import_model(kind, source, **options)
         graph = compile_project(result.project, strict=False)
