@@ -38,6 +38,8 @@ export COSMOS_OIDC_CONSOLE_CLIENT_ID=<application (client) ID of the console reg
 export COSMOS_OIDC_CONSOLE_SCOPES="openid profile offline_access api://cosmos-semantic/Console.Read"
 ```
 
+`COSMOS_OIDC_AUDIENCE` is required with console sign-in: `cosmos serve` refuses to start when `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set without it (DEC-112). Without an audience the server would accept any token the issuer signs, including one issued for another application of the same tenant, and the sign-in button puts such a token one click away. With OIDC but without console sign-in, an issuer without an audience is still allowed, and `cosmos check` and the server's startup log warn about it.
+
 Register the console at the provider as a single-page application (public client, PKCE) with this redirect URI: the console's root on the address people open, with the trailing slash, such as `https://cosmos.example.com/console/` (and `http://localhost:3000/console/` for `npm run dev`). After the callback the console returns to the page you were on.
 
 How it works:
@@ -189,7 +191,7 @@ The explorer's second view, **Why did this change?** (`/console/explore/?view=ch
 
 | Field | What it sends |
 | --- | --- |
-| Metric | `metric`; `?metric=revenue` preselects it. Only simple metrics over `sum` or `count` measures (and such measures) can be split; the server refuses the others with the reason, which the page shows |
+| Metric | `metric`; `?metric=revenue` preselects it. Simple metrics over `sum` or `count` measures (and such measures), ratios of them and averages can be split; the server refuses the others with the reason, which the page shows. For a ratio or an average the page shows each value's contribution; the rate and mix effects (DEC-84) are in the API answer, not yet on the page |
 | Time dimension | `time_dimension`, or nothing: the server uses the only time dimension of the metric's model |
 | Before and After | `before` and `after`, each `{"start", "end"}`, ISO days, both included. The page opens on the two whole months before the current one |
 | Split by | `dimensions`: one to three categorical or boolean dimensions |

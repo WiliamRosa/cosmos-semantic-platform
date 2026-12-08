@@ -22,6 +22,20 @@ format or the API; such changes are listed under **Changed**.
   is skipped (the badge says why), and a model is measured only on the data source answers read
   it from. Without a data source the check's output and record are unchanged. Stale data does
   not change the exit code. See `docs/ci.md` and `docs/console.md`.
+- `explain_change` explains ratios and averages (DEC-84). A ratio metric of `sum` or `count`
+  measures of one model, and an `avg` measure whose model declares the `sum` and `count` of its
+  expression, are split by each dimension's values from ordinary governed queries of the metric,
+  its numerator and its denominator (no planner change). Each value's contribution (the change
+  of its part of the metric, numerator over the period's whole denominator) gets `effects`: a
+  `rate` effect (its own ratio moved) and a `mix` effect (its share of the denominator moved),
+  the midpoint shift-share, which add up to the contribution exactly; a value present in one
+  period only is all mix. The answer adds `decomposition` (numerator, denominator, method) and
+  each dimension's total effects; `contributions_sum_to_total` applies as before. The MCP tool,
+  `POST /v1/explain-change` and `cosmos explain-change` (new `rate` and `mix` columns, and
+  `rate_effect,mix_effect` in the CSV) return them; additive answers are unchanged. Distinct
+  counts, ratios with a filter of their own or across models, and averages with a metric filter
+  are still refused with the reason. See
+  [contribution analysis](docs/architecture.md#contribution-analysis).
 - Azure Marketplace: connect your own database in the deployment wizard. A new "Data source"
   step in `deploy/azure/createUiDefinition.json` keeps the e-commerce demo as the default, or
   takes a PostgreSQL or Azure SQL Database / SQL Server host, port, database, user, password
@@ -172,6 +186,30 @@ format or the API; such changes are listed under **Changed**.
   dimension, the `contributions_sum_to_total` check and the four `query_id`s; `--evidence` adds
   each query's evidence, `--json` the full answer and `--csv` one row per value. A period that
   is not `START..END` with ISO dates is refused with a clear message. See `docs/quickstart.md`.
+
+- Distinct windows in the example and the randomized cross-database test (DEC-61): the
+  e-commerce example (and the `retail` pack seeded from it) gains `active_customers_30d`, the
+  distinct customers who bought in the 30 days ending on each day, a rolling window over the
+  `count_distinct` measure `buyers` (DEC-49). `tests/test_cross_db.py` draws such windows on
+  requests of their own (seeded, planned on every dialect before they are kept): by day of any
+  time dimension, beside a window combined from daily values and a plain metric, by another
+  dimension, with a filter on the time dimension or not (DEC-34) and another filter, so every
+  configured database must return the same numbers for them. The dbt and Cube exports refuse
+  the new metric as metric loss, as for any distinct window, so exporting the example to them
+  reports it next to `max_order_value_year_to_date` (dropped with `--allow-metric-loss`, which
+  the example already needed); the Databricks export refuses it as it does every cumulative
+  metric, and the Ossie export keeps it in its Cosmos extension with a warning. No engine
+  change; existing `sql_hash` values are unchanged.
+
+### Changed
+
+- Console sign-in requires an audience (DEC-112): `cosmos serve` refuses to start when
+  `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set and `COSMOS_OIDC_AUDIENCE` is not, with a message
+  saying why. Without an audience the server accepts any token the issuer signs, including one
+  issued for another application of the same tenant, and console sign-in (DEC-99) makes such a
+  token one click away. With OIDC but without console sign-in, an issuer without an audience
+  is still allowed: `cosmos check` and the server's startup log warn that any token the issuer
+  signs is accepted. Token verification is otherwise unchanged. See `docs/console.md`.
 
 ### Fixed
 

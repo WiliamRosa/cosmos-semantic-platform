@@ -521,32 +521,46 @@ def _change_rows(result: dict) -> list[dict]:
     rows = []
     for split in result["breakdowns"]:
         for rank, item in enumerate(split["values"], start=1):
-            rows.append({"dimension": split["dimension"], "rank": rank, **item})
+            rows.append({"dimension": split["dimension"], "rank": rank, **_flat(item)})
         other = split["other"]
         if other:
+            keys = ("before", "after", "change", "share_of_change", "effects")
             rows.append(
                 {
                     "dimension": split["dimension"],
                     "rank": "other",
                     "value": f"({other['values']} more)",
-                    **{k: other[k] for k in ("before", "after", "change", "share_of_change")},
+                    **_flat({k: other[k] for k in keys if k in other}),
                     "present_in": [],
                 }
             )
     return rows
 
 
+def _flat(item: dict) -> dict:
+    """A value of a split with its rate and mix effects (DEC-84) as columns of their own."""
+    effects = item.get("effects")
+    out = {k: v for k, v in item.items() if k != "effects"}
+    if effects:
+        out |= {"rate_effect": effects["rate"], "mix_effect": effects["mix"]}
+    return out
+
+
 CHANGE_COLUMNS = ["dimension", "rank", "value", "before", "after", "change", "share_of_change"]
+# The columns a ratio's or an average's answer adds (DEC-84).
+EFFECT_COLUMNS = ["rate_effect", "mix_effect"]
 
 
 def _change_csv(result: dict) -> str:
     """An `explain_change` answer as CSV: a header, then one row per dimension value, ranked
-    as the text table, with values exactly as the service returns them."""
+    as the text table, with values exactly as the service returns them; a ratio or an average
+    adds its rate and mix effects."""
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(CHANGE_COLUMNS)
+    columns = CHANGE_COLUMNS + (EFFECT_COLUMNS if "decomposition" in result else [])
+    writer.writerow(columns)
     for row in _change_rows(result):
-        writer.writerow(["" if row[c] is None else row[c] for c in CHANGE_COLUMNS])
+        writer.writerow(["" if row[c] is None else row[c] for c in columns])
     return buf.getvalue()
 
 
@@ -571,7 +585,15 @@ def _print_change(result: dict) -> None:
         f"  before {_fmt(before['value'])}  after {_fmt(after['value'])}  "
         f"change {_signed(result['change'])} ({_share(result['relative_change']) or 'n/a'})"
     )
+    shift_share = "decomposition" in result
+    if shift_share:
+        parts = result["decomposition"]
+        typer.echo(
+            f"  rate and mix effects ({parts['method']}) of `{parts['numerator']}` "
+            f"over `{parts['denominator']}`"
+        )
     names = ["#", "value", "before", "after", "change", "share"]
+    names += ["rate", "mix"] if shift_share else []
     for split in result["breakdowns"]:
         rows = [
             [
@@ -582,11 +604,12 @@ def _print_change(result: dict) -> None:
                 _signed(r["change"]),
                 _share(r["share_of_change"]),
             ]
+            + ([_signed(r["rate_effect"]), _signed(r["mix_effect"])] if shift_share else [])
             for r in _change_rows({"breakdowns": [split]})
         ]
         widths = [max([len(n)] + [len(r[i]) for r in rows]) for i, n in enumerate(names)]
         # Text left, numbers right.
-        align = [str.rjust, str.ljust, str.rjust, str.rjust, str.rjust, str.rjust]
+        align = [str.rjust, str.ljust] + [str.rjust] * (len(names) - 2)
         typer.echo("")
         count = split["value_count"]
         typer.echo(f"{split['dimension']}  ({count} value{'' if count == 1 else 's'})")
@@ -612,7 +635,13 @@ def _print_change_summary(ev: dict, out=typer.echo) -> None:
 @app.command("explain-change")
 def explain_change(
     metric: Annotated[
-        str, typer.Argument(help="A simple metric over a sum or count measure, or such a measure.")
+        str,
+        typer.Argument(
+            help=(
+                "A simple metric over a sum or count measure, or such a measure; or a ratio "
+                "of two of those, or an avg measure, split into rate and mix effects too."
+            )
+        ),
     ],
     before: Annotated[
         str,
@@ -1012,7 +1041,8 @@ def check(
     the run, so the console shows health over time. Exits with 1 when a test, a
     reconciliation or a verified question fails (for CI). With a data source, it also records
     each declared model's freshness (DEC-116); stale data does not change the exit code.
-    Risky data source settings, such as a BigQuery source without a byte cap, are warnings on
+    Risky data source settings, such as a BigQuery source without a byte cap, and risky
+    identity settings, such as COSMOS_OIDC_ISSUER without COSMOS_OIDC_AUDIENCE, are warnings on
     standard error (with --github, annotations on standard output)."""
     import os
 
@@ -1041,6 +1071,11 @@ def check(
         for warning in source_warnings(conns) if conns else []:
             if github:
                 typer.echo(_annotation("warning", warning, file=connections))
+            else:
+                typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
+        for warning in _identity_warnings():
+            if github:
+                typer.echo(_annotation("warning", warning))
             else:
                 typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
         if loaded or run_questions or freshness:
@@ -2199,6 +2234,20 @@ def import_cmd(
         raise typer.Exit(1)
 
 
+def _identity_warnings() -> list[str]:
+    """The identity settings in the environment `cosmos serve` would refuse or warn about
+    (DEC-112), as warnings for `cosmos check`. Unreadable settings are `serve`'s to report."""
+    from cosmos_semantic.auth import AuthSettings
+
+    try:
+        settings = AuthSettings.from_env()
+    except Exception:
+        return []
+    problem = settings.startup_error()
+    found = [f"cosmos serve refuses to start: {problem}"] if problem else []
+    return found + settings.warnings()
+
+
 def _service(model: Path, connections: Path):
     import logging
 
@@ -2225,8 +2274,10 @@ def serve(
 
     Identity: COSMOS_OIDC_ISSUER and COSMOS_OIDC_AUDIENCE (provider tokens), or
     COSMOS_DEV_API_KEYS with development keys. COSMOS_PUBLIC_URL is the address clients use
-    (for the OAuth protected resource metadata behind a proxy).
+    (for the OAuth protected resource metadata behind a proxy). With console sign-in
+    (COSMOS_OIDC_CONSOLE_CLIENT_ID), COSMOS_OIDC_AUDIENCE is required.
     """
+    import logging
     import os
 
     import uvicorn
@@ -2238,6 +2289,12 @@ def serve(
         service, authenticator = _service(model, connections)
     except errors.CosmosError as exc:
         _fail(exc)
+    # DEC-112: console sign-in without an audience would accept tokens for any other app.
+    problem = authenticator.settings.startup_error()
+    if problem:
+        _fail(errors.ModelError(problem))
+    for warning in authenticator.settings.warnings():
+        logging.getLogger("cosmos_semantic").warning("warning: %s", warning)
     if not authenticator.settings.enabled and not allow_anonymous:
         _fail(
             errors.ModelError(

@@ -102,7 +102,11 @@ class ChangeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     metric: str = Field(
-        description="A simple metric over a `sum` or `count` measure, or such a measure."
+        description=(
+            "A simple metric over a `sum` or `count` measure, or such a measure; or a ratio of "
+            "two of those, or an `avg` measure whose model declares its `sum` and `count`, "
+            "whose change is also split into rate and mix effects."
+        )
     )
     before: Period = Field(description="The period compared against.")
     after: Period = Field(description="The period whose change is explained.")
@@ -168,7 +172,6 @@ def _diff_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 _AGG_REFUSALS = {
-    "avg": "an average does not add up across the values of a dimension",
     "count_distinct": (
         "a distinct count does not add up across the values of a dimension: the same item "
         "can count in several of them"
@@ -177,32 +180,125 @@ _AGG_REFUSALS = {
     "max": "a maximum does not add up across the values of a dimension",
 }
 
+# How the change of a ratio or an average is split (DEC-84), as `decomposition.method` names it.
+SHIFT_SHARE_METHOD = "midpoint_shift_share"
 
-def _change_refusal(graph: Any, name: str) -> str | None:
-    """Why the change of ``name`` cannot be split into contributions that add up exactly to
-    it (DEC-63); None when it can: a simple metric over a `sum` or `count` measure, or such a
-    measure."""
+
+def _additive_measure(graph: Any, name: str) -> str | None:
+    """The `sum` or `count` measure ``name`` reads: the measure itself, or a simple metric's
+    measure (its filter included); None for anything else."""
     if name in graph.measure_owner:
         measure = name
+    elif isinstance(graph.metrics.get(name), SimpleMetric):
+        measure = graph.metrics[name].measure
+    else:
+        return None
+    return measure if graph.measure(measure)[1].agg in ADDITIVE_AGGS else None
+
+
+def _norm_expr(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _average_parts(graph: Any, measure: str) -> tuple[str, str] | str:
+    """The numerator and denominator of an `avg` measure (DEC-84): a `sum` measure of the same
+    expression and a `count` measure of the same expression (``COUNT(expr)``, which skips
+    nulls as AVG does), both declared on the same model; or why there are none."""
+    owner, spec = graph.measure(measure)
+    expr = _norm_expr(spec.expr or spec.name)
+    sums = [
+        m.name
+        for m in owner.measures.values()
+        if m.agg == "sum" and _norm_expr(m.expr or m.name) == expr
+    ]
+    counts = [
+        m.name
+        for m in owner.measures.values()
+        if m.agg == "count" and m.expr and _norm_expr(m.expr) == expr
+    ]
+    if sums and counts:
+        return sums[0], counts[0]
+    missing = " and ".join(
+        f"a `{agg}` measure with `expr: {expr}`"
+        for agg, found in (("sum", sums), ("count", counts))
+        if not found
+    )
+    return (
+        "an average is split through the `sum` and the `count` of its expression, declared "
+        f"as measures of its model; add {missing} to `{owner.name}`"
+    )
+
+
+def _change_shape(graph: Any, name: str) -> dict[str, Any] | str:
+    """How the change of ``name`` is split into contributions that add up exactly to it, or
+    why it cannot be: ``additive`` for a simple metric over a `sum` or `count` measure (or such
+    a measure, DEC-63); ``ratio`` for a ratio of two of those on one model, and ``average`` for
+    an `avg` measure (or a simple metric over one, without a filter) whose model declares its
+    `sum` and `count`, each with its ``numerator`` and ``denominator`` (DEC-84). ``measure`` is
+    the measure whose model gives the default time dimension."""
+    if name in graph.measure_owner:
+        measure, metric = name, None
     elif name in graph.metrics:
         metric = graph.metrics[name]
         if isinstance(metric, RatioMetric):
-            return (
-                "a ratio's change does not split into contributions that add up; explain its "
-                f"numerator (`{metric.numerator}`) and denominator (`{metric.denominator}`)"
-            )
+            return _ratio_shape(graph, metric)
         if not isinstance(metric, SimpleMetric):
             return (
-                f"it is a {metric.type} metric; only simple metrics over `sum` and `count` "
-                "measures are explained"
+                f"it is a {metric.type} metric; only simple metrics over `sum`, `count` and "
+                "`avg` measures and ratios of `sum` and `count` measures are explained"
             )
         measure = metric.measure
     else:
         raise QueryError(f"metric `{name}` does not exist")
-    _owner, spec = graph.measure(measure)
-    if spec.agg in ADDITIVE_AGGS:
-        return None
-    return _AGG_REFUSALS.get(spec.agg, f"`{spec.agg}` is not additive")
+    agg = graph.measure(measure)[1].agg
+    if agg in ADDITIVE_AGGS:
+        return {"kind": "additive", "measure": measure}
+    if agg == "avg":
+        if metric is not None and metric.filter:
+            return (
+                "an average with a metric filter is not split yet; explain the `avg` measure "
+                f"`{measure}` with the filter as a request filter"
+            )
+        parts = _average_parts(graph, measure)
+        if isinstance(parts, str):
+            return parts
+        return {
+            "kind": "average",
+            "measure": measure,
+            "numerator": parts[0],
+            "denominator": parts[1],
+        }
+    return _AGG_REFUSALS.get(agg, f"`{agg}` is not additive")
+
+
+def _ratio_shape(graph: Any, metric: RatioMetric) -> dict[str, Any] | str:
+    if metric.filter:
+        return (
+            "a ratio with a filter of its own is not split yet; explain its numerator "
+            f"(`{metric.numerator}`) and denominator (`{metric.denominator}`)"
+        )
+    measures = {}
+    for part in (metric.numerator, metric.denominator):
+        if part not in graph.measure_owner and part not in graph.metrics:
+            raise QueryError(f"metric `{part}` does not exist")
+        measures[part] = _additive_measure(graph, part)
+        if measures[part] is None:
+            return (
+                "only ratios of `sum` and `count` measures (or simple metrics over them) are "
+                f"split, and `{part}` is not one"
+            )
+    owners = {graph.measure_owner[m] for m in measures.values()}
+    if len(owners) > 1:
+        return (
+            "its numerator and denominator are on different models; only a ratio of measures "
+            "of one model is split"
+        )
+    return {
+        "kind": "ratio",
+        "measure": measures[metric.numerator],
+        "numerator": metric.numerator,
+        "denominator": metric.denominator,
+    }
 
 
 def _exact(value: Any) -> Fraction:
@@ -322,6 +418,192 @@ def _contributions(
             "value": values["after"],
         },
         "change": out(total_change),
+        "relative_change": share(total_change, exact_total["before"]),
+        "limit": limit,
+        "breakdowns": breakdowns,
+        "evidence": evidence,
+    }
+
+
+def _effects(n0: Fraction, d0: Fraction, n1: Fraction, d1: Fraction, totals: tuple) -> dict:
+    """The rate and mix effects of one value of a ratio or an average (DEC-84), exact.
+
+    With ``D`` a period's whole denominator, a value's part of the metric is ``n / D``, its
+    share ``s = d / D`` and its rate ``r = n / d``, so ``n / D = s * r`` and the parts add up to
+    the metric. The midpoint (symmetric) shift-share splits the change of its part,
+    ``s1*r1 - s0*r0``, into ``rate = (s0 + s1) / 2 * (r1 - r0)`` and
+    ``mix = (r0 + r1) / 2 * (s1 - s0)``, which add up to it exactly. A value present in one
+    period only has no rate in the other: its whole change is mix (it entered or left the
+    mix). A value with a numerator but no denominator in a period has no rate there either:
+    its whole change is rate, since no share of the denominator moved it."""
+    big0, big1 = totals
+    c0, c1 = n0 / big0, n1 / big1
+    s0, s1 = d0 / big0, d1 / big1
+    r0 = n0 / d0 if d0 else None
+    r1 = n1 / d1 if d1 else None
+    change = c1 - c0
+    if r0 is not None and r1 is not None:
+        rate = (s0 + s1) / 2 * (r1 - r0)
+        mix = (r0 + r1) / 2 * (s1 - s0)
+    elif (r0 is not None or n0 == 0) and (r1 is not None or n1 == 0):
+        rate, mix = Fraction(0), change
+    else:
+        rate, mix = change, Fraction(0)
+    return {"c0": c0, "c1": c1, "change": change, "rate": rate, "mix": mix, "s": (s0, s1)}
+
+
+def _shift_share(
+    change: ChangeRequest,
+    plan: dict[str, Any],
+    results: dict[str, dict[str, Any]],
+    whole: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Each dimension's split of the change of a ratio or an average (DEC-84), from the
+    numerator and the denominator of every value in the two grouped period queries
+    (``results``), in exact arithmetic: per value, its contribution (the change of its part of
+    the metric) and its rate and mix effects (`_effects`), which add up to the contribution;
+    and the periods' values from the two ungrouped queries (``whole``), exactly as `query`
+    returns them, which the evidence checks the splits against."""
+    shape = plan["shape"]
+    num, den = shape["numerator"], shape["denominator"]
+    dims = [c for c in results["before"]["columns"] if c["kind"] == "dimension"]
+    # Per period: combination of dimension values -> exact (numerator, denominator).
+    grids: dict[str, dict[tuple[Any, ...], tuple[Fraction, Fraction]]] = {}
+    for side, result in results.items():
+        grid: dict[tuple[Any, ...], tuple[Fraction, Fraction]] = {}
+        for row in result["rows"]:
+            # No value: a sum no row reached is NULL, a count 0. Both none: not present.
+            n = _exact(row[num]) if row[num] is not None else Fraction(0)
+            d = _exact(row[den]) if row[den] is not None else Fraction(0)
+            if n == 0 and d == 0:
+                continue
+            key = tuple(row[c["name"]] for c in dims)
+            n_old, d_old = grid.get(key, (Fraction(0), Fraction(0)))
+            grid[key] = (n_old + n, d_old + d)
+        grids[side] = grid
+    values: dict[str, Any] = {}
+    for side, result in whole.items():
+        rows = result["rows"]
+        values[side] = rows[0][change.metric] if rows else None
+        if values[side] is None:
+            raise QueryError(
+                f"`{change.metric}` has no value in the `{side}` period (no rows, or a "
+                "denominator of 0), so its change cannot be split"
+            )
+    denominators = tuple(
+        sum((d for _n, d in grids[side].values()), Fraction(0)) for side in ("before", "after")
+    )
+    for side, total in zip(("before", "after"), denominators, strict=True):
+        if total == 0:
+            raise QueryError(
+                f"the split of `{change.metric}` has a denominator of 0 in the `{side}` "
+                "period, so its change cannot be split"
+            )
+    exact_total = {side: _exact(v) for side, v in values.items()}
+    total_change = exact_total["after"] - exact_total["before"]
+
+    def share(part: Fraction, of: Fraction) -> float | None:
+        return float(part / of) if of else None
+
+    def rate(n: Fraction, d: Fraction) -> float | None:
+        return float(n / d) if d else None
+
+    limit = plan["limit"]
+    breakdowns = []
+    for i, dim in enumerate(dims):
+        split: dict[str, dict[Any, tuple[Fraction, Fraction]]] = {"before": {}, "after": {}}
+        for side, grid in grids.items():
+            for key, (n, d) in grid.items():
+                n_old, d_old = split[side].get(key[i], (Fraction(0), Fraction(0)))
+                split[side][key[i]] = (n_old + n, d_old + d)
+        items = []
+        for value in set(split["before"]) | set(split["after"]):
+            n0, d0 = split["before"].get(value, (Fraction(0), Fraction(0)))
+            n1, d1 = split["after"].get(value, (Fraction(0), Fraction(0)))
+            items.append((value, (n0, d0, n1, d1), _effects(n0, d0, n1, d1, denominators)))
+        # Largest absolute contribution first; ties by value (nulls last), the same everywhere.
+        items.sort(key=lambda t: (-abs(t[2]["change"]), t[0] is None, str(t[0])))
+        kept, rest = items[:limit], items[limit:]
+
+        def entry(parts: tuple, eff: dict) -> dict[str, Any]:
+            n0, d0, n1, d1 = parts
+            return {
+                "before": float(eff["c0"]),
+                "after": float(eff["c1"]),
+                "change": float(eff["change"]),
+                "share_of_change": share(eff["change"], total_change),
+                "effects": {
+                    "rate": float(eff["rate"]),
+                    "mix": float(eff["mix"]),
+                    "rate_before": rate(n0, d0),
+                    "rate_after": rate(n1, d1),
+                    "share_before": float(eff["s"][0]),
+                    "share_after": float(eff["s"][1]),
+                },
+            }
+
+        other = None
+        if rest:
+            parts = tuple(sum((t[1][k] for t in rest), Fraction(0)) for k in range(4))
+            sums = {
+                k: sum((t[2][k] for t in rest), Fraction(0))
+                for k in ("c0", "c1", "change", "rate", "mix")
+            }
+            sums["s"] = (parts[1] / denominators[0], parts[3] / denominators[1])
+            other = {"values": len(rest), **entry(parts, sums)}
+        breakdowns.append(
+            {
+                "dimension": dim["member"],
+                "values": [
+                    {
+                        "value": jsonable(value),
+                        **entry(parts, eff),
+                        "present_in": [
+                            side for side in ("before", "after") if value in split[side]
+                        ],
+                    }
+                    for value, parts, eff in kept
+                ],
+                "other": other,
+                "value_count": len(items),
+                # Each dimension's rate and mix effects over all its values; they add up to
+                # the change and differ between dimensions.
+                "effects": {
+                    "rate": float(sum((t[2]["rate"] for t in items), Fraction(0))),
+                    "mix": float(sum((t[2]["mix"] for t in items), Fraction(0))),
+                },
+                # Exact sums, for the evidence check; not returned.
+                "_changes": [t[2]["change"] for t in items],
+            }
+        )
+    evidence = change_evidence(
+        {side: r["evidence"] for side, r in results.items()},
+        {side: r["evidence"] for side, r in whole.items()},
+        totals=exact_total,
+        splits={b["dimension"]: b.pop("_changes") for b in breakdowns},
+        integral=False,
+        shift_share=True,
+    )
+    return {
+        "metric": change.metric,
+        "time_dimension": plan["time_dimension"],
+        "decomposition": {
+            "kind": shape["kind"],
+            "method": SHIFT_SHARE_METHOD,
+            "numerator": num,
+            "denominator": den,
+        },
+        "before": {
+            "start": change.before.start.isoformat(),
+            "end": change.before.end.isoformat(),
+            "value": values["before"],
+        },
+        "after": {
+            "start": change.after.start.isoformat(),
+            "end": change.after.end.isoformat(),
+            "value": values["after"],
+        },
+        "change": float(total_change),
         "relative_change": share(total_change, exact_total["before"]),
         "limit": limit,
         "breakdowns": breakdowns,
@@ -604,9 +886,12 @@ class SemanticService:
         row filters and their own evidence and audit records: per period, the metric grouped
         by all the dimensions, from which each dimension's split is summed, and the metric
         alone, which gives the period's value exactly as `query` returns it. ``as_of`` is
-        resolved once and pinned in all four. Only simple metrics over `sum` and `count`
-        measures (and such measures) are explained, so the contributions of each dimension add
-        up to the total change; any other metric is refused with the reason. The evidence
+        resolved once and pinned in all four. Simple metrics over `sum` and `count` measures
+        (and such measures) are explained, so the contributions of each dimension add up to the
+        total change. A ratio of two of those, or an `avg` measure (DEC-84), is explained from
+        its numerator and denominator, read per value in the grouped queries: each value's
+        contribution is the change of its part of the metric, split into a rate and a mix
+        effect (`_shift_share`). Any other metric is refused with the reason. The evidence
         checks that sum against the independent totals (``contributions_sum_to_total``); a
         mismatch marks the check failed and adds a caveat. A value present in one period only
         counts as zero in the other; a group whose metric is NULL, or a count of 0 (no row a
@@ -622,10 +907,15 @@ class SemanticService:
             self._audit(context, error=exc, event="explain_change")
             raise
         periods = {"before": change.before, "after": change.after}
+        shape = plan["shape"]
+        # A ratio or an average is read per value with its numerator and denominator (DEC-84),
+        # from the same grouped query; its period values are still the metric alone.
+        parts = [shape[k] for k in ("numerator", "denominator") if k in shape]
+        grid_metrics = list(dict.fromkeys([change.metric, *parts]))
 
         def request(period: Period, grid: bool, as_of: dt.date | None) -> QueryRequest:
             return QueryRequest(
-                metrics=[change.metric],
+                metrics=grid_metrics if grid else [change.metric],
                 dimensions=plan["dimensions"] if grid else [],
                 filters=[
                     *change.filters,
@@ -664,7 +954,10 @@ class SemanticService:
                     "values in a period; use fewer dimensions or narrow the filters"
                 )
             whole = {side: self.query(total, principal) for side, total in totals.items()}
-            answer = _contributions(change, plan, results, whole)
+            if shape["kind"] == "additive":
+                answer = _contributions(change, plan, results, whole)
+            else:
+                answer = _shift_share(change, plan, results, whole)
         except CosmosError as exc:
             self._audit(context, error=exc, event="explain_change")
             raise
@@ -683,11 +976,10 @@ class SemanticService:
         measure's aggregation, the time dimension (by day) and the dimensions."""
         g = self.engine.graph
         name = change.metric
-        reason = _change_refusal(g, name)
-        if reason:
-            raise QueryError(f"`{name}` cannot be split into contributions: {reason}")
-        measure = name if name in g.measure_owner else g.metrics[name].measure
-        owner, spec = g.measure(measure)
+        shape = _change_shape(g, name)
+        if isinstance(shape, str):
+            raise QueryError(f"`{name}` cannot be split into contributions: {shape}")
+        owner, spec = g.measure(shape["measure"])
         for side, period in (("before", change.before), ("after", change.after)):
             if period.start > period.end:
                 raise QueryError(f"`{side}` starts after it ends")
@@ -725,6 +1017,7 @@ class SemanticService:
             seen.add((ref.model, ref.name))
         return {
             "agg": spec.agg,
+            "shape": shape,
             "time_dimension": f"{time_ref.model}.{time_ref.name}",
             "day": f"{time_ref.model}.{time_ref.name}__day",
             "dimensions": list(change.dimensions),
