@@ -304,9 +304,13 @@ def validate(
             _print_annotations(issues)
         _fail(exc)
     from cosmos_semantic.evidence import row_filter_gaps
+    from cosmos_semantic.readiness import verified_question_issues
 
     # Row filters a model with measures does not reach (DEC-83): warnings, never errors.
     graph.issues.extend(row_filter_gaps(graph))
+    # Verified questions an agent could not ask (DEC-104); planned only on a valid model.
+    if not any(i.severity == "error" for i in graph.issues):
+        graph.issues.extend(verified_question_issues(graph))
     ok = not any(i.severity == "error" for i in graph.issues)
     if as_json:
         report = {
@@ -984,11 +988,20 @@ def check(
         Path | None,
         typer.Option("--log", help="Runs log to append to; default: COSMOS_RUNS_LOG."),
     ] = None,
+    run_questions: Annotated[
+        bool,
+        typer.Option(
+            "--run-questions",
+            help="Also run the verified questions on the data source and compare their "
+            "expected rows; without it (or --cases) they are only planned.",
+        ),
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
     github: GithubOpt = False,
 ) -> None:
-    """Runs the rule tests and the reconciliation cases and records the run, so the console
-    shows health over time. Exits with 1 when a test or a reconciliation fails (for CI).
+    """Runs the rule tests, the reconciliation cases and the verified questions and records
+    the run, so the console shows health over time. Exits with 1 when a test, a
+    reconciliation or a verified question fails (for CI).
     Risky data source settings, such as a BigQuery source without a byte cap, are warnings on
     standard error (with --github, annotations on standard output)."""
     import os
@@ -1003,9 +1016,11 @@ def check(
     try:
         graph = compile_project(load_project(model))
         loaded, cases_hash = cases_from_bytes(cases.read_bytes()) if cases else ([], None)
+        # The values behind a failing verified question: printed here, never logged.
+        details: dict[str, str] = {}
         name = None
         conns = None
-        if loaded:
+        if loaded or run_questions:
             conns = load_connections(connections)
         elif connections.exists():
             # Only for the warnings: without cases the check does not need the connections.
@@ -1016,7 +1031,7 @@ def check(
                 typer.echo(_annotation("warning", warning, file=connections))
             else:
                 typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
-        if loaded:
+        if loaded or run_questions:
             name = source or conns.default or next(iter(conns.data_sources))
             connector = connect(conns.data_sources[name])
         run = run_checks(
@@ -1025,6 +1040,8 @@ def check(
             connector=connector,
             source=name,
             cases=loaded,
+            verified_questions=True,
+            verified_details=details,
         )
         # The cases file this run read: the API and MCP (COSMOS_CHECK_CASES) should read the
         # same one, since health matches cases by id.
@@ -1045,7 +1062,7 @@ def check(
         tests = run["rule_tests"]
         typer.echo(f"rule tests       {tests['passed']}/{tests['total']} pass")
         if github:
-            _print_check_annotations(run, model, cases)
+            _print_check_annotations(run, model, cases, details)
         for failure in [] if github else tests["failures"]:
             typer.secho(
                 f"  FAIL {failure['rule']} #{failure['test']}: {failure['detail']}", fg="red"
@@ -1059,6 +1076,26 @@ def check(
                 f"{case['id']:6} {case['outcome']:7} {case.get('status', ''):9} {causes:30} "
                 f"{case['title']}",
                 fg=typer.colors.GREEN if ok else typer.colors.RED,
+            )
+        questions = run.get("verified_questions", [])
+        if questions:
+            passed = sum(1 for q in questions if q["outcome"] == "pass")
+            skipped = sum(1 for q in questions if q["outcome"] == "skipped")
+            typer.echo(
+                f"verified questions {passed}/{len(questions)} pass"
+                + (f", {skipped} planned only" if skipped else "")
+            )
+        for item in questions:
+            if github and item["outcome"] in ("fail", "error"):
+                continue
+            typer.secho(
+                f"{item['id']:30} {item['outcome']:7} "
+                f"{details.get(item['id'], item.get('detail', ''))}",
+                fg=typer.colors.RED
+                if item["outcome"] in ("fail", "error")
+                else typer.colors.GREEN
+                if item["outcome"] == "pass"
+                else None,
             )
         typer.echo(f"recorded in {path}" if path else "not recorded (set COSMOS_RUNS_LOG or --log)")
     if not run_ok(run):
@@ -1082,7 +1119,9 @@ def _locate_cases(cases: Path) -> dict[str, int]:
     return found
 
 
-def _print_check_annotations(run: dict, model: Path, cases: Path | None) -> None:
+def _print_check_annotations(
+    run: dict, model: Path, cases: Path | None, details: dict[str, str] | None = None
+) -> None:
     """A check run's failures as GitHub Actions annotations: each failing rule test on its
     rule's YAML, each failing or erroring reconciliation case on its case."""
     from cosmos_semantic.loader import locate_members, member_source
@@ -1118,6 +1157,21 @@ def _print_check_annotations(run: dict, model: Path, cases: Path | None) -> None
                 file=cases,
                 line=lines.get(case["id"]),
                 title=f"reconciliation {case['id']}",
+            )
+        )
+    bad = [q for q in run.get("verified_questions", []) if q["outcome"] in ("fail", "error")]
+    members = locate_members(model) if bad else {}
+    for item in bad:
+        member = f"verified_questions.{item['id']}"
+        source = member_source(member, members)
+        typer.echo(
+            _annotation(
+                "error",
+                f"{item['question']}: "
+                f"{(details or {}).get(item['id'], item.get('detail', item['outcome']))}",
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=member,
             )
         )
 

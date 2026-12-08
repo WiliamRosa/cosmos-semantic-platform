@@ -484,6 +484,55 @@ processes:
 
 Measures and dimensions inherit the owner of their model. `cosmos impact` groups the affected members by owner (`unowned` when nobody owns them) and lists the source systems, and `cosmos graph` exports everything as Mermaid, Graphviz DOT or JSON, optionally focused on one member (`--focus metric:net_revenue`): what it depends on, what depends on it and who owns each part.
 
+## Verified questions
+
+A verified question ties a question people ask to the request that answers it (DEC-104). Unlike
+a hint to a text-to-SQL model, it is proved: `cosmos check` plans each one as an AI agent would
+ask it, so a model change that breaks it fails CI, and with a data source it runs it and compares
+the rows with `expect`. Agents receive them as examples through the MCP tool
+`verified_questions`. See
+[examples/ecommerce/semantic/verified_questions.yml](../examples/ecommerce/semantic/verified_questions.yml).
+
+```yaml
+verified_questions:
+  - id: net_revenue_by_status
+    question: What is net revenue by order status?
+    request:                      # what `query` takes: metrics, dimensions, filters, ...
+      metrics: [net_revenue]
+      dimensions: [orders.status]
+    user: {}                      # optional user context, when row filters need it
+    expect:                       # optional: the expected rows, keyed by output column
+      - { orders__status: completed, net_revenue: 12172822.37 }
+      - { orders__status: pending, net_revenue: 1530376.17 }
+      - { orders__status: canceled, net_revenue: 1466046.54 }
+```
+
+- **Ids** follow the naming rules of members and are unique.
+- **The request** is checked as an agent asks it (`channel: mcp`), so a question grouped or
+  filtered by personal data is an error, like an unknown member or an invalid field.
+- **`expect`** lists the rows in any order; columns are named as in a query's answer
+  (`orders__status`), numbers match within 1e-6 after rounding to four decimals, and a column
+  left out is not compared. Without `expect`, the request only has to run, and the question does
+  not count as verified for approval. Write the values of
+  the data your checks run on; a request without an explicit `as_of` uses the database's date.
+- **The runs log keeps no value.** A run records each question's outcome and a detail without
+  values (how many rows, or which columns, differ): the runs log and the console reach every
+  signed-in user, and the values were computed under the question's own `user` context. The
+  values that differ appear only in the terminal and the CI annotations of `cosmos check`.
+
+### Ready for agents
+
+Each metric gets a readiness score from five checks, computed from the model and never set by
+hand: a `description`; an `owner`; a glossary concept that maps to it with at least one synonym
+(`alt_labels`); every dimension an agent could group it by whose name looks like personal or
+sensitive data (an e-mail, a tax id, a health plan) classified with `sensitivity`, a heuristic
+on names that cannot see what a column holds; and a verified question an agent can ask that
+asks for it. Each gap comes with how to fix it. The model is **approved for agents** when every
+metric passes every check and every verified question has `expect` and passed its latest run on
+the current model (the same `model_hash`). A question that was only planned, never run, run on
+an earlier version of the model, or has no `expect` does not count. The console shows it under "Ready for agents"
+(`GET /v1/console/readiness`).
+
 ## Structured filters
 
 A request's `filters` (in `POST /v1/query`, `POST /v1/sql`, `POST /v1/dimensions/{name}/values` and the MCP tools `query`, `show_sql` and `dimension_values`) take expression strings with `{model.dimension}` references, or objects with a dimension, an operator and a value (DEC-50). Both kinds can be mixed; every filter is ANDed with the others and with the user's row filters.
@@ -681,6 +730,7 @@ Whatever Cube does not represent the same way produces a warning on export:
 - A rule with an input not mapped in some `applies_to` model, or mapped to a column of an incompatible type.
 - A decision table without `otherwise`.
 - A rule test whose result differs from the expected one (`cosmos test`).
+- A verified question with a duplicate id, an invalid request or one an agent cannot ask (`cosmos validate`, `cosmos check`).
 
 ## Not in the MVP
 

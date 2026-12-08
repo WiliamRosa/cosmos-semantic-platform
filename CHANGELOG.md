@@ -9,6 +9,22 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Ready for agents and verified questions (DEC-104, first slice). A model can declare
+  `verified_questions`: a question tied to the request that answers it, with optional user
+  context and optional expected rows (`expect`). `cosmos validate` and `cosmos check` plan each
+  one as an agent asks it (a duplicate id, an invalid request, an unknown member or personal
+  data is an error), and `cosmos check --run-questions` (or with `--cases`) runs them on the
+  data source and compares the rows; each run records them under `verified_questions`, and a
+  failing one fails the run. Agents get them as examples from the new MCP tool
+  `verified_questions`, which leaves out questions an agent cannot ask. The console's new "Ready for agents" view (`GET
+  /v1/console/readiness`) scores each metric on five computed checks (description, owner,
+  synonyms, personal-data classification by a heuristic on names, example questions), says how
+  to fix each gap, lists the verified questions with their latest check, and marks the model
+  "approved for agents" only when every metric passes every check and every verified question
+  has `expect` and passed its latest run on the current model. The runs log keeps no value of
+  a question's answer; the values that differ appear only in `cosmos check`'s output. The e-commerce example has three verified questions, and the
+  console demo now uses the data `cosmos demo-data` loads by default (seed 42). See
+  [docs/semantic-model.md](docs/semantic-model.md#verified-questions).
 - `cosmos import powerbi` imports dynamic row-level security as row filters (DEC-89, first
   slice). Until now every role was skipped with a warning, so an imported model returned every
   row to every user. When the model has a single `read` role, each of its table filters of the

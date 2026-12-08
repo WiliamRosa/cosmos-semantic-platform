@@ -46,7 +46,7 @@ def call(server, tool: str, **arguments):
     return json.loads(result.content[0].text)
 
 
-def test_lists_the_ten_tools(server):
+def test_lists_the_eleven_tools(server):
     async def run():
         async with Client(server) as client:
             return {t.name for t in (await client.list_tools()).tools}
@@ -62,7 +62,24 @@ def test_lists_the_ten_tools(server):
         "dimension_values",
         "reconcile",
         "explain_change",
+        "verified_questions",
     }
+
+
+def test_agent_gets_verified_questions_as_examples(server, monkeypatch):
+    monkeypatch.setenv("COSMOS_API_KEY", "agente-sul")
+    every = call(server, "verified_questions")["verified_questions"]
+    assert [q["id"] for q in every] == [
+        "net_revenue_by_status",
+        "discount_rate_overall",
+        "average_order_value_by_discount",
+    ]
+    assert every[0]["request"] == {"metrics": ["net_revenue"], "dimensions": ["orders.status"]}
+    assert "expect" not in every[0]
+    some = call(server, "verified_questions", metric="discount_rate")["verified_questions"]
+    assert [q["id"] for q in some] == ["discount_rate_overall"]
+    monkeypatch.delenv("COSMOS_API_KEY")
+    assert call(server, "verified_questions")["error"] == "AuthError"
 
 
 def test_without_credentials_the_agent_gets_an_error(server, monkeypatch):
