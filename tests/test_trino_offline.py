@@ -183,6 +183,83 @@ def test_other_dialects_are_not_touched():
         assert dialects.adapt(tree, dialect).sql(dialect) == tree.sql(dialect)
 
 
+# -- Filters on a time dimension with a grain (DEC-82) -------------------------------------
+
+_DAY = "DATE_TRUNC('DAY', orders.ordered_at)"
+
+
+@pytest.mark.parametrize(
+    ("item", "written"),
+    [
+        (
+            "{orders.ordered_at__day} <= '2026-10-31'",
+            f"{_DAY} <= CAST('2026-10-31' AS DATE)",
+        ),
+        (
+            {"dimension": "orders.ordered_at__day", "op": ">=", "value": "2026-10-01"},
+            f"{_DAY} >= CAST('2026-10-01' AS DATE)",
+        ),
+        (
+            {"dimension": "orders.ordered_at__day", "op": "=", "value": "2026-10-05"},
+            f"{_DAY} = CAST('2026-10-05' AS DATE)",
+        ),
+        (
+            {"dimension": "orders.ordered_at__day", "op": "!=", "value": "2026-10-05"},
+            f"{_DAY} <> CAST('2026-10-05' AS DATE)",
+        ),
+        (
+            "{orders.ordered_at__day} BETWEEN '2026-10-01' AND '2026-10-31'",
+            f"{_DAY} BETWEEN CAST('2026-10-01' AS DATE) AND CAST('2026-10-31' AS DATE)",
+        ),
+        (
+            {"dimension": "orders.ordered_at__day", "op": "in", "value": ["2026-10-01"]},
+            f"{_DAY} IN (CAST('2026-10-01' AS DATE))",
+        ),
+        (
+            "'2026-10-01' < {orders.ordered_at__day}",
+            f"CAST('2026-10-01' AS DATE) < {_DAY}",
+        ),
+        (
+            "{orders.ordered_at__week} = '2026-10-05'",
+            "DATE_TRUNC('WEEK', orders.ordered_at) = CAST('2026-10-05' AS DATE)",
+        ),
+        (
+            "{orders.ordered_at__month} BETWEEN '2026-09-01' AND '2026-10-31'",
+            "DATE_TRUNC('MONTH', orders.ordered_at) BETWEEN CAST('2026-09-01' AS DATE) "
+            "AND CAST('2026-10-31' AS DATE)",
+        ),
+        (
+            # A time of day keeps its microseconds; Trino reads no ISO `T`.
+            "{orders.ordered_at__hour} < '2026-10-31T12:30:00.123456'",
+            "DATE_TRUNC('HOUR', CAST(orders.ordered_at AS TIMESTAMP(6))) "
+            "< CAST('2026-10-31 12:30:00.123456' AS TIMESTAMP(6))",
+        ),
+        (
+            # Already typed: left as it is.
+            "{orders.ordered_at__day} >= DATE '2026-10-01'",
+            f"{_DAY} >= CAST('2026-10-01' AS DATE)",
+        ),
+    ],
+)
+def test_a_period_bound_in_text_becomes_a_typed_literal(graph, item, written):
+    """Trino refuses `DATE_TRUNC('DAY', ts) <= '2026-10-31'` (TYPE_MISMATCH: timestamp with
+    varchar); the bound is written as a DATE, or a TIMESTAMP(6) with a time of day."""
+    sql = _plan(graph, QueryRequest(metrics=["order_count"], filters=[item]))
+    assert written in sql
+
+
+def test_only_iso_dates_next_to_a_truncation_change():
+    """Text that is not an ISO date, and text compared with anything but a truncation, stays."""
+    sql = _adapted(
+        "SELECT 1 FROM t WHERE DATE_TRUNC('day', ts) = 'yesterday' "
+        "AND status = '2026-10-01' AND ts >= '2026-10-01' AND DATE_TRUNC('day', ts) > d"
+    )
+    assert "DATE_TRUNC('DAY', ts) = 'yesterday'" in sql
+    assert "status = '2026-10-01'" in sql
+    assert "ts >= '2026-10-01'" in sql
+    assert "CAST(" not in sql
+
+
 # -- Connector, with a fake client ---------------------------------------------
 
 
