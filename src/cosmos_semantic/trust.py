@@ -10,9 +10,16 @@ Five badges, each computed from what the server already has, without querying a 
   ``cosmos_semantic.health``). A covering case skipped in its latest run or declared but never
   run, a match older than ``health.max_age``, or one recorded under another version of the
   model than the one the server runs, needs attention.
-- ``fresh``: the models the member reads that declare ``freshness`` (DEC-64). Freshness is
-  measured by a query in every answer that reads such a model; the catalog runs no query, so
-  this badge is never a pass: it says whether answers check freshness, and where.
+- ``fresh``: the models the member reads that declare ``freshness`` (DEC-64), as the latest
+  ``cosmos check`` with a data source measured them (DEC-116, ``health.latest_freshness``);
+  the catalog itself runs no query. Per model, on today's date in the project's time zone:
+  a record is *old* when its ``as_of`` is more than the model's ``max_age`` days ago, and
+  then says nothing (unknown). Otherwise its ``data_through`` within ``max_age`` of today is
+  a yes (the check saw data through that day), stale at the check is a no, a
+  failed check needs attention, and data that was fresh at the check but has aged past
+  ``max_age`` since is unknown. No record is unknown. The badge is the worst of the declared
+  models (no, then needs attention, then unknown, then yes); models without ``freshness``
+  are listed and do not count.
 - ``owned``: the member has an owner (a measure inherits its model's owner).
 - ``changed``: a business rule the member reads has a version that took effect within
   ``RECENT_DAYS`` days, or takes effect later. Changes to a member's own YAML are not tracked
@@ -30,16 +37,19 @@ import datetime as dt
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
-from cosmos_semantic.health import _parse_at
+from cosmos_semantic.health import _parse_at, latest_freshness
 from cosmos_semantic.spec import parse_max_age
 
 if TYPE_CHECKING:
     from cosmos_semantic.compiler import SemanticGraph
     from cosmos_semantic.impact import DependencyGraph
+    from cosmos_semantic.spec import Freshness
 
 BADGES = ("verified", "reconciled", "fresh", "owned", "changed")
 # How far back a rule version counts as a recent change.
 RECENT_DAYS = 30
+# The order in which a declared model's freshness decides the badge: the worst one wins.
+_FRESH_RANK = {"no": 3, "warn": 2, "unknown": 1, "yes": 0}
 
 
 def _badge(name: str, status: str, *reasons: dict[str, Any]) -> dict[str, Any]:
@@ -74,6 +84,15 @@ class TrustBadges:
         self.model_hash = model_hash
         self.today = today or dt.date.today()
         self.now = now or dt.datetime.now(dt.UTC)
+        # Freshness is judged in the business time zone, as an answer's `as_of` (DEC-64).
+        if today is not None:
+            self.local_today = today
+        else:
+            from zoneinfo import ZoneInfo
+
+            zone = ZoneInfo(graph.project.timezone or "UTC")
+            self.local_today = dt.datetime.now(zone).date()
+        self.freshness = latest_freshness(runs)
         self.cases_unreadable = cases_unreadable
         self.owners = dict(owned_items(graph))
         self.teams = {t.name for t in graph.project.teams}
@@ -206,21 +225,58 @@ class TrustBadges:
 
     def fresh(self, reads: set[str]) -> dict[str, Any]:
         models = sorted(n.partition(":")[2] for n in reads if n.startswith("model:"))
-        declared = []
+        judged: list[tuple[str, dict[str, Any]]] = []
         undeclared = []
         for model in models:
             node = self.graph.models.get(model)
             dim = node.spec.freshness_dimension() if node else None
             if dim is not None and dim.freshness is not None:
-                declared.append({"model": model, "max_age": dim.freshness.max_age})
+                judged.append(self._fresh_model(model, dim.freshness))
             else:
                 undeclared.append(model)
-        if not declared:
+        if not judged:
             return _badge("fresh", "unknown", {"code": "freshness_not_declared", "models": models})
-        reason: dict[str, Any] = {"code": "freshness_checked_per_answer", "models": declared}
+        status = max((s for s, _ in judged), key=_FRESH_RANK.__getitem__)
+        reasons = [r for _, r in judged]
         if undeclared:
-            reason["undeclared"] = undeclared
-        return _badge("fresh", "unknown", reason)
+            reasons[0] = reasons[0] | {"undeclared": undeclared}
+        return _badge("fresh", status, *reasons)
+
+    def _fresh_model(self, model: str, freshness: Freshness) -> tuple[str, dict[str, Any]]:
+        """One declared model's freshness from its latest check record (DEC-116)."""
+        max_age = freshness.max_age
+        days = freshness.max_age_days()
+        record = self.freshness.get(model)
+        if record is None:
+            return "unknown", {"code": "freshness_not_checked", "model": model, "max_age": max_age}
+        try:
+            checked = dt.date.fromisoformat(str(record.get("as_of")))
+        except ValueError:
+            return "unknown", {"code": "freshness_not_checked", "model": model, "max_age": max_age}
+        base = {"model": model, "max_age": max_age, "checked_on": checked.isoformat()}
+        if (self.local_today - checked).days > days:
+            return "unknown", {"code": "freshness_record_old", **base}
+        if record.get("status") == "error":
+            return "warn", {"code": "freshness_check_failed", **base}
+        try:
+            through = dt.date.fromisoformat(str(record.get("data_through")))
+        except ValueError:
+            return "warn", {"code": "freshness_check_failed", **base}
+        age = (self.local_today - through).days
+        base |= {"data_through": through.isoformat(), "age_days": age}
+        if age < 0:
+            # A day after today: the record cannot be read as a freshness.
+            return "warn", {"code": "freshness_check_failed", **base}
+        if age <= days:
+            status, reason = "yes", {"code": "fresh_through", **base}
+        elif record.get("status") == "stale":
+            return "no", {"code": "stale_at_check", **base}
+        else:
+            return "unknown", {"code": "freshness_aged_since_check", **base}
+        if record.get("model_hash") and record["model_hash"] != self.model_hash:
+            # Checked under another version of the model: its row filters may differ.
+            return "warn", reason | {"code": "fresh_through_model_changed"}
+        return status, reason
 
     def owned(self, member: str) -> dict[str, Any]:
         kind, _, name = member.partition(":")

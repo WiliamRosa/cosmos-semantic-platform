@@ -9,6 +9,13 @@ writes to it. A case compares values within the tolerance its metric declares
 
 A run of ``cosmos check`` also checks the model's verified questions (DEC-104): each must plan
 as an agent would ask it and, with a data source, return its expected rows.
+
+With a data source, a run also records the freshness of each model that declares it (DEC-116):
+the same query an answer's evidence runs (DEC-64), at the run's ``as_of``, under the model's
+own row filters, as an operator with no user context. Each entry keeps the model, the latest
+day with rows (``data_through``), its age, ``max_age`` and a status (``ok``, ``stale``,
+``error`` or ``skipped``); never a metric value, the SQL or a database message. The console's
+"Fresh" trust badge reads it, so the catalog itself runs no data query.
 """
 
 from __future__ import annotations
@@ -42,6 +49,10 @@ def run_checks(
     reports: dict[str, dict[str, Any]] | None = None,
     verified_questions: bool = False,
     verified_details: dict[str, str] | None = None,
+    freshness: bool = False,
+    freshness_connector: Connector | None = None,
+    freshness_details: dict[str, str] | None = None,
+    as_of: dt.date | None = None,
 ) -> dict[str, Any]:
     """One check run. Reconciliations need a connector; rule tests run on DuckDB alone.
 
@@ -51,7 +62,9 @@ def run_checks(
     ``verified_questions`` also checks the model's verified questions (DEC-104): planned
     without a connector, run and compared with their expected rows with one. The run keeps no
     value of their answers; ``verified_details``, when given, receives each question's full
-    detail (the values that differ) by id, for the terminal."""
+    detail (the values that differ) by id, for the terminal. ``freshness`` also records the
+    freshness of every model that declares it (see ``check_freshness``), on
+    ``freshness_connector`` when given, else on ``connector``."""
     from cosmos_semantic.reconcile import check_zoo_case
 
     started = time.perf_counter()
@@ -125,8 +138,102 @@ def run_checks(
     }
     if verified_questions:
         run["verified_questions"] = _verified(graph, connector, verified_details)
-        run["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    if freshness:
+        entries = check_freshness(
+            graph,
+            freshness_connector or connector,
+            source=source,
+            as_of=as_of,
+            details=freshness_details,
+        )
+        if entries:
+            run["freshness"] = entries
+    run["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
     return run
+
+
+def check_freshness(
+    graph: SemanticGraph,
+    connector: Connector | None,
+    *,
+    source: str | None = None,
+    as_of: dt.date | None = None,
+    details: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """The freshness of each model that declares it (DEC-116), for the runs log.
+
+    The query is the one an answer's evidence runs (DEC-64, ``plan_time_range``): the latest
+    local day with rows of the model, under the model's own row filters (DEC-91), reading no
+    day after ``as_of`` (default: today in the project's time zone, as an answer's). It runs as
+    an operator with no user context, so a model whose row filters need one is ``skipped``,
+    as is a model on another data source than the run's. ``status`` is ``ok`` or ``stale``
+    (``age_days`` above ``max_age``), or ``error`` when the query failed or no row passed the
+    filters. The entry keeps the error type only: a database message may quote the SQL;
+    ``details``, when given, receives the full message by model, for the terminal."""
+    from cosmos_semantic.errors import PolicyError
+    from cosmos_semantic.evidence import freshness_entry
+    from cosmos_semantic.planner import Planner, Principal
+    from cosmos_semantic.service import _iso_day
+
+    out: list[dict[str, Any]] = []
+    for name, node in graph.models.items():
+        dim = node.spec.freshness_dimension()
+        if dim is None or dim.freshness is None:
+            continue
+        item: dict[str, Any] = {
+            "model": name,
+            "time_dimension": f"{name}.{dim.name}",
+            "max_age": dim.freshness.max_age,
+            "max_age_days": dim.freshness.max_age_days(),
+        }
+        wanted = node.spec.data_source
+        if connector is None:
+            out.append(item | {"status": "skipped", "detail": "no data source"})
+            continue
+        if wanted is not None and source is not None and wanted != source:
+            out.append(
+                item | {"status": "skipped", "detail": f"on data source `{wanted}`, not `{source}`"}
+            )
+            continue
+        planner = Planner(graph, connector.dialect, connector.config.schema_map)
+        day = as_of or planner.now().date()
+        item["as_of"] = day.isoformat()
+        try:
+            ranged = planner.plan_time_range(
+                item["time_dimension"], Principal(channel="cli"), as_of=day
+            )
+        except PolicyError as exc:
+            # A row filter that needs a user context, or a sensitive time dimension: the
+            # model's freshness differs per user, so one record cannot stand for it.
+            out.append(item | {"status": "skipped", "detail": f"PolicyError: {exc}"})
+            continue
+        except CosmosError as exc:
+            out.append(item | {"status": "error", "detail": type(exc).__name__})
+            if details is not None:
+                details[name] = f"{type(exc).__name__}: {exc}"
+            continue
+        try:
+            table = connector.execute(ranged.sql)
+            row = table.to_pylist()[0] if table.num_rows else {}
+            through = _iso_day(row.get("max_day"))
+        except CosmosError as exc:
+            out.append(item | {"status": "error", "detail": type(exc).__name__})
+            if details is not None:
+                details[name] = f"{type(exc).__name__}: {exc}"
+            continue
+        except ValueError:
+            out.append(item | {"status": "error", "detail": "the latest day is not a date"})
+            continue
+        entry = freshness_entry(item | {"data_through": through}, day)
+        item.update(data_through=entry["data_through"], age_days=entry["age_days"])
+        if "error" in entry:
+            item.update(status="error", detail=entry["error"])
+        elif entry["data_through"] is None:
+            item.update(status="error", detail="no row passes the model's row filters")
+        else:
+            item["status"] = "stale" if entry["stale"] else "ok"
+        out.append(item)
+    return out
 
 
 def _verified(

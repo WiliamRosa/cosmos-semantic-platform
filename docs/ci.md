@@ -17,6 +17,7 @@ failing rule test shows on the line of the YAML file that caused it.
 | `cosmos check -m semantic` | The business rules' tests, on DuckDB, and the verified questions, planned as an agent asks them, without touching a data source | A rule test fails, a verified question cannot be asked, or the model is invalid |
 | `cosmos check -m semantic -c connections.yml --run-questions` | Also runs the verified questions on the data source and compares their `expect` rows | A verified question fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --cases reconciliations.yml` | Also the reconciliation cases against the legacy reports | A case fails or cannot run |
+| `cosmos check -m semantic -c connections.yml --freshness` | Also records the freshness of each model that declares it, for the console's Fresh badge; with `--cases` or `--run-questions` it is recorded anyway | Never because of freshness: stale data is recorded, not a failure |
 
 Both commands take two output formats for CI. The exit codes are the same in every format.
 
@@ -56,6 +57,28 @@ Both commands take two output formats for CI. The exit codes are the same in eve
   `cosmos check --json` already prints the whole check run.
 
 `--json` and `--github` cannot be combined.
+
+## Data freshness
+
+With a data source (`--freshness`, `--cases` or `--run-questions`), `cosmos check` measures each
+model that declares `freshness` (DEC-116) with the same query an answer's evidence runs (DEC-64):
+the latest local day with rows, under the model's own row filters (DEC-91), up to the check's
+`as_of` (today in the project's time zone). The run records one `freshness` entry per model:
+
+```json
+{"model": "orders", "time_dimension": "orders.ordered_at", "max_age": "1 day",
+ "max_age_days": 1, "as_of": "2026-12-08", "data_through": "2026-12-07", "age_days": 1,
+ "status": "ok"}
+```
+
+`status` is `ok`, `stale` (`age_days` above `max_age`), `error` (the query failed, or no row
+passed the row filters) or `skipped`: without a data source, for a model on another data source
+than the check's, and for a model whose row filters need a user attribute (the check runs with
+no user context, and such a model's freshness differs per user). The entry holds dates and a
+status only: no metric value, no SQL, and for an error only its type (the terminal prints the
+full message). The console's Fresh badge reads the latest measured entry of each model, and
+says unknown once that entry is older than the model's `max_age`: schedule the check at least
+that often (for `max_age: 1 day`, daily). Stale data does not change the exit code.
 
 ## A workflow for a model repository
 

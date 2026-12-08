@@ -996,12 +996,22 @@ def check(
             "expected rows; without it (or --cases) they are only planned.",
         ),
     ] = False,
+    freshness: Annotated[
+        bool,
+        typer.Option(
+            "--freshness",
+            help="Also record, on the data source, the latest day with rows of each model "
+            "that declares freshness (done anyway with --cases or --run-questions); the "
+            "console's Fresh badge reads it.",
+        ),
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
     github: GithubOpt = False,
 ) -> None:
     """Runs the rule tests, the reconciliation cases and the verified questions and records
     the run, so the console shows health over time. Exits with 1 when a test, a
-    reconciliation or a verified question fails (for CI).
+    reconciliation or a verified question fails (for CI). With a data source, it also records
+    each declared model's freshness (DEC-116); stale data does not change the exit code.
     Risky data source settings, such as a BigQuery source without a byte cap, are warnings on
     standard error (with --github, annotations on standard output)."""
     import os
@@ -1018,9 +1028,10 @@ def check(
         loaded, cases_hash = cases_from_bytes(cases.read_bytes()) if cases else ([], None)
         # The values behind a failing verified question: printed here, never logged.
         details: dict[str, str] = {}
+        fresh_details: dict[str, str] = {}
         name = None
         conns = None
-        if loaded or run_questions:
+        if loaded or run_questions or freshness:
             conns = load_connections(connections)
         elif connections.exists():
             # Only for the warnings: without cases the check does not need the connections.
@@ -1031,17 +1042,22 @@ def check(
                 typer.echo(_annotation("warning", warning, file=connections))
             else:
                 typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
-        if loaded or run_questions:
+        if loaded or run_questions or freshness:
             name = source or conns.default or next(iter(conns.data_sources))
             connector = connect(conns.data_sources[name])
         run = run_checks(
             graph,
             model_hash=EvidenceBuilder(graph).model_hash,
-            connector=connector,
+            # --freshness alone opens the data source for freshness only: the verified
+            # questions stay planned, as without it.
+            connector=connector if loaded or run_questions else None,
             source=name,
             cases=loaded,
             verified_questions=True,
             verified_details=details,
+            freshness=True,
+            freshness_connector=connector,
+            freshness_details=fresh_details,
         )
         # The cases file this run read: the API and MCP (COSMOS_CHECK_CASES) should read the
         # same one, since health matches cases by id.
@@ -1095,6 +1111,20 @@ def check(
                 if item["outcome"] in ("fail", "error")
                 else typer.colors.GREEN
                 if item["outcome"] == "pass"
+                else None,
+            )
+        for item in run.get("freshness", []):
+            status = item["status"]
+            through = f"data through {item['data_through']}, " if item.get("data_through") else ""
+            age = f"age {item['age_days']} days, " if item.get("age_days") is not None else ""
+            detail = fresh_details.get(item["model"], item.get("detail", ""))
+            typer.secho(
+                f"freshness {item['model']:20} {status:7} {through}{age}max_age {item['max_age']}"
+                + (f"; {detail}" if detail else ""),
+                fg=typer.colors.GREEN
+                if status == "ok"
+                else typer.colors.YELLOW
+                if status in ("stale", "error")
                 else None,
             )
         typer.echo(f"recorded in {path}" if path else "not recorded (set COSMOS_RUNS_LOG or --log)")

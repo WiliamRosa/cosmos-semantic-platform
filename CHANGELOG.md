@@ -9,6 +9,17 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- The console's Fresh trust badge reads freshness from `cosmos check` (DEC-116). With a data
+  source (`--freshness`, `--cases` or `--run-questions`), `cosmos check` measures each model that
+  declares `freshness` with the query an answer's evidence runs (DEC-64), under the model's own
+  row filters, and records `model`, `data_through`, `age_days`, `max_age`, `as_of` and a status
+  (`ok`, `stale`, `error` or `skipped`) under `freshness` in the runs log: dates and a status
+  only, no value, no SQL, an error's type only. The badge reads the latest measured entry
+  of each model, so the catalog still runs no data query: yes when the data is within `max_age`
+  today, no when it was stale at the check, needs attention when the check failed or the model
+  changed since, and unknown with no record, with a record older than `max_age`, or with data
+  that has aged past `max_age` since the check. A model whose row filters need a user attribute
+  is skipped. Stale data does not change the exit code. See `docs/ci.md` and `docs/console.md`.
 - Azure Marketplace: connect your own database in the deployment wizard. A new "Data source"
   step in `deploy/azure/createUiDefinition.json` keeps the e-commerce demo as the default, or
   takes a PostgreSQL or Azure SQL Database / SQL Server host, port, database, user, password
@@ -65,8 +76,8 @@ format or the API; such changes are listed under **Changed**.
   reconciliation case with hand-written SQL covers it), reconciled (the latest result of every
   covering case matched; attention when a covering case was skipped or never ran, when older
   than `health.max_age` or when recorded under another model hash),
-  fresh (which models it reads declare `freshness`; always unknown in the catalog, which runs no
-  query), owned, and changed recently (a business rule it reads has a version that took effect
+  fresh (the models it reads that declare `freshness`, as `cosmos check` last measured them,
+  DEC-116 above; the catalog runs no query), owned, and changed recently (a business rule it reads has a version that took effect
   in the last 30 days or takes effect later). Each badge says why in its tooltip and on the
   member page, in English and Portuguese; missing data is shown as unknown, never as a pass.
   Read-only, from the model, the declared cases and the check runs: `trust` on metric and

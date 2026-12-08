@@ -311,3 +311,55 @@ def test_check_annotations_for_reconciliation_cases(tmp_path, capsys, monkeypatc
         "likely causes: canceled_included (counts canceled orders)",
         "::error file=cases.yml,title=reconciliation NEW-03::New: QueryError: boom",
     ]
+
+
+def test_check_with_freshness_records_each_declared_model(model, tmp_path, tables):
+    """`cosmos check --freshness` records the latest day of each model that declares freshness
+    (DEC-116), dates and a status only; it does not change the exit code."""
+    from cosmos_semantic import demo_data
+    from cosmos_semantic.connectors import DataSourceConfig, connect
+
+    _edit(
+        model / "sales.yml",
+        "      - name: ordered_at\n        type: time\n",
+        "      - name: ordered_at\n        type: time\n        freshness: {max_age: 1 day}\n",
+    )
+    db = tmp_path / "data.duckdb"
+    connector = connect(DataSourceConfig(type="duckdb", path=str(db)))
+    demo_data.load(connector, tables)
+    connections = tmp_path / "connections.yml"
+    connections.write_text(
+        f"data_sources:\n  local:\n    type: duckdb\n    path: {db.as_posix()}\n", encoding="utf-8"
+    )
+    log = tmp_path / "runs.jsonl"
+    args = ["check", "-m", str(model), "-c", str(connections), "--log", str(log)]
+    result = _run(*args, "--freshness")
+    assert result.exit_code == 0, result.output
+    assert "freshness orders" in result.output
+    [run] = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    [entry] = run["freshness"]
+    assert entry["model"] == "orders" and entry["status"] in ("ok", "stale")
+    # The latest order day up to the run's as_of, by hand-written SQL.
+    sql = (
+        "SELECT MAX(CAST(ordered_at AS DATE)) AS d FROM public.orders "
+        f"WHERE CAST(ordered_at AS DATE) <= DATE '{entry['as_of']}'"
+    )
+    connector = connect(DataSourceConfig(type="duckdb", path=str(db)))
+    expected = connector.execute(sql).to_pylist()[0]["d"]
+    connector.close()
+    assert entry["data_through"] == expected.isoformat()
+    assert set(entry) == {
+        "model",
+        "time_dimension",
+        "max_age",
+        "max_age_days",
+        "as_of",
+        "data_through",
+        "age_days",
+        "status",
+    }
+    # Without a data source the run says so and measures nothing.
+    plain = _run("check", "-m", str(model), "--log", str(log))
+    assert plain.exit_code == 0, plain.output
+    last = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+    assert last["freshness"][0]["status"] == "skipped"
