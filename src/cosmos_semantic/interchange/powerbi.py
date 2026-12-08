@@ -20,8 +20,14 @@ Everything else (other iterators such as ``COUNTX``; ``SUMX``, ``AVERAGEX``, ``M
 ``TOTALQTD`` or ``TOTALMTD`` over an average or a distinct count; ``DATESINPERIOD`` in
 other units or from another anchor, ``DATESBETWEEN``; ``DATEADD`` forward, ``PARALLELPERIOD``
 by quarter or year, period shifts over the fact table's own date column; ``FILTER``, ``ALL``,
-variables, calculated columns and tables, calculation groups, row-level security roles) is
-reported as a warning; nothing is dropped silently. No DAX is ever executed.
+variables, calculated columns and tables, calculation groups) is reported as a warning;
+nothing is dropped silently. No DAX is ever executed.
+
+Row-level security (DEC-89): when the model has a single role, each of its table filters of
+the exact form ``T[c] = USERPRINCIPALNAME()`` (or ``USERNAME()``) becomes the row filter
+``{c} = $user.<claim>`` on ``T`` and ``{t.c} = $user.<claim>`` on every model with a direct
+many-to-one join to ``T``. Everything else (static roles, several roles, ``LOOKUPVALUE``, other
+functions, longer relationship paths) is a warning.
 """
 
 from __future__ import annotations
@@ -70,6 +76,10 @@ _ITERATORS = {"SUMX": "sum", "AVERAGEX": "avg", "MINX": "min", "MAXX": "max"}
 _SHIFTS = ("SAMEPERIODLASTYEAR", "DATEADD", "PARALLELPERIOD")
 _SHIFT_MONTHS = {"MONTH": 1, "QUARTER": 3, "YEAR": 12}
 _SQL_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Row-level security (DEC-89): the token claim the user's principal name is read from.
+_CLAIM = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:/-]{0,127}$")
+_USER_FUNCTIONS = ("USERPRINCIPALNAME", "USERNAME")
+_READ_PERMISSIONS = (None, "read", "readRefresh")
 
 
 def ident(name: str) -> str:
@@ -261,9 +271,12 @@ def _tmdl_model(files: list[Path]) -> dict[str, Any]:
                 item["isActive"] = str(p["isActive"]).lower() != "false"
             model["relationships"].append(item)
         elif node.kind == "role":
+            role: dict[str, Any] = {"name": node.name}
+            if "modelPermission" in node.props:
+                role["modelPermission"] = node.props["modelPermission"]
             model["roles"].append(
                 {
-                    "name": node.name,
+                    **role,
                     "tablePermissions": [
                         {"name": c.name, "filterExpression": c.value}
                         for c in node.children
@@ -1268,7 +1281,11 @@ def _safe_functions(expression: str) -> list[str]:
 # -- import ------------------------------------------------------------------------------
 
 
-def import_powerbi(path: str | Path, *, schema: str | None = None) -> ImportResult:
+def import_powerbi(
+    path: str | Path, *, schema: str | None = None, rls_claim: str = "email"
+) -> ImportResult:
+    if not _CLAIM.match(rls_claim or ""):
+        raise ValueError(f"invalid claim name `{rls_claim}` for row-level security")
     model = read_model(path)
     warnings: list[str] = []
     extensions: dict[str, Any] = {}
@@ -1329,7 +1346,7 @@ def import_powerbi(path: str | Path, *, schema: str | None = None) -> ImportResu
             ]
         tables[tname] = _Table(tname, spec, columns)
 
-    _relationships(model.get("relationships", []), tables, warnings)
+    edges = _relationships(model.get("relationships", []), tables, warnings)
 
     measures = {
         m["name"]: {
@@ -1349,15 +1366,9 @@ def import_powerbi(path: str | Path, *, schema: str | None = None) -> ImportResu
             translator.translate(pbi_name)
     warnings += translator.warnings
 
-    for role in model.get("roles", []):
-        for permission in role.get("tablePermissions", []):
-            expr = permission.get("filterExpression")
-            if expr:
-                expr = " ".join(str(expr).split())
-                warnings.append(
-                    f"role `{role['name']}`: row-level security on `{permission['name']}` "
-                    f"({expr}) must be recreated as a row_filter with `$user` fields"
-                )
+    user_context = _row_level_security(
+        model.get("roles", []), model.get("relationships", []), tables, edges, rls_claim, warnings
+    )
     if model.get("perspectives"):
         warnings.append("perspectives are not imported")
 
@@ -1366,6 +1377,7 @@ def import_powerbi(path: str | Path, *, schema: str | None = None) -> ImportResu
             "version": 1,
             "semantic_models": [t.model for t in tables.values()],
             "metrics": translator.metrics,
+            "user_context": user_context,
             "custom_extensions": {"powerbi": extensions} if extensions else {},
         }
     )
@@ -1374,7 +1386,9 @@ def import_powerbi(path: str | Path, *, schema: str | None = None) -> ImportResu
 
 def _relationships(
     relationships: list[dict[str, Any]], tables: dict[str, _Table], warnings: list[str]
-) -> None:
+) -> list[tuple[str, str]]:
+    """Imports the relationships as entities; returns the imported (many, one) table pairs."""
+    edges: list[tuple[str, str]] = []
     for rel in relationships:
         many, one = rel.get("fromTable"), rel.get("toTable")
         many_col, one_col = rel.get("fromColumn"), rel.get("toColumn")
@@ -1418,3 +1432,200 @@ def _relationships(
             warnings.append(f"{label}: a second path to `{one}`; relationship skipped")
             continue
         source.append({"name": entity, "type": "foreign", "expr": many_info["source"]})
+        edges.append((many, one))
+    return edges
+
+
+# -- row-level security (DEC-89) --------------------------------------------------------------
+
+
+def _user_column(text: str, table: str) -> str:
+    """The column ``c`` of a role filter ``table[c] = USERPRINCIPALNAME()`` (or ``USERNAME()``),
+    in either order. Any other filter raises ``_Unsupported`` with the reason."""
+    try:
+        tree = parse_dax(text)
+    except DaxError as exc:
+        raise _Unsupported(f"the filter could not be read ({exc})") from None
+    functions = sorted(set(_function_names(tree)))
+    if "LOOKUPVALUE" in functions:
+        raise _Unsupported("LOOKUPVALUE (a mapping table) is not translated")
+    if not set(functions) & set(_USER_FUNCTIONS):
+        if functions:
+            raise _Unsupported(f"{', '.join(functions)} is not translated")
+        raise _Unsupported("a static role (it compares with fixed values, not with the user)")
+    if tree[0] == "bin" and tree[1] == "=":
+        left, right = tree[2], tree[3]
+        if right[0] == "col":
+            left, right = right, left
+        if left[0] == "col" and right[0] == "call" and right[1] in _USER_FUNCTIONS:
+            if right[2]:
+                raise _Unsupported(f"{right[1]} with arguments is not translated")
+            if left[1] != table:
+                raise _Unsupported(f"it reads `{left[1]}`, not the role's table `{table}`")
+            return left[2]
+    raise _Unsupported(
+        f"only `{table}[column] = USERPRINCIPALNAME()` (or `USERNAME()`) is translated"
+    )
+
+
+def _unique_filter_name(model: dict[str, Any], name: str) -> str:
+    taken = {f["name"] for f in model.get("row_filters", [])}
+    base, n = name[:60], 2
+    while name in taken:
+        name, n = f"{base}_{n}", n + 1
+    return name
+
+
+def _many_sides(edges: list[tuple[str, str]], one: str) -> list[str]:
+    return sorted({m for m, o in edges if o == one and m != one})
+
+
+def _row_level_security(
+    roles: list[dict[str, Any]],
+    relationships: list[dict[str, Any]],
+    tables: dict[str, _Table],
+    edges: list[tuple[str, str]],
+    claim: str,
+    warnings: list[str],
+) -> dict[str, dict[str, Any]]:
+    """Translates the one dynamic pattern Power BI models use most, ``T[c] =
+    USERPRINCIPALNAME()``, into row filters on ``T`` and on the models with a direct many-to-one
+    join to it. Fails closed: whatever is not exactly that pattern stays a warning. Returns
+    the ``user_context`` the filters read."""
+    field = ident(claim)[:64]
+    permissions = []
+    for role in roles:
+        for permission in role.get("tablePermissions", []):
+            expr = permission.get("filterExpression")
+            if isinstance(expr, list):
+                expr = "\n".join(expr)
+            if expr and str(expr).strip():
+                permissions.append((role, permission["name"], str(expr)))
+
+    def skip(role: dict[str, Any], table: str, text: str, reason: str) -> None:
+        shown = " ".join(text.split())
+        warnings.append(
+            f"role `{role['name']}`: row-level security on `{table}` ({shown}) not imported: "
+            f"{reason}; recreate it as a row_filter with `$user` fields"
+        )
+
+    if not permissions:
+        return {}
+    if len(roles) > 1:
+        names = ", ".join(f"`{r['name']}`" for r in roles)
+        for role, table, text in permissions:
+            skip(
+                role,
+                table,
+                text,
+                f"the model has {len(roles)} roles ({names}); Power BI gives a user the rows "
+                "of every role they belong to, which row filters cannot express",
+            )
+        return {}
+    mode = roles[0].get("modelPermission")
+    used = False
+    for role, table, text in permissions:
+        if mode not in _READ_PERMISSIONS:
+            skip(role, table, text, f"the role's model permission is `{mode}`, not `read`")
+            continue
+        try:
+            column = _user_column(text, table)
+            target = tables.get(table)
+            if target is None:
+                raise _Unsupported(f"table `{table}` was not imported")
+            info = target.columns.get(column)
+            if info is None:
+                raise _Unsupported(f"column `{table}[{column}]` was not imported")
+            if info["spec"]["type"] != "categorical":
+                raise _Unsupported(f"column `{table}[{column}]` is not text")
+        except _Unsupported as exc:
+            skip(role, table, text, str(exc))
+            continue
+        dims = target.model.setdefault("dimensions", [])
+        if info["spec"] not in dims:  # a hidden column becomes a dimension the filter reads
+            dims.append(info["spec"])
+        # The identity column of a security filter (usually an email) is personal data, so
+        # agents cannot group by it or list its values.
+        info["spec"].setdefault("sensitivity", "personal")
+        rname, tname = ident(role["name"]), target.model["name"]
+        user = f"$user.{field}"
+        target.model.setdefault("row_filters", []).append(
+            {
+                "name": _unique_filter_name(target.model, f"rls_{rname}"[:64]),
+                "filter": "{" + info["dimension"] + "} = " + user,
+            }
+        )
+        direct = _many_sides(edges, table)
+        for many in direct:
+            model = tables[many].model
+            model.setdefault("row_filters", []).append(
+                {
+                    "name": _unique_filter_name(model, f"rls_{rname}_{tname}"[:64]),
+                    "filter": "{" + f"{tname}.{info['dimension']}" + "} = " + user,
+                }
+            )
+        # Power BI carries the filter on, to the tables that reach `T` through one of the
+        # direct ones; those are reported, not filtered.
+        seen, todo, longer = {table, *direct}, list(direct), []
+        while todo:
+            for many in _many_sides(edges, todo.pop()):
+                if many not in seen:
+                    seen.add(many)
+                    longer.append(many)
+                    todo.append(many)
+        where = f"role `{role['name']}`: the filter on `{table}`"
+        for many in sorted(longer):
+            warnings.append(
+                f"{where} also restricts `{many}` in Power BI, through a path of more than one "
+                f"relationship; not imported, so `{tables[many].model['name']}` is not "
+                "restricted: add a row_filter to it"
+            )
+        for reason in _security_paths_not_followed(relationships, seen, edges):
+            warnings.append(f"{where} may also reach another table across {reason}; check it")
+        joined = ", ".join(f"`{tables[m].model['name']}`" for m in direct) or "no other model"
+        warnings.append(
+            f"{where} ({' '.join(text.split())}) imported as row filters on `{tname}` and "
+            f"{joined}, reading `$user.{field}` (claim `{claim}`). Differences: they apply to "
+            "every caller, while Power BI applies them to the role's members (non-members see "
+            "nothing, workspace admins, members and contributors see everything); DAX compares "
+            "text ignoring case, while Cosmos compares it as the database does (exactly on most "
+            "databases, ignoring case under the default collations of SQL Server, MySQL and "
+            "MariaDB); USERNAME() returns DOMAIN\\user outside the Power BI service"
+        )
+        used = True
+    if not used:
+        return {}
+    return {
+        field: {
+            "claim": claim,
+            "required": True,
+            "description": "User principal name read by the row filters imported from Power "
+            "BI row-level security (USERPRINCIPALNAME).",
+        }
+    }
+
+
+def _security_paths_not_followed(
+    relationships: list[dict[str, Any]], tables: set[str], edges: list[tuple[str, str]]
+) -> list[str]:
+    """Active relationships of the filtered tables across which Power BI may carry a security
+    filter while the import does not: many-to-many, one-to-one, security filtering in both
+    directions, or a many-to-one relationship into a filtered table that was not imported."""
+    out = []
+    for rel in relationships:
+        a, b = rel.get("fromTable"), rel.get("toTable")
+        if rel.get("isActive") is False or (a not in tables and b not in tables):
+            continue
+        label = f"relationship {a}[{rel.get('fromColumn')}] -> {b}[{rel.get('toColumn')}]"
+        cardinality = (rel.get("fromCardinality", "many"), rel.get("toCardinality", "one"))
+        if cardinality == ("many", "many"):
+            out.append(f"{label} (many-to-many)")
+        elif cardinality == ("one", "one"):
+            out.append(f"{label} (one-to-one)")
+        elif rel.get("securityFilteringBehavior") == "bothDirections":
+            out.append(f"{label} (security filter in both directions)")
+        else:
+            many, one = (b, a) if cardinality == ("one", "many") else (a, b)
+            if one in tables and many != one and (many, one) not in edges:
+                out.append(f"{label} (not imported)")
+    return out
