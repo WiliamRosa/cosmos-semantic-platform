@@ -9,6 +9,20 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `explain_change` explains ratios and averages (DEC-84). A ratio metric of `sum` or `count`
+  measures of one model, and an `avg` measure whose model declares the `sum` and `count` of its
+  expression, are split by each dimension's values from ordinary governed queries of the metric,
+  its numerator and its denominator (no planner change). Each value's contribution (the change
+  of its part of the metric, numerator over the period's whole denominator) gets `effects`: a
+  `rate` effect (its own ratio moved) and a `mix` effect (its share of the denominator moved),
+  the midpoint shift-share, which add up to the contribution exactly; a value present in one
+  period only is all mix. The answer adds `decomposition` (numerator, denominator, method) and
+  each dimension's total effects; `contributions_sum_to_total` applies as before. The MCP tool,
+  `POST /v1/explain-change` and `cosmos explain-change` (new `rate` and `mix` columns, and
+  `rate_effect,mix_effect` in the CSV) return them; additive answers are unchanged. Distinct
+  counts, ratios with a filter of their own or across models, and averages with a metric filter
+  are still refused with the reason. See
+  [contribution analysis](docs/architecture.md#contribution-analysis).
 - Azure Marketplace: connect your own database in the deployment wizard. A new "Data source"
   step in `deploy/azure/createUiDefinition.json` keeps the e-commerce demo as the default, or
   takes a PostgreSQL or Azure SQL Database / SQL Server host, port, database, user, password

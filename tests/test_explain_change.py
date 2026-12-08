@@ -432,9 +432,9 @@ def test_a_mismatch_with_the_totals_fails_the_check():
 @pytest.mark.parametrize(
     ("metric", "reason"),
     [
-        ("average_order_value", "ratio"),
-        ("discount_rate", "ratio"),
-        ("avg_quantity", "average"),
+        # Ratios and averages are split into rate and mix effects (DEC-84, see
+        # test_explain_change_ratios.py); an average whose model lacks its parts is not.
+        ("avg_quantity", "add a `count` measure with `expr: quantity`"),
         ("buyers", "distinct count"),
         ("smallest_order", "minimum"),
         ("max_order_value", "maximum"),
@@ -548,7 +548,7 @@ def test_an_answer_is_audited_once_with_both_query_ids(
     ("change", "error", "query_records"),
     [
         # Refused before compiling: only the `explain_change` record.
-        ({"metric": "average_order_value"}, "QueryError", 0),
+        ({"metric": "buyers"}, "QueryError", 0),
         # Refused after compiling (a one-to-many split): only the `explain_change` record.
         ({"dimensions": ["products.category"]}, "QueryError", 0),
         # Refused by the planner while compiling: its `query` record and ours.

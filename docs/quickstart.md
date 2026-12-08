@@ -102,9 +102,13 @@ and `--rules-as-of` applied as in `cosmos query`. The output ends with the check
 `contributions_sum_to_total` and the four `query_id`s; `--evidence` adds each query's evidence.
 `--json` prints the full answer, `--csv` one row per value (`dimension,rank,value,before,after,
 change,share_of_change`, with the values past `--limit`, 20 by default, summed in a row ranked
-`other`); they cannot be combined. Only simple metrics over `sum` and `count` measures are
-explained, so each split adds up to the change; other metrics, such as `net_revenue`, are
-refused with the reason. `--time-dimension` names the time dimension when the metric's model has
+`other`); they cannot be combined. Simple metrics over `sum` and `count` measures are
+explained, so each split adds up to the change. A ratio such as `average_order_value` is
+explained from its numerator and denominator: each value's change is also split into a rate
+effect (its own ratio moved) and a mix effect (its share of the denominator moved), which add up
+to it, shown in the `rate` and `mix` columns (`rate_effect,mix_effect` in the CSV). An `avg`
+measure is explained the same way when its model declares the `sum` and `count` of its
+expression. Other metrics, such as `net_revenue`, are refused with the reason. `--time-dimension` names the time dimension when the metric's model has
 more than one.
 
 ## 3. Business rules and policies
@@ -157,7 +161,7 @@ Any MCP client works the same way: command `cosmos`, arguments `mcp -m <semantic
 | `impact` | What a change to a member (`kind:name`, such as `rule:active_customer`) affects, by owner, source systems and processes; who queried it is shown only to admins (`COSMOS_CONSOLE_ADMINS`) |
 | `dimension_values` | The exact values of a categorical or boolean dimension (`customers.region`), with row counts, after the user's row filters; personal data is refused; at most 100 values (past 10,000 distinct values the list is marked `truncated`, and ties at that cut-off may differ between databases). For a time dimension (`orders.ordered_at`), the first and last day with data and the number of distinct days, in the model's time zone. `filters`, as in `query`, narrow the rows counted |
 | `reconcile` | Runs a reconciliation case the operator declared (`COSMOS_CHECK_CASES`, the file `cosmos check --cases` reads) and returns whether the metric still matches the legacy report, the row diff and the likely causes; it records a check run, so the metric's health updates. Without `case` it lists the declared cases (id and title). Cases that read data under row filters are refused, and a case runs at most once a minute. Its `reconcile_id` is not replayable |
-| `explain_change` | Why a number changed: a metric in two periods (`before` and `after`), the change split by each dimension's values and ranked by contribution, with the `query_id`s of its four queries and a check that the splits add up to the change. Only simple metrics over `sum` and `count` measures; ratios, averages and distinct counts are refused with the reason |
+| `explain_change` | Why a number changed: a metric in two periods (`before` and `after`), the change split by each dimension's values and ranked by contribution, with the `query_id`s of its four queries and a check that the splits add up to the change. Simple metrics over `sum` and `count` measures; ratios and averages too, each value's change split into a rate and a mix effect; distinct counts are refused with the reason |
 
 Ask it "how many active buyers do we have?": it finds the rule through the synonym, queries
 `customer_count` filtered by `{rule.active_customer}` for the Midwest, and cannot group by e-mail.
