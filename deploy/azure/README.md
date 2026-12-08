@@ -193,7 +193,7 @@ az containerapp update --name <app> --resource-group <rg> --set-env-vars \
   "COSMOS_OIDC_CONSOLE_SCOPES=openid profile offline_access api://cosmos-semantic/Console.Read"
 ```
 
-`main.bicep` and the Marketplace wizard do not ask for these yet. A refresh token issued to a SPA lasts 24 hours in Entra ID; after that the console asks to sign in again.
+`main.bicep` and the Marketplace wizard do not ask for these yet. The deployment must set `oidcAudience` (`COSMOS_OIDC_AUDIENCE`): with `COSMOS_OIDC_CONSOLE_CLIENT_ID` and no audience, `cosmos serve` refuses to start and the container stops with a message saying so (DEC-112), because the server would otherwise accept a token the tenant issued for any other application. A demo deployment with `oidcIssuer` but no `oidcAudience` still starts, with a warning in its log. A refresh token issued to a SPA lasts 24 hours in Entra ID; after that the console asks to sign in again.
 
 ## Offline checks of the package
 

@@ -78,6 +78,32 @@ class AuthSettings(BaseModel):
     def enabled(self) -> bool:
         return bool(self.issuer or self.dev_keys)
 
+    def startup_error(self) -> str | None:
+        """Why `cosmos serve` must not start with these settings, or None (DEC-112).
+
+        Console sign-in (`COSMOS_OIDC_CONSOLE_CLIENT_ID`) needs `COSMOS_OIDC_AUDIENCE`: without
+        an audience the server accepts any token the issuer signs, including one issued for
+        another application of the same tenant, which the sign-in button makes one click
+        away."""
+        if self.console_client_id and not self.audience:
+            return (
+                "COSMOS_OIDC_CONSOLE_CLIENT_ID is set but COSMOS_OIDC_AUDIENCE is not: without "
+                "an audience the server would accept a token the issuer signs for any other "
+                "application. Set COSMOS_OIDC_AUDIENCE to this API's audience (the `aud` of "
+                "its access tokens), or unset COSMOS_OIDC_CONSOLE_CLIENT_ID"
+            )
+        return None
+
+    def warnings(self) -> list[str]:
+        """Risky but allowed settings, for `cosmos check` and the startup log (DEC-112)."""
+        if self.issuer and not self.audience and not self.console_client_id:
+            return [
+                "COSMOS_OIDC_ISSUER is set without COSMOS_OIDC_AUDIENCE: any token the issuer "
+                "signs is accepted, including one issued for another application of the same "
+                "tenant. Set COSMOS_OIDC_AUDIENCE to this API's audience"
+            ]
+        return []
+
     def console_sign_in(self) -> dict[str, Any]:
         """What the console needs to sign a user in at the provider (DEC-99): public values
         only, the same ones an authorization request carries in its URL. `client_id` and

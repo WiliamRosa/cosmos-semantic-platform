@@ -174,6 +174,16 @@ format or the API; such changes are listed under **Changed**.
   metric, and the Ossie export keeps it in its Cosmos extension with a warning. No engine
   change; existing `sql_hash` values are unchanged.
 
+### Changed
+
+- Console sign-in requires an audience (DEC-112): `cosmos serve` refuses to start when
+  `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set and `COSMOS_OIDC_AUDIENCE` is not, with a message
+  saying why. Without an audience the server accepts any token the issuer signs, including one
+  issued for another application of the same tenant, and console sign-in (DEC-99) makes such a
+  token one click away. With OIDC but without console sign-in, an issuer without an audience
+  is still allowed: `cosmos check` and the server's startup log warn that any token the issuer
+  signs is accepted. Token verification is otherwise unchanged. See `docs/console.md`.
+
 ### Fixed
 
 - Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
