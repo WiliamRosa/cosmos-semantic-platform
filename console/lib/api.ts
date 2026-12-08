@@ -1,6 +1,8 @@
 // Client for the console endpoints (/v1/console/*). Same origin in production (served by
 // `cosmos serve`); NEXT_PUBLIC_COSMOS_API points the dev server at a running API.
 
+import { type AuthConfig, accessToken } from "./auth";
+
 export type State = "healthy" | "attention" | "failing" | "unchecked";
 
 export type Reason =
@@ -13,6 +15,19 @@ export type Reason =
   | { code: "depends_on_failing"; member: string };
 
 export type Labels = Record<string, string>;
+
+/** Trust badges per metric and measure (DEC-105): missing data is `unknown`, never `yes`. */
+export type TrustBadgeName = "verified" | "reconciled" | "fresh" | "owned" | "changed";
+export type TrustStatus = "yes" | "no" | "warn" | "unknown";
+export interface TrustReason {
+  code: string;
+  [param: string]: unknown;
+}
+export interface TrustBadge {
+  badge: TrustBadgeName;
+  status: TrustStatus;
+  reasons: TrustReason[];
+}
 
 export interface RunSummary {
   run_id: string;
@@ -57,6 +72,22 @@ export interface Overview {
   viewer: { subject: string | null; admin: boolean };
 }
 
+/** One step of the Get started checklist; `code` and `params` are worded in lib/i18n.tsx. */
+export interface OnboardingStep {
+  id: "data_source" | "model" | "identity" | "first_answer" | "agent_connected" | "checks" | "ownership";
+  state: "done" | "todo" | "unavailable";
+  code: string;
+  params: Record<string, string | number | boolean | null>;
+}
+
+/** `GET /v1/console/onboarding`: the checklist and the addresses agents connect to. */
+export interface Onboarding {
+  steps: OnboardingStep[];
+  api_url: string;
+  /** Null when the server does not mount MCP. */
+  mcp_url: string | null;
+}
+
 export interface Process {
   name: string;
   description: string | null;
@@ -87,6 +118,62 @@ export interface GraphData {
   edges: { source: string; target: string; relation: string }[];
 }
 
+/** Ready for agents (DEC-104): computed from the model and the check runs. */
+export type ReadinessCheckName = "description" | "owner" | "synonyms" | "personal_data" | "examples";
+
+export interface ReadinessCheck {
+  check: ReadinessCheckName;
+  ok: boolean;
+  /** How to fix the gap, in English (the console translates it by `check`). */
+  fix?: string;
+  /** Unclassified dimensions, for `personal_data`. */
+  dimensions?: string[];
+}
+
+export interface MetricReadiness {
+  name: string;
+  type: string;
+  description: string | null;
+  owner: string | null;
+  score: number;
+  ready: boolean;
+  checks: ReadinessCheck[];
+  verified_questions: string[];
+}
+
+export interface VerifiedQuestion {
+  id: string;
+  question: string;
+  request: Record<string, unknown>;
+  has_expect: boolean;
+  problem: string | null;
+  latest: {
+    at: string;
+    run_id: string;
+    outcome: "pass" | "fail" | "error" | "skipped";
+    /** Whether the run compared the rows with `expect`; a pass without it is not proof. */
+    checked?: boolean;
+    /** Never a value of the answer: which columns or how many rows differ. */
+    detail?: string;
+  } | null;
+}
+
+export type ReadinessReason =
+  | "metrics_not_ready"
+  | "no_verified_questions"
+  | "verified_invalid"
+  | "verified_failing"
+  | "verified_not_run"
+  | "verified_unchecked";
+
+export interface Readiness {
+  approved: boolean;
+  reasons: { code: ReadinessReason; count?: number }[];
+  checks: ReadinessCheckName[];
+  metrics: MetricReadiness[];
+  verified_questions: VerifiedQuestion[];
+}
+
 export interface CatalogItem {
   id: string;
   kind: "metric" | "measure" | "rule" | "concept";
@@ -104,6 +191,56 @@ export interface CatalogItem {
   label?: Labels;
   synonyms?: Record<string, string[]>;
   maps_to?: string | null;
+  /** Metrics and measures only. */
+  trust?: TrustBadge[];
+}
+
+/** A metric, measure or business rule on the model map, with its health. */
+export interface ModelMapMember {
+  name: string;
+  description: string | null;
+  state: State;
+  reasons: Reason[];
+  /** Metric type, measure aggregation or rule kind. */
+  type?: string;
+  agg?: string;
+  kind?: string;
+}
+
+export interface ModelMapModel {
+  name: string;
+  /** From the glossary concept that maps to the model or to its key. */
+  label: Labels | null;
+  description: string | null;
+  table: string;
+  data_source: string | null;
+  owner: string | null;
+  dimensions: number;
+  measures: ModelMapMember[];
+  /** Metrics that read this model's measures, directly or through other metrics. */
+  metrics: ModelMapMember[];
+  rules: ModelMapMember[];
+  personal_data: boolean;
+  sensitive_data: boolean;
+  row_filters: boolean;
+  /** Admins only: the row filter expressions. */
+  row_filter_rules?: { name: string; filter: string }[];
+  state: State;
+}
+
+export interface ModelMapJoin {
+  from: string;
+  to: string;
+  relationship: "many_to_one";
+  entity: string;
+  keys: { from: string; to: string }[];
+}
+
+/** `GET /v1/console/model-map`: models as boxes, joins as lines (metadata only). */
+export interface ModelMap {
+  models: ModelMapModel[];
+  joins: ModelMapJoin[];
+  viewer: { admin: boolean };
 }
 
 export interface AnswerRow {
@@ -154,8 +291,50 @@ export interface Reconciliation {
   rows?: Record<string, number>;
   totals?: { cosmos: number; legacy: number; difference: number; difference_pct: number | null };
   detail?: string;
+  tolerance?: Tolerance;
   at?: string;
   run_id?: string;
+}
+
+export interface Tolerance {
+  abs_tolerance: number;
+  rel_tolerance: number;
+  source: "metric" | "default";
+}
+
+/** One row that does not match: the dimension values, both sides and their difference. */
+export interface DiffRow {
+  key: unknown[];
+  cosmos: unknown;
+  legacy: unknown;
+  difference: number | null;
+  side?: "both" | "only_in_cosmos" | "only_in_legacy";
+}
+
+/** `GET /v1/console/reconciliations/{case}` (DEC-65): the detail panel of one case. */
+export interface ReconciliationDetail {
+  case: { id: string; title: string };
+  available: boolean;
+  latest: (Reconciliation & { partial: boolean }) | null;
+  stale: boolean;
+  max_age: string | null;
+  /** The latest stored report; null when it is not kept or not shown to this viewer. */
+  report: {
+    run_id: string;
+    at: string;
+    status: "match" | "divergent";
+    rows: Record<string, number>;
+    totals: Reconciliation["totals"];
+    tolerance: Tolerance;
+    causes: { code: string; summary: string; detail?: Record<string, unknown> }[];
+    diff: DiffRow[];
+    diff_truncated: boolean;
+    tolerated: DiffRow[];
+  } | null;
+  report_withheld: "not_kept" | "superseded" | "case_changed" | "personal_data" | "row_filters" | "policy" | null;
+  max_rows: number;
+  /** Admins: the console offers "Run now". */
+  can_run: boolean;
 }
 
 export interface Run {
@@ -182,6 +361,7 @@ export interface Member {
     last_tests_run_at?: string | null;
   } | null;
   formula?: string;
+  trust?: TrustBadge[] | null;
   tests?: { total: number; failed: number; failures: string[] };
   impact?: {
     affected: Record<string, string[]>;
@@ -193,6 +373,8 @@ export interface Member {
   recent_answers: AnswerRow[];
 }
 
+// A pasted API key or token stays in localStorage, as before DEC-99. A token from the sign-in
+// through the identity provider is kept apart, in sessionStorage (lib/auth.ts).
 const KEY = "cosmos.credential";
 
 export function getCredential(): string {
@@ -221,10 +403,13 @@ export class ApiError extends Error {
   }
 }
 
-function headers(): HeadersInit {
+async function headers(): Promise<Record<string, string>> {
+  // Signed in through the identity provider (DEC-99): its access token, refreshed when needed.
+  const token = await accessToken();
+  if (token) return { Authorization: `Bearer ${token}` };
   const credential = getCredential();
   if (!credential) return {};
-  // A JWT from the identity provider goes as a bearer token; anything else is an API key.
+  // A pasted JWT from the identity provider goes as a bearer token; anything else is an API key.
   return credential.split(".").length === 3
     ? { Authorization: `Bearer ${credential}` }
     : { "X-API-Key": credential };
@@ -234,7 +419,27 @@ const BASE = process.env.NEXT_PUBLIC_COSMOS_API ?? "";
 
 /** The public demo has no server: it reads JSON snapshots made by console/demo/snapshot.py. */
 export const DEMO = process.env.NEXT_PUBLIC_COSMOS_DEMO === "1";
-const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "/console";
+export const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "/console";
+
+/**
+ * How to sign in (DEC-99), read before anyone has: the console's public client from
+ * `/v1/console/auth-config`, and the issuer from the protected resource metadata (RFC 9728).
+ * Sign-in through the provider is offered only when both name the same issuer.
+ */
+export async function signInOptions(): Promise<
+  { issuer: string; clientId: string; scopes: string[] } | null
+> {
+  if (DEMO) return null;
+  const [config, resource] = await Promise.all([
+    fetch(`${BASE}/v1/console/auth-config`).then((r) => (r.ok ? (r.json() as Promise<AuthConfig>) : null)),
+    fetch(`${BASE}/.well-known/oauth-protected-resource`).then((r) =>
+      r.ok ? (r.json() as Promise<{ authorization_servers?: string[] }>) : null,
+    ),
+  ]);
+  const issuer = resource?.authorization_servers?.[0];
+  if (!config?.oidc || !config.client_id || !issuer || issuer !== config.issuer) return null;
+  return { issuer, clientId: config.client_id, scopes: config.scopes ?? ["openid"] };
+}
 
 /** Same rule as `slug` in console/demo/snapshot.py. */
 function slug(path: string): string {
@@ -250,7 +455,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const response = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: { ...headers(), ...(init?.headers ?? {}) },
+    headers: { ...(await headers()), ...(init?.headers ?? {}) },
   });
   if (!response.ok) {
     let detail = response.statusText;
@@ -298,10 +503,13 @@ function pageLocally<T>(items: T[], offset: number, limit: number): { items: T[]
 
 export const endpoints = {
   overview: () => api<Overview>("/v1/console/overview"),
+  onboarding: () => api<Onboarding>("/v1/console/onboarding"),
   processes: () => api<Process[]>("/v1/console/processes"),
   graph: (focus?: string) =>
     api<GraphData>(`/v1/console/graph${focus ? `?focus=${encodeURIComponent(focus)}` : ""}`),
   catalog: () => api<{ items: CatalogItem[] }>("/v1/console/catalog"),
+  modelMap: () => api<ModelMap>("/v1/console/model-map"),
+  readiness: () => api<Readiness>("/v1/console/readiness"),
   member: (id: string) => api<Member>(`/v1/console/members/${encodeURIComponent(id)}`),
   answers: async ({
     metric,
@@ -330,6 +538,11 @@ export const endpoints = {
     }
     return api<RunsPage>(`/v1/console/runs${query({ offset, limit })}`);
   },
+  reconciliation: (id: string) =>
+    api<ReconciliationDetail>(`/v1/console/reconciliations/${encodeURIComponent(id)}`),
+  /** The existing `POST /v1/reconcile/{case}`, with its rate limit and audit. */
+  reconcile: (id: string) =>
+    api<Record<string, unknown>>(`/v1/reconcile/${encodeURIComponent(id)}`, { method: "POST" }),
   usage: () => api<Record<string, unknown> & { available: boolean }>("/v1/console/usage"),
   // The query explorer uses the public API, with the same credential, row filters and audit.
   members: () => api<Members>("/v1/members"),
@@ -343,6 +556,13 @@ export const endpoints = {
     }),
   sql: (request: QueryRequest) =>
     api<SqlPreview>("/v1/sql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    }),
+  /** The existing `POST /v1/explain-change` (DEC-63): four audited queries, the caller's row filters. */
+  explainChange: (request: ChangeRequest) =>
+    api<ChangeResult>("/v1/explain-change", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
@@ -427,4 +647,79 @@ export interface QueryResult {
   row_count: number;
   truncated: boolean;
   evidence: Evidence;
+}
+
+/** A range of days, both included, in the model's time zone (Period in service.py). */
+export interface Period {
+  start: string;
+  end: string;
+}
+
+/** The body of `POST /v1/explain-change` (ChangeRequest in service.py). */
+export interface ChangeRequest {
+  metric: string;
+  before: Period;
+  after: Period;
+  dimensions: string[];
+  time_dimension?: string;
+  filters?: (string | StructuredFilter)[];
+  limit?: number;
+}
+
+/** One value of a dimension's split, as the server ranked it (largest contribution first). */
+export interface ChangeValue {
+  value: string | number | boolean | null;
+  before: number;
+  after: number;
+  change: number;
+  /** The value's change over the total change; null when the total change is zero. */
+  share_of_change: number | null;
+  present_in: ("before" | "after")[];
+}
+
+/** The values past `limit`, summed by the server. */
+export interface ChangeOther {
+  values: number;
+  before: number;
+  after: number;
+  change: number;
+  share_of_change: number | null;
+}
+
+export interface ChangeBreakdown {
+  dimension: string;
+  values: ChangeValue[];
+  other: ChangeOther | null;
+  value_count: number;
+}
+
+export type ChangeQueryRole = "before" | "after" | "before_total" | "after_total";
+
+/** The response of `POST /v1/explain-change`; only the parts the console shows are typed. */
+export interface ChangeResult {
+  metric: string;
+  time_dimension: string;
+  before: Period & { value: number | null };
+  after: Period & { value: number | null };
+  change: number;
+  relative_change: number | null;
+  limit: number;
+  breakdowns: ChangeBreakdown[];
+  evidence: {
+    query_ids: Record<ChangeQueryRole, string>;
+    model_hash: string;
+    as_of: string | null;
+    data_source: { name: string | null; dialect: string };
+    policies: Evidence["policies"];
+    checks: {
+      contributions_sum_to_total: boolean;
+      contributions: {
+        total_change: number;
+        relative_tolerance: number;
+        by_dimension: Record<string, { sum: number; passed: boolean }>;
+      };
+    };
+    caveats: string[];
+    [key: string]: unknown;
+  };
 }

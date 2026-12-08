@@ -68,6 +68,45 @@ A condition compares a requested metric with a number (`=`, `<>`, `<`, `<=`, `>`
 tests `IS NULL` / `IS NOT NULL`, joined by `AND`; anything else is refused. `--order` and
 `--limit` apply to the rows kept.
 
+To ask why a number changed between two periods, use `cosmos explain-change`. It takes a
+metric, two periods (`START..END`, ISO dates, both days included) and one or more `--by`
+dimensions, and ranks each dimension's values by their contribution to the change, largest
+first:
+
+```bash
+cosmos explain-change revenue --before 2026-10-01..2026-10-31 --after 2026-11-01..2026-11-30 --by orders.status
+```
+
+```text
+revenue  2026-10-01..2026-10-31 -> 2026-11-01..2026-11-30  (orders.ordered_at)
+  before 296,521.09  after 329,776.50  change +33,255.41 (+11.2%)
+
+orders.status  (3 values)
+#  value          before       after      change   share
+-  ---------  ----------  ----------  ----------  ------
+1  completed  230,043.89  259,908.55  +29,864.66  +89.8%
+2  pending     25,350.78   32,919.67   +7,568.89  +22.8%
+3  canceled    41,126.42   36,948.28   -4,178.14  -12.6%
+
+contributions_sum_to_total passed  total change +33,255.41  orders.status: sum +33,255.41
+query_ids before=q_6ab6…  after=q_4678…  before_total=q_be7d…  after_total=q_7f1d…
+  note    Each split adds up to the total change: ...
+```
+
+The demo data is generated relative to today, so your numbers differ.
+
+It is the same answer as the MCP tool `explain_change` and `POST /v1/explain-change`, from the
+same code, so the numbers are identical: four ordinary queries (per period, one grouped by the
+dimensions and one ungrouped), with the user's row filters (`-u`), `--where` filters, `--as-of`
+and `--rules-as-of` applied as in `cosmos query`. The output ends with the check
+`contributions_sum_to_total` and the four `query_id`s; `--evidence` adds each query's evidence.
+`--json` prints the full answer, `--csv` one row per value (`dimension,rank,value,before,after,
+change,share_of_change`, with the values past `--limit`, 20 by default, summed in a row ranked
+`other`); they cannot be combined. Only simple metrics over `sum` and `count` measures are
+explained, so each split adds up to the change; other metrics, such as `net_revenue`, are
+refused with the reason. `--time-dimension` names the time dimension when the metric's model has
+more than one.
+
 ## 3. Business rules and policies
 
 The model defines `active_customer` as a business rule with an owner, a history and tests. Use it
@@ -104,19 +143,21 @@ claude mcp add cosmos \
 ```
 
 Any MCP client works the same way: command `cosmos`, arguments `mcp -m <semantic> -c
-<connections.yml>`, and those three environment variables. The agent gets nine tools:
+<connections.yml>`, and those three environment variables. The agent gets eleven tools:
 
 | Tool | What it does |
 | --- | --- |
 | `search_concepts` | Finds glossary concepts by term or synonym, in English or Portuguese ("compradores ativos" finds `active_customer`) |
 | `explain` | Definition, owner, logic and history of a metric, rule, dimension or concept, and the member's health: whether its rule tests pass and its last reconciliation matched |
 | `list_members` | The metrics, dimensions and rules it can ask for |
-| `query` | Runs a metrics request with the user's policies and returns the evidence envelope; `filters` take objects such as `{"dimension": "customers.region", "op": "=", "value": "Midwest"}` (the server writes the literal) or expression strings; `metric_filters` (such as `{revenue} > 1000`) keep only the rows whose metric values meet the conditions |
+| `verified_questions` | Questions already tied to a request that `cosmos check` proves (DEC-104), optionally for one `metric`: the agent reuses the request when the user asks the same thing |
+| `query` | Runs a metrics request with the user's policies and returns the evidence envelope; `filters` take objects such as `{"dimension": "customers.region", "op": "=", "value": "Midwest"}` (the server writes the literal) or expression strings; `metric_filters` (such as `{revenue} > 1000`) keep only the rows whose metric values meet the conditions; `fill_periods: true` returns every day, week or month between the bounds of the date filter, periods with no facts included (counts 0) |
 | `show_sql` | The SQL the engine would run, without running it |
 | `replay` | Re-runs one of the user's audited queries by `query_id` and tells whether the model, the SQL or the data changed (needs `COSMOS_AUDIT_LOG`) |
 | `impact` | What a change to a member (`kind:name`, such as `rule:active_customer`) affects, by owner, source systems and processes; who queried it is shown only to admins (`COSMOS_CONSOLE_ADMINS`) |
 | `dimension_values` | The exact values of a categorical or boolean dimension (`customers.region`), with row counts, after the user's row filters; personal data is refused; at most 100 values (past 10,000 distinct values the list is marked `truncated`, and ties at that cut-off may differ between databases). For a time dimension (`orders.ordered_at`), the first and last day with data and the number of distinct days, in the model's time zone. `filters`, as in `query`, narrow the rows counted |
 | `reconcile` | Runs a reconciliation case the operator declared (`COSMOS_CHECK_CASES`, the file `cosmos check --cases` reads) and returns whether the metric still matches the legacy report, the row diff and the likely causes; it records a check run, so the metric's health updates. Without `case` it lists the declared cases (id and title). Cases that read data under row filters are refused, and a case runs at most once a minute. Its `reconcile_id` is not replayable |
+| `explain_change` | Why a number changed: a metric in two periods (`before` and `after`), the change split by each dimension's values and ranked by contribution, with the `query_id`s of its four queries and a check that the splits add up to the change. Only simple metrics over `sum` and `count` measures; ratios, averages and distinct counts are refused with the reason |
 
 Ask it "how many active buyers do we have?": it finds the rule through the synonym, queries
 `customer_count` filtered by `{rule.active_customer}` for the Midwest, and cannot group by e-mail.
@@ -130,5 +171,11 @@ OIDC provider instead of development keys.
   `databricks`, `snowflake`, `bigquery`, `trino`; Trino is in preview) and
   run the same model there.
 - Draft a model of your own database with `cosmos bootstrap`, or import one with
-  `cosmos import dbt|cube|ossie|powerbi`.
+  `cosmos import dbt|cube|ossie|powerbi|databricks`.
+- Deploying from the Azure Marketplace? The wizard's "Data source" step connects the
+  instance to your own PostgreSQL or Azure SQL Database, over an encrypted connection, with
+  the password in Key Vault and Microsoft Entra ID sign-in required
+  ([deploy/azure](../deploy/azure/README.md#connect-your-own-database)).
+- Check the model on every pull request with `cosmos validate --github` and
+  `cosmos check --github` ([CI](ci.md)).
 - Read the [semantic model reference](semantic-model.md) and the [architecture](architecture.md).

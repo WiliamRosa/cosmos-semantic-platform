@@ -25,6 +25,32 @@ cosmos serve -m semantic -c connections.yml
 
 Sign in with an API key (`COSMOS_DEV_API_KEYS`) or a token from your identity provider. The credential stays in the browser. With `--allow-anonymous` (local development only) no sign-in is asked and everything is visible.
 
+## Sign in with your organization
+
+When the server validates tokens from an identity provider (`COSMOS_OIDC_ISSUER`) and `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set, the sign-in dialog offers **Sign in with your organization** (DEC-99). The console sends the browser to the provider with the OAuth 2.0 authorization code flow and PKCE (S256), as a public client: there is no client secret, in the browser or on the server.
+
+```bash
+export COSMOS_OIDC_ISSUER=https://login.microsoftonline.com/<tenant>/v2.0
+export COSMOS_OIDC_AUDIENCE=api://cosmos-semantic
+export COSMOS_OIDC_CONSOLE_CLIENT_ID=<application (client) ID of the console registration>
+# Optional; the default is "openid profile offline_access". Ask for a scope of the API, so the
+# access token is issued for COSMOS_OIDC_AUDIENCE (Entra ID otherwise issues one for Graph).
+export COSMOS_OIDC_CONSOLE_SCOPES="openid profile offline_access api://cosmos-semantic/Console.Read"
+```
+
+Register the console at the provider as a single-page application (public client, PKCE) with this redirect URI: the console's root on the address people open, with the trailing slash, such as `https://cosmos.example.com/console/` (and `http://localhost:3000/console/` for `npm run dev`). After the callback the console returns to the page you were on.
+
+How it works:
+
+- The console reads `GET /v1/console/auth-config`, which needs no credential and returns public values only: `{"oidc": true, "issuer", "client_id", "scopes"}`, or `{"oidc": false}` when the server does not use OIDC (`client_id` and `scopes` are absent while `COSMOS_OIDC_CONSOLE_CLIENT_ID` is unset). It offers the button only when this issuer is the one `/.well-known/oauth-protected-resource` publishes.
+- It reads the issuer's `/.well-known/openid-configuration`, refuses a document that names another issuer, and needs HTTPS endpoints (HTTP only on `localhost`).
+- The PKCE verifier and `state` are random (`crypto.getRandomValues`), the challenge is SHA-256 (`crypto.subtle`). The callback is refused when `state` does not match, when no sign-in was started in this tab, or after 10 minutes; each pending request is used once. `code` and `state` are removed from the address bar at once.
+- The access token, its expiry and the refresh token, when the provider returns one, are kept in `sessionStorage`, never `localStorage`: they last for the tab. Requests send the access token as `Authorization: Bearer`, and the server validates it as for any API client.
+- Shortly before the token expires, the console uses the refresh token at the token endpoint. Without one, or when the provider refuses it, the token is dropped and the sign-in dialog opens again.
+- "Sign out" forgets the token in this tab.
+
+Not in this first slice: silent renewal through a hidden iframe (`prompt=none`) and signing out at the provider (RP-initiated logout). Pasting an API key or a token stays available below the button, and development API keys are unchanged; a pasted credential is still kept in `localStorage`, as before.
+
 ## Record health over time
 
 The console shows what `cosmos check` recorded. Schedule it in CI or cron:
@@ -41,16 +67,44 @@ It exits with 1 when a test fails or a report diverges.
 
 With a DuckDB file as the data source, run `cosmos check` while `cosmos serve` is stopped. DuckDB lets only one process open a file, and both commands open it. Server databases (Postgres, SQL Server, Databricks, Snowflake and the others) have no such limit. A case without an `expect` passes only when the numbers match. See [examples/ecommerce/reconciliations.yml](../examples/ecommerce/reconciliations.yml).
 
+## Get started
+
+The first page in the menu, **Get started**, is a checklist for a new deployment, such as one
+from the Azure Marketplace. Each step's state comes from the running server
+(`GET /v1/console/onboarding`), and each step still to do says what to run or where to read:
+
+| Step | Done when |
+| --- | --- |
+| Connect a data source | The default source in `connections.yml` has answered a query or a check run, or is an existing DuckDB file. The bundled demo file (`ecommerce.duckdb`) stays to do, with a pointer to `cosmos bootstrap` |
+| Load a semantic model | The model has at least one metric (with the number of models, metrics and rules) |
+| Set up sign-in | The server validates tokens from an identity provider (`COSMOS_OIDC_ISSUER`); development API keys and `--allow-anonymous` stay to do |
+| Get a first audited answer | The audit log has a successful answer (not available without `COSMOS_AUDIT_LOG`) |
+| Connect an AI agent | The audit log has a successful answer over MCP |
+| Record a check run | `COSMOS_RUNS_LOG` has a `cosmos check` run (not available without it) |
+| Give every metric an owner and a description | Every metric has both |
+
+The page never queries a data source: a probe could start a paid warehouse or lock a DuckDB
+file that `cosmos check` needs. It shows counts and yes or no only, never who asked what, and
+nothing about credentials except the identity mode and the issuer URL, which
+`/.well-known/oauth-protected-resource` already publishes. Any signed-in user can open it.
+
+Below the checklist, **Connect an agent** has copy-paste settings for Claude, VS Code with
+GitHub Copilot, Azure AI Foundry and REST, with this server's MCP and API addresses filled in
+and `<token>` where the credential goes. See [Connect agents](connect-agents.md).
+
 ## What each view answers
 
 | View | Question |
 | --- | --- |
+| Get started | What is set up, and what is the next step? A checklist from the server's state, and the settings to connect an agent |
 | Overview | Can we trust the numbers? Ownership, tests, metric health, the last check, 30 days of answers by agents and people |
 | Processes | What does this process depend on, and who owns each part? A graph from source systems to metrics and rules, colored by health |
-| Catalog | What does this metric or rule mean? Definition, formula, versions, reconciliations, what depends on it, recent answers |
+| Model map | What is in the model, and how does it fit together? Each data model as a box, each join as a line marked many → one, and the metrics, measures and rules of a model in a side panel |
+| Ready for agents | Is the model ready for AI agents? Each metric's score (description, owner, synonyms, personal-data classification by a heuristic on names, example questions) with how to fix each gap, the verified questions with their latest check, and whether the model is approved for agents: every verified question passed its latest run on the current model (DEC-104) |
+| Catalog | What does this metric or rule mean, and can I trust it? Definition, formula, versions, reconciliations, trust badges, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
-| Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope |
-| Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence |
+| Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope. "Why did this change?" splits the change between two periods by dimension values |
+| Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
 | Usage and cost | Who asks what, and at what estimated cost? Admins only |
 
 ## Find your way
@@ -63,6 +117,30 @@ With a DuckDB file as the data source, run `cosmos check` while `cosmos serve` i
 | Get more room | Collapse the sidebar at its bottom; on a phone the menu opens as a drawer |
 
 Long lists are paged and can be sorted by any column. The catalog keeps its search, filters, sort and page in the address, so a link reproduces the same view and "Back" from a metric returns to it. Answers and check runs are paged by the server: `GET /v1/console/answers` and `GET /v1/console/runs` take `limit` (at most 500) and `offset`, and return `total`, so every answer in the audit log is reachable, not only the latest ones.
+
+## Trust badges
+
+Each metric and measure in the catalog carries five badges (DEC-105). Hover a badge to read why; the member page lists every reason. They are computed by the server from what it already holds, without querying a data source, and they are read-only: `GET /v1/console/catalog` returns them as `trust` on each metric and measure row, and `GET /v1/console/members/{id}` as `trust`, with the same credentials as the other console views and no data value.
+
+| Badge | Yes when | Otherwise |
+| --- | --- | --- |
+| Verified | A reconciliation case with hand-written SQL covers the member: one declared in `COSMOS_CHECK_CASES` when that file is set and readable, otherwise one recorded in the check runs log (`COSMOS_RUNS_LOG`), for example by `cosmos check --cases` | No when cases exist but none covers it; unknown when no case is declared or recorded, or the cases file cannot be read |
+| Reconciled | The latest result of every case that covers it matched | No when one failed or errored; needs attention when a covering case was skipped in its latest run or is declared but has no result yet, when the oldest match is older than `health.max_age`, or when the run recorded another model hash than the server's (the model changed since); unknown when no covering case was ever compared |
+| Fresh | Never | Unknown, always: freshness (DEC-64) is measured by a query in every answer that reads a model with `freshness`, under the caller's row filters, and the catalog runs no query. The reason names the models that declare it (and their `max_age`) or says none does |
+| Owned | The member has an owner (a measure inherits its model's) | Needs attention when the owner is not a declared team; no when none is declared |
+| Changed recently | A business rule it reads has a version that took effect in the last 30 days, or takes effect later | Unknown: the server does not track edits to a member's own YAML (use `cosmos diff`, DEC-80, to compare two versions), so it never claims "unchanged" |
+
+Status is `yes`, `no`, `warn` or `unknown`; reasons are codes with parameters, like health reasons, so the console words them in English or Portuguese. Missing data is always `unknown`, never `yes`. Row filters and policies are unchanged: the reasons carry case ids and titles, model names, owners and rule dates, which any authenticated user already sees in the catalog and check runs.
+
+## Model map
+
+The model map draws the semantic model the way a person new to it needs to see it first: each data model (`semantic_models` in the YAML) is a box and each join is a line from the "many" side to the "one" side, labelled with its cardinality (many orders belong to one customer). A box shows how many metrics, measures, dimensions and business rules the model holds, and icons mark personal or sensitive data and row filters. Its color is the worst health of what it feeds. Click a box to list, with their health, the metrics it feeds (those that read its measures, directly or through other metrics, so a metric that reads two models appears under both), its measures and the business rules bound to it. Each one links to its catalog page. A table under the drawing lists the same content, for screen readers and small screens.
+
+The page reads `GET /v1/console/model-map`, which needs the same credentials as the other console views. It returns metadata only, never a data value: per model the table, data source, owner, label from the glossary, dimension count, measures, metrics, rules and their health, `personal_data`, `sensitive_data` and `row_filters` as booleans. The row filter expressions (`row_filter_rules`) are shown to admins only. Joins carry `from`, `to`, `relationship` (`many_to_one`: the compiler infers a join from a foreign entity to a primary or unique key), the entity and the join keys.
+
+## Open a reconciliation case
+
+On the Checks page, "Details" on a reconciliation case opens a panel (DEC-65) with its latest result, whether that result is older than `health.max_age`, the likely causes, the tolerance that applied and the totals of both sides. The rows that do not match (at most 200) come from the latest report the server kept for the case, which is the report of its latest run through `POST /v1/reconcile/{case}` or the MCP tool `reconcile` since the server started. A run of `cosmos check` keeps no rows, so after one the panel shows the causes and tolerance only. The panel reads `GET /v1/console/reconciliations/{case}`, which needs the same credentials as the other console views, runs nothing and records nothing. It shows a report's rows only to a viewer who could run the case themselves: the case is unchanged since that run, its governed side compiles under the viewer's policies without row filters, and its SQL reads no table a row filter guards. Rows keyed by personal or sensitive dimensions are shown to admins only. Otherwise `report` is empty and `report_withheld` says why (`not_kept`, `superseded`, `case_changed`, `personal_data`, `row_filters` or `policy`). Admins (`COSMOS_CONSOLE_ADMINS`) see "Run now", which calls `POST /v1/reconcile/{case}` as them, with its rate limit (`COSMOS_RECONCILE_MIN_INTERVAL`) and audit.
 
 Health always uses the same four states:
 
@@ -95,6 +173,34 @@ The query explorer (`/console/explore/`) asks a governed metric by dimensions, a
 - a link to the audited answer.
 
 **Show SQL** calls `POST /v1/sql` and shows the SQL without running it.
+
+An answer has two downloads (DEC-94), both built in the browser from the response the page already has, with no further request:
+
+- **Download CSV**: the rows of the result table, with the column headings shown in the table as the header. The file is UTF-8 with a byte order mark, so Excel reads accents correctly, and fields with a comma, a quote or a line break are quoted (RFC 4180). Numbers are written as numbers. A text cell that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, so a spreadsheet does not run it as a formula; a plain negative number is left as it is.
+- **Download evidence**: the evidence envelope as pretty-printed JSON: the query id, the SQL and its hash, the rules, the row filters applied, the caveats, the reference date and the rest of what the API returned.
+
+The files are named after the metric and the query id (`cosmos-revenue-<query id>.csv`, `cosmos-revenue-<query id>-evidence.json`). They hold only what the API returned to the console's credential, so personal data the API refuses or masks stays refused or masked. The evidence file includes the caller's identity claims (`user_context`) and the SQL, as the page does; it is saved unencrypted, so handle it like the answer itself.
+
+### Why did this change?
+
+The explorer's second view, **Why did this change?** (`/console/explore/?view=change`, DEC-88), compares a metric between two periods and splits the change by the values of one to three dimensions. It calls the existing `POST /v1/explain-change` ([contribution analysis](architecture.md#contribution-analysis)); there is no console endpoint for it.
+
+| Field | What it sends |
+| --- | --- |
+| Metric | `metric`; `?metric=revenue` preselects it. Only simple metrics over `sum` or `count` measures (and such measures) can be split; the server refuses the others with the reason, which the page shows |
+| Time dimension | `time_dimension`, or nothing: the server uses the only time dimension of the metric's model |
+| Before and After | `before` and `after`, each `{"start", "end"}`, ISO days, both included. The page opens on the two whole months before the current one |
+| Split by | `dimensions`: one to three categorical or boolean dimensions |
+| Values per dimension | `limit`, 20 by default, at most 100; the rest are summed into "Other" |
+
+**Explain the change** shows:
+- the value of each period, the change and the change relative to the before value;
+- the `contributions_sum_to_total` check, with each dimension's sum of contributions against the change: green when every split adds up to the change, amber when one does not (the caveats then say which);
+- per dimension, a table ranked by contribution, largest first: each value's before and after values, its contribution (the change) and its share of the change, a mark on a value present in one period only, and an "Other (n values)" row for the values past the limit;
+- the four queries the answer is made of (`before`, `after`, `before_total`, `after_total`), each linked to its audited answer, where its SQL, rules and fingerprints are shown and it can be reproduced;
+- the row filters applied, the caveats and the full evidence as JSON.
+
+The numbers are the endpoint's, shown as they are: the server ranks the values, sums `other` and computes `share_of_change` (a value's change over the total change, empty when the total change is zero). The console only formats them. The request goes with the console's credential, so the same row filters and policies apply as for any API client, and the four queries are audited under the `api` channel.
 
 The explorer sends a structured request, never SQL. Each filter goes as an object (`{"dimension", "op", "value"}`, DEC-50), with the value typed as a number, a boolean or text: the server writes the literal for the data source's dialect, so the console never quotes or escapes a value, and a value with quotes or backslashes stays a value on MySQL, MariaDB and Databricks too. It uses the console's credential, so the same row filters apply as for any API client, and every run, and every refusal, is recorded in the audit log under the `api` channel. A refused request shows the server's reason. The public demo has no server, so the page explains that it needs `cosmos serve`.
 

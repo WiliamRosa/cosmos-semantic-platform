@@ -5,10 +5,12 @@
 //
 // Compiles to mainTemplate.json with: az bicep build --file main.bicep
 //
-// First slice: a single Container App running the demo image
-// (deploy/azure/Dockerfile), with Key Vault and a user-assigned managed
-// identity wired up so a later connections.yml can pull real data-source
-// secrets from Key Vault instead of plain environment variables.
+// A single Container App running the image built from deploy/azure/Dockerfile,
+// with Key Vault and a user-assigned managed identity. By default it serves the
+// bundled e-commerce demo. With dataSourceMode 'customer' it connects to the
+// customer's own database instead: the password is stored as a Key Vault secret
+// and reaches the container as a Container Apps Key Vault reference, never as a
+// plain environment variable or an output.
 
 @description('Location for all resources. Defaults to the resource group location.')
 param location string = resourceGroup().location
@@ -27,11 +29,44 @@ param registryServer string = ''
 @description('Full ARM resource ID of the private registry (e.g. an Azure Container Registry), used only to grant AcrPull at its actual scope. Required whenever registryServer is set and the registry is an ACR in this same subscription; leave both empty for a public image.')
 param registryResourceId string = ''
 
-@description('Microsoft Entra ID issuer URL for COSMOS_OIDC_ISSUER (e.g. https://login.microsoftonline.com/<tenant-id>/v2.0). Leave empty to deploy in anonymous/test mode.')
+@description('Microsoft Entra ID issuer URL for COSMOS_OIDC_ISSUER (e.g. https://login.microsoftonline.com/<tenant-id>/v2.0). Leave empty to deploy the demo in anonymous/test mode; required when dataSourceMode is customer.')
 param oidcIssuer string = ''
 
-@description('Microsoft Entra ID application (client) ID or API audience for COSMOS_OIDC_AUDIENCE. Leave empty to deploy in anonymous/test mode.')
+@description('Microsoft Entra ID application (client) ID or API audience for COSMOS_OIDC_AUDIENCE. Leave empty to deploy the demo in anonymous/test mode; required when dataSourceMode is customer.')
 param oidcAudience string = ''
+
+@description('Data the app answers from: demo (the bundled e-commerce sample on DuckDB) or customer (your own database, below). customer requires oidcIssuer and oidcAudience: ARM has no clean way to fail on that here, so the wizard requires them and the container refuses to start without them, never serving a customer database anonymously.')
+@allowed([
+  'demo'
+  'customer'
+])
+param dataSourceMode string = 'demo'
+
+@description('Type of your own database, when dataSourceMode is customer: postgres (PostgreSQL, Azure Database for PostgreSQL) or sqlserver (Azure SQL Database, SQL Server).')
+@allowed([
+  'postgres'
+  'sqlserver'
+])
+param dataSourceType string = 'postgres'
+
+@description('Host name or IP address of your own database, when dataSourceMode is customer.')
+param dataSourceHost string = ''
+
+@description('Port of your own database. Empty means the default of the type: 5432 for postgres, 1433 for sqlserver.')
+param dataSourcePort string = ''
+
+@description('Name of the database to read, when dataSourceMode is customer.')
+param dataSourceDatabase string = ''
+
+@description('Login used to read your own database, when dataSourceMode is customer. A read-only login is recommended.')
+param dataSourceUser string = ''
+
+@description('Password of that login. Stored only as a Key Vault secret; never an environment variable or an output.')
+@secure()
+param dataSourcePassword string = ''
+
+@description('Schema whose tables to model, for the suggested cosmos bootstrap command. Empty means public for postgres, dbo for sqlserver.')
+param dataSourceSchema string = ''
 
 var uniqueSuffix = uniqueString(resourceGroup().id)
 var logAnalyticsName = '${namePrefix}-logs-${uniqueSuffix}'
@@ -39,6 +74,9 @@ var envName = '${namePrefix}-env-${uniqueSuffix}'
 var appName = '${namePrefix}-app-${uniqueSuffix}'
 var keyVaultName = take('${namePrefix}kv${uniqueSuffix}', 24)
 var identityName = '${namePrefix}-identity-${uniqueSuffix}'
+var customerDatabase = dataSourceMode == 'customer'
+// Key Vault secret and Container Apps secret names: lowercase letters, digits and hyphens.
+var dataSourcePasswordSecretName = 'data-source-password'
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: identityName
@@ -88,8 +126,8 @@ resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
 }
 
 // "Key Vault Secrets User" built-in role, scoped to this vault, granted to the
-// Container App's identity so a future connections.yml can resolve
-// ${KEY_VAULT_SECRET} values without the app ever holding vault-wide access.
+// Container App's identity so it can read the data source password (a Key
+// Vault reference below) without ever holding vault-wide access.
 resource keyVaultSecretsUserRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(keyVault.id, identity.id, 'Key Vault Secrets User')
   scope: keyVault
@@ -100,6 +138,17 @@ resource keyVaultSecretsUserRole 'Microsoft.Authorization/roleAssignments@2022-0
     )
     principalId: identity.properties.principalId
     principalType: 'ServicePrincipal'
+  }
+}
+
+// The password of the customer's own database, only when dataSourceMode is
+// customer. Rotating it is a new version of this secret; see README.md.
+resource dataSourcePasswordSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (customerDatabase) {
+  parent: keyVault
+  name: dataSourcePasswordSecretName
+  properties: {
+    value: dataSourcePassword
+    contentType: 'Password of the Cosmos Semantic data source login'
   }
 }
 
@@ -137,6 +186,77 @@ resource containerAppEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
   }
 }
 
+var appConfiguration = {
+  ingress: {
+    external: true
+    targetPort: 8080
+    transport: 'http'
+  }
+  registries: empty(registryServer) ? [] : [
+    {
+      server: registryServer
+      identity: identity.id
+    }
+  ]
+}
+
+// Only for the customer's database, so the demo deployment stays exactly what
+// it was. A Key Vault reference without a version: Container Apps reads the
+// latest version of the secret with the user-assigned identity.
+var dataSourceConfiguration = customerDatabase ? {
+  secrets: [
+    {
+      name: dataSourcePasswordSecretName
+      keyVaultUrl: 'https://${keyVaultName}${environment().suffixes.keyvaultDns}/secrets/${dataSourcePasswordSecretName}'
+      identity: identity.id
+    }
+  ]
+} : {}
+
+var identityEnv = [
+  {
+    name: 'COSMOS_OIDC_ISSUER'
+    value: oidcIssuer
+  }
+  {
+    name: 'COSMOS_OIDC_AUDIENCE'
+    value: oidcAudience
+  }
+]
+
+// entrypoint.sh builds connections.yml from these. The password comes only
+// through secretRef (the Key Vault reference above), never as a plain value.
+var dataSourceEnv = customerDatabase ? [
+  {
+    name: 'COSMOS_DATA_SOURCE_TYPE'
+    value: dataSourceType
+  }
+  {
+    name: 'COSMOS_DATA_SOURCE_HOST'
+    value: dataSourceHost
+  }
+  {
+    name: 'COSMOS_DATA_SOURCE_PORT'
+    value: dataSourcePort
+  }
+  {
+    name: 'COSMOS_DATA_SOURCE_DATABASE'
+    value: dataSourceDatabase
+  }
+  {
+    name: 'COSMOS_DATA_SOURCE_USER'
+    value: dataSourceUser
+  }
+  {
+    name: 'COSMOS_DATA_SOURCE_SCHEMA'
+    value: dataSourceSchema
+  }
+  {
+    name: 'COSMOS_DATA_SOURCE_PASSWORD'
+    secretRef: dataSourcePasswordSecretName
+  }
+] : []
+
 resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
   name: appName
   location: location
@@ -148,19 +268,7 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
   }
   properties: {
     managedEnvironmentId: containerAppEnv.id
-    configuration: {
-      ingress: {
-        external: true
-        targetPort: 8080
-        transport: 'http'
-      }
-      registries: empty(registryServer) ? [] : [
-        {
-          server: registryServer
-          identity: identity.id
-        }
-      ]
-    }
+    configuration: union(appConfiguration, dataSourceConfiguration)
     template: {
       containers: [
         {
@@ -170,16 +278,7 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json('0.5')
             memory: '1Gi'
           }
-          env: [
-            {
-              name: 'COSMOS_OIDC_ISSUER'
-              value: oidcIssuer
-            }
-            {
-              name: 'COSMOS_OIDC_AUDIENCE'
-              value: oidcAudience
-            }
-          ]
+          env: concat(identityEnv, dataSourceEnv)
           probes: [
             {
               type: 'Liveness'
@@ -199,9 +298,11 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
       }
     }
   }
-  dependsOn: empty(registryResourceId) ? [] : [acrPullRole]
-  // ^ module reference; Bicep allows depending on a conditional module the
+  // The Key Vault reference is resolved when the revision starts, so the
+  // secret and the identity's role on the vault must exist first. acrPullRole
+  // is a module reference; Bicep allows depending on a conditional module the
   // same way it allows depending on a conditional resource.
+  dependsOn: empty(registryResourceId) ? [keyVaultSecretsUserRole, dataSourcePasswordSecret] : [keyVaultSecretsUserRole, dataSourcePasswordSecret, acrPullRole]
 }
 
 @description('The public URL of the deployed Cosmos Semantic instance (REST API, MCP server and read-only console).')

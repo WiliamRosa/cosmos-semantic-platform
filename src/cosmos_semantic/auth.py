@@ -31,6 +31,10 @@ class ForbiddenError(CosmosError):
     """Valid credential without the required claims (HTTP 403)."""
 
 
+# `offline_access` asks for a refresh token, so a signed-in console outlives one access token.
+DEFAULT_CONSOLE_SCOPES = ("openid", "profile", "offline_access")
+
+
 class DevKey(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -46,6 +50,10 @@ class AuthSettings(BaseModel):
     jwks_url: str | None = None
     algorithms: list[str] = ["RS256", "ES256"]
     dev_keys: dict[str, DevKey] = {}
+    # The console's sign-in (DEC-99): a public client (no secret) registered at the provider
+    # for the authorization code flow with PKCE, and the scopes it asks for.
+    console_client_id: str | None = None
+    console_scopes: list[str] = list(DEFAULT_CONSOLE_SCOPES)
 
     @classmethod
     def from_env(cls) -> AuthSettings:
@@ -59,11 +67,29 @@ class AuthSettings(BaseModel):
             audience=os.environ.get("COSMOS_OIDC_AUDIENCE"),
             jwks_url=os.environ.get("COSMOS_OIDC_JWKS_URL"),
             dev_keys=dev_keys,
+            console_client_id=os.environ.get("COSMOS_OIDC_CONSOLE_CLIENT_ID") or None,
+            console_scopes=(
+                os.environ.get("COSMOS_OIDC_CONSOLE_SCOPES", "").split()
+                or list(DEFAULT_CONSOLE_SCOPES)
+            ),
         )
 
     @property
     def enabled(self) -> bool:
         return bool(self.issuer or self.dev_keys)
+
+    def console_sign_in(self) -> dict[str, Any]:
+        """What the console needs to sign a user in at the provider (DEC-99): public values
+        only, the same ones an authorization request carries in its URL. `client_id` and
+        `scopes` are present only when the server uses OIDC and
+        `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set."""
+        if not self.issuer:
+            return {"oidc": False}
+        config: dict[str, Any] = {"oidc": True, "issuer": self.issuer}
+        if self.console_client_id:
+            config["client_id"] = self.console_client_id
+            config["scopes"] = list(self.console_scopes)
+        return config
 
 
 def principal_from_claims(

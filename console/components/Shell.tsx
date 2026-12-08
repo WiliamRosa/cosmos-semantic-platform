@@ -2,6 +2,7 @@
 
 import {
   Activity,
+  BadgeCheck,
   BookOpen,
   BookText,
   ChevronsLeft,
@@ -14,8 +15,10 @@ import {
   MessageSquareText,
   Monitor,
   Moon,
+  Network,
   Search,
   Sun,
+  Rocket,
   Telescope,
   Workflow,
   X,
@@ -31,9 +34,12 @@ import { CommandPalette } from "./CommandPalette";
 import { Logo } from "./Logo";
 
 const NAV: { href: string; key: Key; icon: typeof Activity }[] = [
+  { href: "/start/", key: "nav.start", icon: Rocket },
   { href: "/", key: "nav.overview", icon: LayoutDashboard },
   { href: "/processes/", key: "nav.processes", icon: Workflow },
   { href: "/catalog/", key: "nav.catalog", icon: BookOpen },
+  { href: "/ready/", key: "nav.ready", icon: BadgeCheck },
+  { href: "/model/", key: "model.nav", icon: Network },
   { href: "/answers/", key: "nav.answers", icon: MessageSquareText },
   { href: "/explore/", key: "nav.explore", icon: Telescope },
   { href: "/health/", key: "nav.health", icon: Activity },
@@ -45,7 +51,7 @@ const SIDEBAR = "cosmos.sidebar";
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const { t } = useI18n();
-  const { needsAuth } = useSession();
+  const { needsAuth, completing } = useSession();
   const path = usePathname();
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -132,7 +138,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </div>
 
       {palette && <CommandPalette pages={pages} onClose={() => setPalette(false)} />}
-      {needsAuth && <SignIn />}
+      {needsAuth && !completing && <SignIn />}
     </div>
   );
 }
@@ -300,8 +306,10 @@ function DemoBanner() {
 
 function SignIn() {
   const { t } = useI18n();
-  const { signIn, dismissAuth } = useSession();
+  const { signIn, dismissAuth, canSignInWithProvider, signInWithProvider, providerError } =
+    useSession();
   const [value, setValue] = useState("");
+  const [redirecting, setRedirecting] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && dismissAuth();
     window.addEventListener("keydown", onKey);
@@ -326,9 +334,39 @@ function SignIn() {
         <h2 id="sign-in-title" className="mt-4 text-lg font-semibold">
           {t("auth.title")}
         </h2>
+        {canSignInWithProvider && (
+          <>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{t("auth.providerHelp")}</p>
+            <button
+              type="button"
+              autoFocus
+              disabled={redirecting}
+              onClick={() => {
+                setRedirecting(true);
+                signInWithProvider().finally(() => setRedirecting(false));
+              }}
+              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 px-3 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              <KeyRound className="h-4 w-4" aria-hidden />
+              {t("auth.provider")}
+            </button>
+          </>
+        )}
+        {providerError && (
+          <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-400">
+            {t("auth.providerError", { detail: providerError })}
+          </p>
+        )}
+        {canSignInWithProvider && (
+          <div className="mt-5 flex items-center gap-3 text-xs text-slate-500" aria-hidden>
+            <span className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+            {t("auth.or")}
+            <span className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+          </div>
+        )}
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{t("auth.help")}</p>
         <input
-          autoFocus
+          autoFocus={!canSignInWithProvider}
           type="password"
           value={value}
           onChange={(e) => setValue(e.target.value)}

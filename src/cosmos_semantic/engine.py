@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,12 +84,17 @@ class Engine:
         principal: Principal | None = None,
         *,
         filters: list[str | Filter] | None = None,
+        as_of: dt.date | None = None,
+        rules_as_of: dt.date | None = None,
     ) -> CompiledQuery:
-        """The date range of a time dimension, in the dialect of its model's data source."""
+        """The date range of a time dimension, in the dialect of its model's data source;
+        with ``as_of``, up to that day and under that "today" (DEC-64)."""
         model = self.graph.models[self.graph.resolve_dimension(dimension).model]
         config = self.config(model.spec.data_source)
         planner = Planner(self.graph, config.dialect, config.schema_map)
-        return planner.plan_time_range(dimension, principal, filters=filters)
+        return planner.plan_time_range(
+            dimension, principal, filters=filters, as_of=as_of, rules_as_of=rules_as_of
+        )
 
     def query(self, request: QueryRequest, principal: Principal | None = None) -> QueryResult:
         compiled = self.compile(request, principal)

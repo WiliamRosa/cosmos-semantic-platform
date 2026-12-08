@@ -39,7 +39,6 @@ from cosmos_semantic.interchange.cube import (
     skip_dependents,
 )
 from cosmos_semantic.spec import (
-    MONTH_WINDOW_IMPORT_REFUSAL,
     CumulativeMetric,
     DerivedMetric,
     Project,
@@ -50,6 +49,7 @@ from cosmos_semantic.spec import (
     offset_grain_problem,
     parse_month_window,
     parse_offset,
+    window_agg_refusal,
     window_parts,
 )
 
@@ -89,6 +89,12 @@ class _Builder:
         self.measure_names: set[str] = set()
         # Offset warnings, by metric, given once the metrics Cosmos cannot shift are dropped.
         self.offset_notes: list[tuple[str, str]] = []
+        # The `time_granularity` of each time dimension, by model; each model's default
+        # `agg_time_dimension`; and each measure's model and own `agg_time_dimension`. A window
+        # in months is imported only over a time dimension at month granularity (DEC-69).
+        self.time_grains: dict[str, dict[str, str | None]] = {}
+        self.default_agg_time: dict[str, str | None] = {}
+        self.measure_time: dict[str, tuple[str, str | None]] = {}
 
     # -- helpers ---------------------------------------------------------
 
@@ -99,7 +105,9 @@ class _Builder:
             name = match.group(1) if match else model_ref
         return f"{self.schema}.{name}" if self.schema and "." not in name else name
 
-    def measure(self, model: dict, name: str, agg: str, expr: Any, where: str) -> bool:
+    def measure(
+        self, model: dict, name: str, agg: str, expr: Any, where: str, agg_time: Any = None
+    ) -> bool:
         if agg == "sum_boolean":
             agg, expr = "sum", f"CASE WHEN {expr or name} THEN 1 ELSE 0 END"
         if agg not in _AGG:
@@ -114,13 +122,30 @@ class _Builder:
             pass
         model.setdefault("measures", []).append(item)
         self.measure_names.add(name)
+        self.measure_time[name] = (model["name"], str(agg_time) if agg_time else None)
         return True
+
+    def time_dimension(self, model: dict, name: str, grain: Any) -> None:
+        """Notes a time dimension's ``time_granularity`` (``granularity`` in the latest spec)."""
+        grains = self.time_grains.setdefault(model["name"], {})
+        grains[name] = str(grain).lower() if grain else None
+
+    def time_grain(self, measure: str) -> str | None:
+        """The ``time_granularity`` of the measure's ``agg_time_dimension`` (the model's only
+        time dimension when none is named); None when unknown."""
+        model, own = self.measure_time.get(measure, ("", None))
+        grains = self.time_grains.get(model, {})
+        name = own or self.default_agg_time.get(model)
+        if name is None and len(grains) == 1:
+            name = next(iter(grains))
+        return grains.get(name) if name else None
 
     # -- formato legado --------------------------------------------------------
 
     def legacy_model(self, sm: dict[str, Any]) -> None:
         name = sm["name"]
         model: dict[str, Any] = {"name": name, "table": self.table(sm.get("model"), name)}
+        self.default_agg_time[name] = (sm.get("defaults") or {}).get("agg_time_dimension")
         if sm.get("description"):
             model["description"] = sm["description"]
         if _meta(sm).get("owner"):
@@ -133,6 +158,9 @@ class _Builder:
                 item["expr"] = str(dim["expr"])
             if dim.get("description"):
                 item["description"] = dim["description"]
+            if item["type"] == "time":
+                grain = (dim.get("type_params") or {}).get("time_granularity")
+                self.time_dimension(model, item["name"], grain)
             model.setdefault("dimensions", []).append(item)
         for measure in sm.get("measures") or []:
             if self.measure(
@@ -141,6 +169,7 @@ class _Builder:
                 measure.get("agg", "sum"),
                 measure.get("expr"),
                 f"semantic_models.{name}",
+                measure.get("agg_time_dimension"),
             ) and measure.get("description"):
                 model["measures"][-1]["description"] = measure["description"]
         self.models.append(model)
@@ -227,6 +256,11 @@ class _Builder:
         name = sm.get("name") or model_yml["name"]
         where = f"models.{model_yml['name']}"
         model: dict[str, Any] = {"name": name, "table": self.table(None, model_yml["name"])}
+        self.default_agg_time[name] = (
+            model_yml.get("agg_time_dimension")
+            or sm.get("agg_time_dimension")
+            or (sm.get("defaults") or {}).get("agg_time_dimension")
+        )
         if model_yml.get("description"):
             model["description"] = model_yml["description"]
         for column in model_yml.get("columns") or []:
@@ -240,6 +274,9 @@ class _Builder:
                     item["expr"] = col
                 if column.get("description"):
                     item["description"] = column["description"]
+                if item["type"] == "time":
+                    grain = column.get("granularity") or dim.get("granularity")
+                    self.time_dimension(model, item["name"], grain)
                 model.setdefault("dimensions", []).append(item)
         if model_yml.get("primary_entity") and not any(
             e["type"] == "primary" for e in model.get("entities", [])
@@ -252,6 +289,10 @@ class _Builder:
             item = {"name": dim["name"], "type": _dim_type(dim.get("type"))}
             if dim.get("expr"):
                 item["expr"] = str(dim["expr"])
+            if item["type"] == "time":
+                params = dim.get("type_params") or {}
+                grain = dim.get("granularity") or params.get("time_granularity")
+                self.time_dimension(model, item["name"], grain)
             model.setdefault("dimensions", []).append(item)
         for entity in derived.get("entities") or []:
             self.entity(model, entity, where)
@@ -268,7 +309,12 @@ class _Builder:
         if metric.get("filter"):
             measure_name = f"{name}__base"
             if self.measure(
-                model, measure_name, metric.get("agg", "sum"), metric.get("expr"), where
+                model,
+                measure_name,
+                metric.get("agg", "sum"),
+                metric.get("expr"),
+                where,
+                metric.get("agg_time_dimension"),
             ):
                 self.metrics.append(
                     {
@@ -279,7 +325,14 @@ class _Builder:
                         **base,
                     }
                 )
-        elif self.measure(model, name, metric.get("agg", "sum"), metric.get("expr"), where):
+        elif self.measure(
+            model,
+            name,
+            metric.get("agg", "sum"),
+            metric.get("expr"),
+            where,
+            metric.get("agg_time_dimension"),
+        ):
             if metric.get("description"):
                 model["measures"][-1]["description"] = metric["description"]
 
@@ -452,7 +505,7 @@ class _Builder:
                     "days with data appear (MetricFlow uses a time spine)"
                 )
             elif parse_month_window(str(window)) is None:
-                # A window in months is skipped by `skip_invalid_cumulative` (DEC-59).
+                # A window in months is checked by `skip_invalid_cumulative` (DEC-69).
                 self.warnings.append(
                     f"metrics.{name}: rolling window `{window}`: not in days, weeks or months; "
                     "queries using the metric will be refused"
@@ -464,10 +517,11 @@ class _Builder:
         not, or a rolling window over a measure whose per-period values do not combine (`avg`,
         `count_distinct`), and the metrics that use them, each with a warning (DEC-32). The
         condition is the validator's own (``cumulative_agg_problem``), and for windows
-        ``combined_window_refusal``: a `count_distinct` window is valid in Cosmos (DEC-49) but
-        not imported until MetricFlow's numbers are checked against the engine's. A window in
-        months (DEC-59) is skipped too: MetricFlow subtracts the interval from each day of its
-        time spine, while the engine combines calendar months."""
+        ``combined_window_refusal``: a `count_distinct` (DEC-49) or `avg` (DEC-60) window is
+        valid in Cosmos but not imported until MetricFlow's numbers are checked against the
+        engine's. A window in
+        months (DEC-59) is imported only where MetricFlow reads the same calendar months
+        (``month_window_problem``, DEC-69)."""
         aggs = {m["name"]: m["agg"] for model in self.models for m in model.get("measures", [])}
         skipped: set[str] = set()
         for metric in self.metrics:
@@ -475,8 +529,10 @@ class _Builder:
                 continue
             agg = aggs[metric["measure"]]
             spec = CumulativeMetric.model_validate(metric)
-            if spec.window_months() is not None:
-                problem: str | None = MONTH_WINDOW_IMPORT_REFUSAL
+            months = spec.window_months()
+            if months is not None:
+                problem: str | None = window_agg_refusal(agg, in_months=True)
+                problem = problem or self.month_window_problem(metric, months)
             elif spec.window:
                 problem = combined_window_refusal(agg)
             else:
@@ -489,6 +545,32 @@ class _Builder:
                 skipped.add(metric["name"])
         kept = [m for m in self.metrics if m["name"] not in skipped]
         self.metrics = skip_dependents(kept, skipped, self.warnings, lambda m: f"metrics.{m}")
+
+    def month_window_problem(self, metric: dict[str, Any], months: int) -> str | None:
+        """Why MetricFlow's ``window: N month`` gives other numbers than the engine's calendar
+        months (DEC-59); None when it gives the same ones (DEC-69), with a warning on what still
+        differs. Over a time dimension with ``time_granularity: month``, MetricFlow joins its
+        time spine at month grain, so month M reads the months after M - N up to M: the
+        calendar months M - (N - 1) to M. Over a finer one, it computes the window on each day
+        of its time spine and reports a month by ``period_agg``."""
+        grain = self.time_grain(metric["measure"])
+        window = metric["window"]
+        if grain == "month":
+            self.warnings.append(
+                f"metrics.{metric['name']}: rolling window `{window}` over a time dimension "
+                f"with `time_granularity: month`: {_month_span(months)}, as in MetricFlow; "
+                "queried by month only, and only months with data appear (MetricFlow uses a "
+                "time spine)"
+            )
+            return None
+        found = f"`time_granularity: {grain}`" if grain else "no `time_granularity`"
+        return (
+            f"its time dimension has {found}, so MetricFlow computes `window: {window}` on "
+            "each day of its time spine (from the same day months back, month ends clamped) "
+            "and reports a month by `period_agg` (`first` by default: the window ending on the "
+            f"month's first day), while in Cosmos {_month_span(months)} (DEC-59); they match "
+            "only over an `agg_time_dimension` with `time_granularity: month` (DEC-69)"
+        )
 
     # -- filtros Jinja do MetricFlow -----------------------------------------
 
@@ -557,6 +639,13 @@ def import_dbt(path: str | Path, *, schema: str | None = None) -> ImportResult:
         {"version": 1, "semantic_models": builder.models, "metrics": builder.metrics}
     )
     return ImportResult(project, builder.warnings)
+
+
+def _month_span(months: int) -> str:
+    """What a Cosmos ``window: N months`` reads for month M (DEC-59)."""
+    if months == 1:
+        return "the value of month M is the calendar month M"
+    return f"the value of month M combines the calendar months M - {months - 1} to M"
 
 
 def _cosmos_offset(window: Any) -> str | None:

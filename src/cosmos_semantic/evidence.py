@@ -14,14 +14,16 @@ import hashlib
 import json
 import math
 import uuid
+from fractions import Fraction
 from functools import cached_property
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 import pyarrow as pa
 
-from cosmos_semantic.compiler import SemanticGraph
-from cosmos_semantic.expressions import REF_RE
+from cosmos_semantic.compiler import Issue, SemanticGraph
+from cosmos_semantic.errors import QueryError
+from cosmos_semantic.expressions import REF_RE, USER_RE
 from cosmos_semantic.ontology import Glossary, rule_logic, run_rule_tests
 from cosmos_semantic.planner import CompiledQuery, Principal, QueryRequest, QueryTrace
 from cosmos_semantic.spec import (
@@ -118,6 +120,7 @@ class EvidenceBuilder:
         data_source: str | None,
         table: pa.Table,
         query_id: str | None = None,
+        freshness: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         g = self.graph
         trace = compiled.trace
@@ -139,6 +142,23 @@ class EvidenceBuilder:
                 f"Only the rows where {kept} are returned (metric_filters, applied after "
                 "aggregation at the requested grain): a sum of the returned rows is not the "
                 "metric's total. A comparison with a NULL value keeps no row."
+            )
+            shifted = [m["name"] for m in metrics if m["time"] is not None]
+            if shifted:
+                # DEC-58: the filter removes output rows only, after the window or shift.
+                caveats.append(
+                    "The metric_filters apply after the running totals, rolling windows and "
+                    f"earlier periods of {', '.join(f'`{n}`' for n in shifted)} are computed: "
+                    "a row they remove still counts in the window or as the earlier period "
+                    "of the rows returned."
+                )
+        filled = trace.filled_periods
+        if filled:
+            caveats.append(
+                f"Every {filled['grain']} of `{filled['dimension']}` between the bounds of the "
+                "date filter is returned (fill_periods), periods with no facts included: count "
+                "metrics are 0 there and the other metrics null, and a ratio or derived metric "
+                "is computed from those values."
             )
         rules = []
         for name, uses in sorted(trace.rules.items()):
@@ -195,7 +215,7 @@ class EvidenceBuilder:
                     "rule": ref.name if ref.name in trace.rules else None,
                 }
             )
-        return {
+        envelope = {
             "query_id": query_id or new_query_id(),
             "generated_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
             "engine_version": engine_version(),
@@ -215,8 +235,13 @@ class EvidenceBuilder:
             "rules": rules,
             # Conditions on metric values (DEC-29), after the row filters and aggregation.
             "metric_filters": trace.metric_filters,
+            # Periods with no facts (DEC-72); absent without `fill_periods`.
+            **({"filled_periods": filled} if filled else {}),
             "policies": {
                 "row_filters": merge_row_filters(trace.row_filters),
+                # Row filters the caller's claims activate that this query does not touch
+                # (DEC-83): they do not restrict the numbers.
+                "row_filters_not_applied": row_filters_not_applied(g, principal, trace.row_filters),
                 "sensitive_data_blocked_for_agents": principal.is_agent,
             },
             "lineage": {
@@ -232,6 +257,42 @@ class EvidenceBuilder:
             },
             "caveats": caveats,
         }
+        for item in envelope["policies"]["row_filters_not_applied"]:
+            caveats.append(
+                f"row_filter_not_applied: the row filter `{item['model']}.{item['name']}` "
+                "does not restrict this answer, because the query does not read "
+                f"`{item['model']}` (a row filter applies only where its model takes part). "
+                f"Group or filter by a dimension of `{item['model']}` to apply it."
+            )
+        if freshness:
+            # Only when a model the answer reads declares `freshness` (DEC-64), so the other
+            # envelopes keep their shape.
+            entries = [freshness_entry(item, compiled.as_of) for item in freshness]
+            envelope["freshness"] = entries
+            warnings = [stale_warning(e) for e in entries if e["stale"]]
+            if warnings:
+                envelope["warnings"] = warnings
+            for entry in entries:
+                for item in entry.get("row_filters_not_applied", []):
+                    # DEC-91: the freshness query applies the model's own row filters only.
+                    caveats.append(
+                        f"The data_through of `{entry['model']}` is checked under its own row "
+                        f"filters only: `{item['model']}.{item['name']}`, which restricts this "
+                        "answer through a join, does not apply to it."
+                    )
+                if entry["stale"]:
+                    caveats.append(
+                        f"stale_data: `{entry['model']}` has rows through "
+                        f"{entry['data_through']}, {entry['age_days']} days before as_of "
+                        f"{compiled.as_of}, older than its freshness max_age of "
+                        f"{entry['max_age']}."
+                    )
+                elif entry.get("error"):
+                    caveats.append(
+                        f"The freshness of `{entry['model']}` could not be checked: "
+                        f"{entry['error']}."
+                    )
+        return envelope
 
     # -- definitions -----------------------------------------------------------
 
@@ -273,9 +334,10 @@ class EvidenceBuilder:
         ``kind`` is ``grain_to_date`` (``period`` null for a running total over all time),
         ``window`` (``window`` as written and its ``days``, or, for a window in months, null
         ``days`` and its ``months``, DEC-59; with ``from_facts`` true when the
-        window is recomputed from the facts of each window, as a distinct count is, DEC-49,
-        rather than combined from daily values) or ``offset`` (each input read at
-        an earlier period, through nested metrics too). ``time_dimension`` and ``query_grain``
+        window is recomputed from the facts of each window, as a distinct count is, DEC-49, and
+        an average is, DEC-60, rather than combined from daily values) or ``offset`` (each
+        input read at an earlier period, through nested metrics too). ``time_dimension`` and
+        ``query_grain``
         are the request's time dimension and its grain. ``filters_applied`` says when the
         request's ``filters`` and the row filters restrict the rows: ``before`` the running
         total, so a filter on the time dimension also leaves out the earlier periods it would
@@ -287,7 +349,9 @@ class EvidenceBuilder:
         and for an offset (DEC-54): they choose the output rows and each shifted input still
         reads the whole earlier period. Each is ``before`` only when ``trace`` (the query's)
         shows a filter on its time dimension whose shape the planner could not split. A running
-        total over all time stays ``before``.
+        total over all time stays ``before``. With ``metric_filters`` in the request,
+        ``metric_filters_applied`` is ``after`` (DEC-58): they remove output rows once the
+        window or shift is computed, so a row they remove still feeds the others.
         """
         g = self.graph
         metric = g.metrics.get(name) if name not in g.measure_owner else None
@@ -321,14 +385,19 @@ class EvidenceBuilder:
         ):
             split = trace.window_filters.get(name) if trace else None
             applied = "before" if split and split["before"] else "time_after"
-        return time | {
+        time |= {
             "time_dimension": request.dimensions[refs.index(ref)] if ref else None,
             "query_grain": ref.grain if ref else None,
             "filters_applied": applied,
         }
+        if request.metric_filters:
+            # DEC-58: metric filters keep output rows after the window or shift is computed.
+            time["metric_filters_applied"] = "after"
+        return time
 
     def _recomputed(self, metric: CumulativeMetric) -> bool:
-        """Whether a rolling window is recomputed from the facts of each window (DEC-49)."""
+        """Whether a rolling window is recomputed from the facts of each window: a distinct
+        count (DEC-49) or an average (DEC-60)."""
         owner = self.graph.measure_owner.get(metric.measure)
         if owner is None:
             return False
@@ -438,6 +507,12 @@ class EvidenceBuilder:
             if metric.window:
                 each = "month" if metric.window_months() is not None else "day"
                 if self._recomputed(metric):
+                    owner = g.measure_owner[metric.measure]
+                    if g.models[owner].measures[metric.measure].agg == "avg":
+                        # The window's sum over its count of non-null values (DEC-60), never an
+                        # average of daily averages.
+                        column = inner.removeprefix("AVG(").removesuffix(")")
+                        inner = f"SUM({column}) / COUNT({column})"
                     return f"{inner} recomputed over the {metric.window} ending on each {each}"
                 return f"{inner} over the {metric.window} ending on each {each}"
             period = metric.grain_to_date or "all time"
@@ -446,6 +521,129 @@ class EvidenceBuilder:
             running = {"min": "running minimum", "max": "running maximum"}.get(agg, "running total")
             return f"{running} of {inner} within each {period}"
         return name
+
+
+CONTRIBUTION_CAVEAT = (
+    "Each split adds up to the total change: a value present in one period only counts as "
+    "zero in the other, and values past the limit are summed into `other`."
+)
+# How far a split's sum may be from the change of the independent totals when the metric's
+# values are floats (summed in a different order by the database), relative to the larger of
+# the two periods' values. Integers must match exactly.
+CONTRIBUTION_REL_TOLERANCE = 1e-9
+
+
+def change_evidence(
+    grids: dict[str, dict[str, Any]],
+    totals_evidence: dict[str, dict[str, Any]],
+    *,
+    totals: dict[str, Fraction],
+    splits: dict[str, list[Fraction]],
+    integral: bool,
+) -> dict[str, Any]:
+    """The evidence of an `explain_change` answer (DEC-63): the envelopes of its four queries
+    (each a `query` envelope, replayable by its `query_id`): per period, the metric grouped by
+    the dimensions (``grids``) and the metric alone (``totals_evidence``, whose values are
+    ``totals``).
+
+    ``contributions_sum_to_total`` checks, for every dimension, that the contributions of all
+    its values (``splits``, exact) add up to the change of the independent totals: exactly for
+    integers, within ``CONTRIBUTION_REL_TOLERANCE`` of the larger period value for floats. A
+    mismatch is not refused: the check fails and a caveat names the dimensions."""
+    total_change = totals["after"] - totals["before"]
+    tolerance = 0.0 if integral else CONTRIBUTION_REL_TOLERANCE
+    allowed = Fraction(tolerance) * max(abs(totals["before"]), abs(totals["after"]))
+    by_dimension = {}
+    for dim, changes in splits.items():
+        summed = sum(changes, Fraction(0))
+        by_dimension[dim] = {
+            "sum": int(summed) if integral else float(summed),
+            "passed": abs(summed - total_change) <= allowed,
+        }
+    passed = all(d["passed"] for d in by_dimension.values())
+    queries = {
+        "before": grids["before"],
+        "after": grids["after"],
+        "before_total": totals_evidence["before"],
+        "after_total": totals_evidence["after"],
+    }
+    caveats = [CONTRIBUTION_CAVEAT]
+    for envelope in queries.values():
+        caveats += [c for c in envelope["caveats"] if c not in caveats]
+    if not passed:
+        failed = ", ".join(f"`{d}`" for d, c in by_dimension.items() if not c["passed"])
+        caveats.append(
+            f"The contributions of {failed} do not add up to the change of the periods' "
+            "totals; the split does not fully explain the change."
+        )
+    first = grids["before"]
+    warnings: list[dict[str, Any]] = []
+    for envelope in queries.values():
+        warnings += [w for w in envelope.get("warnings", []) if w not in warnings]
+    out = {
+        "query_ids": {side: envelope["query_id"] for side, envelope in queries.items()},
+        "model_hash": first["model_hash"],
+        "as_of": first["as_of"],
+        "rules_as_of": first["rules_as_of"],
+        "data_source": first["data_source"],
+        "metric": first["metrics"][0],
+        "rules": first["rules"],
+        "policies": first["policies"],
+        "checks": {
+            "contributions_sum_to_total": passed,
+            "contributions": {
+                "total_change": int(total_change) if integral else float(total_change),
+                "relative_tolerance": tolerance,
+                "by_dimension": by_dimension,
+            },
+        },
+        "queries": queries,
+        "caveats": caveats,
+    }
+    if warnings:
+        # The `stale_data` warnings of the four queries (DEC-64), each listed once.
+        out["warnings"] = warnings
+    return out
+
+
+def freshness_entry(item: dict[str, Any], as_of: dt.date | None) -> dict[str, Any]:
+    """A model's freshness in the evidence (DEC-64): ``data_through`` (the latest local day
+    with rows of the model under its own row filters for the caller, ISO date), ``age_days``
+    (days from it to ``as_of``) and ``stale`` (``age_days`` above ``max_age``). Both are null
+    when no row passes those filters or the freshness query failed (``error``). The query
+    reads no day after ``as_of``; a later ``data_through`` is reported as an error rather
+    than as a negative age."""
+    item = dict(item)
+    through = item.get("data_through")
+    age = None
+    if through is not None and as_of is not None:
+        age = (as_of - dt.date.fromisoformat(through)).days
+        if age < 0:
+            item["error"] = f"data_through {through} is after as_of {as_of}"
+            through = age = None
+    entry = {
+        "model": item["model"],
+        "time_dimension": item["time_dimension"],
+        "max_age": item["max_age"],
+        "data_through": through,
+        "age_days": age,
+        "stale": None if age is None else age > item["max_age_days"],
+    }
+    for key in ("error", "sql", "row_filters_not_applied"):
+        if key in item:
+            entry[key] = item[key]
+    return entry
+
+
+def stale_warning(entry: dict[str, Any]) -> dict[str, Any]:
+    """The ``stale_data`` warning of a stale model, as a code with parameters (DEC-64)."""
+    return {
+        "code": "stale_data",
+        "model": entry["model"],
+        "data_through": entry["data_through"],
+        "age_days": entry["age_days"],
+        "max_age": entry["max_age"],
+    }
 
 
 def merge_row_filters(applied: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -459,6 +657,88 @@ def merge_row_filters(applied: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if item["applied_in"] not in entry["applied_in"]:
             entry["applied_in"].append(item["applied_in"])
     return list(merged.values())
+
+
+def row_filters_not_applied(
+    graph: SemanticGraph, principal: Principal, applied: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The row filters that ``principal``'s claims activate but that a query did not apply
+    (DEC-83), because their model takes no part in it: ``{"model", "name", "user_fields"}``
+    as in ``policies.row_filters``, in model order. A filter is activated when it reads at
+    least one `$user` field and the caller has a value for every field it reads, so the list
+    names only the caller's own restrictions, with the caller's own values: never a filter on
+    a claim the caller does not carry, a filter without `$user` fields, or a filter's text."""
+    done = {(item["model"], item["name"]) for item in applied}
+    out = []
+    for model, node in graph.models.items():
+        for row_filter in node.spec.row_filters:
+            fields = list(dict.fromkeys(USER_RE.findall(row_filter.filter)))
+            if not fields or (model, row_filter.name) in done:
+                continue
+            if any(principal.user.get(f) is None for f in fields):
+                continue
+            out.append(
+                {
+                    "model": model,
+                    "name": row_filter.name,
+                    "user_fields": {f: principal.user[f] for f in fields},
+                }
+            )
+    return out
+
+
+def row_filter_gaps(graph: SemanticGraph) -> list[Issue]:
+    """Warnings for `cosmos validate` (DEC-83): a model with measures joins a model with row
+    filters, and no row filter of its own brings that model into its queries. A query on it
+    that does not group or filter by the joined model is then not restricted by those filters,
+    since a row filter applies only where its model takes part. The fix is to declare the
+    filter on the model with measures, referencing the joined model's dimensions."""
+    issues = []
+    for name, node in graph.models.items():
+        if not node.measures:
+            continue
+        covered = _joined_by_own_filters(graph, name)
+        for target in sorted(graph.reachable(name) - covered):
+            filters = graph.models[target].spec.row_filters
+            if not filters:
+                continue
+            names = ", ".join(f"`{f.name}`" for f in filters)
+            example = REF_RE.sub(
+                lambda m, t=target: m.group(0) if "." in m.group(1) else f"{{{t}.{m.group(1)}}}",
+                filters[0].filter,
+            )
+            issues.append(
+                Issue(
+                    "warning",
+                    f"semantic_models.{name}",
+                    f"joins `{target}`, whose row filters ({names}) apply only when a query "
+                    f"reads `{target}`: a query on `{name}` that does not group or filter by "
+                    f"`{target}` is not restricted by them. To restrict `{name}` too, declare "
+                    f'the filter on `{name}` with `{target}` references, such as `filter: "'
+                    f'{example}"` (see docs/architecture.md)',
+                )
+            )
+    return issues
+
+
+def _joined_by_own_filters(graph: SemanticGraph, base: str) -> set[str]:
+    """``base`` and the models a query on it alone joins because of row filters: those its
+    own row filters reference, and so on through theirs, as the planner adds them."""
+    covered, pending = {base}, [base]
+    while pending:
+        model = pending.pop()
+        for row_filter in graph.models[model].spec.row_filters:
+            for ref in REF_RE.findall(row_filter.filter):
+                try:
+                    target = graph.resolve_dimension(ref, context=model).model
+                    path = graph.join_path(base, target)
+                except QueryError:
+                    continue
+                for edge in path:
+                    if edge.target not in covered:
+                        covered.add(edge.target)
+                        pending.append(edge.target)
+    return covered
 
 
 def new_query_id() -> str:

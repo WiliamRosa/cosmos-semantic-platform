@@ -8,7 +8,9 @@ source cannot run before the tree is printed in that source's dialect:
   ISO week, starting on Monday). Every grain returns a timestamp, as on the other sources.
 - **Oracle:** no ``IS [NOT] DISTINCT FROM`` (``DECODE`` treats two NULLs as equal), no
   ``DATE_ADD`` (interval functions instead) and no ``GROUP BY`` by position unless a session
-  parameter is set (the positions are expanded instead).
+  parameter is set (the positions are expanded instead). A time dimension reached through a
+  one-to-many bridge is truncated again where the aggregate reads it (``bridged_time``,
+  DEC-67).
 - **BigQuery:** ``WEEK`` truncates to Sunday, so weeks use ``ISOWEEK`` (Monday), as on the
   other sources. A time without a time zone is a ``DATETIME`` there (SQLGlot writes it for
   ``TIMESTAMP``), and ``TIMESTAMP_TRUNC`` and ``DATE_ADD`` accept it.
@@ -22,6 +24,9 @@ source cannot run before the tree is printed in that source's dialect:
   ``DATE_ADD`` and a date that gets hours, minutes or seconds is read as a ``TIMESTAMP`` first.
 - **Date arithmetic:** ``add_days`` and ``shift`` build one ``DATE_ADD`` node that SQLGlot prints
   per dialect; Oracle gets ``+ NUMTODSINTERVAL``/``NUMTOYMINTERVAL`` here.
+- **Period series (DEC-72):** ``digits`` and ``period_series`` build the periods of a
+  ``fill_periods`` request from a cross join of ten digits and one ``DATE_ADD``, the same tree on
+  every dialect; Oracle's digits select ``FROM DUAL``.
 """
 
 from __future__ import annotations
@@ -93,6 +98,24 @@ def civil_time(value: exp.Expression, dialect: str) -> exp.Expression:
     if dialect != "bigquery":
         return value
     return exp.Datetime(this=value, expression=exp.Literal.string("UTC"))
+
+
+def bridged_time(column: exp.Expression, grain: str | None, dialect: str) -> exp.Expression:
+    """The aggregate's value of a time dimension that a one-to-many bridge already truncated.
+
+    Oracle 23ai rejected order revenue by ``payments.paid_at__day`` with a rolling window and a
+    customer filter with ORA-00979 on the bridge's column (``bridge.payments__paid_at__day``),
+    although the aggregate selects and groups by exactly that column and runs on its own
+    (DEC-67). A diagnostic run on Oracle (DEC-78) showed that grouping the aggregate by an
+    expression over the column, the same truncation again, runs and gives the same numbers;
+    renaming the column, reading the aggregate once, materializing it and ``ROWNUM`` fences on
+    the bridge and the aggregate did not. Truncating a truncated value changes nothing, and no
+    hint is needed (Autonomous Data Warehouse ignores hints by default). Every other dialect,
+    and a dimension without a grain, gets ``column`` unchanged, so its SQL (and ``sql_hash``)
+    does not change."""
+    if dialect != "oracle" or not grain:
+        return column
+    return trunc(column, grain, dialect)
 
 
 def add_days(value: exp.Expression, days: int) -> exp.Expression:
@@ -255,3 +278,61 @@ def _expand_group_positions(select: exp.Select) -> None:
         else:
             expanded.append(item)
     group.set("expressions", expanded)
+
+
+# -- Periods with no facts (DEC-72) ------------------------------------------------------------
+
+# The most digits of the period series: 10**5 candidate periods, more than ``fill_periods``
+# accepts (the planner refuses a range of more than 10,000 periods before any SQL is built).
+MAX_SERIES_DIGITS = 5
+# Each grain of the series: the unit ``DATE_ADD`` moves by and how many of it make a period.
+_SERIES_STEPS = {"day": ("DAY", 1), "week": ("DAY", 7), "month": ("MONTH", 1)}
+
+
+def digits(dialect: str) -> exp.Query:
+    """The ten digits 0 to 9 as rows of one column, ``digit``: ``SELECT 0 AS digit UNION ALL
+    ...``. Each copy of it in a cross join multiplies the series by ten, so the series needs no
+    recursion (SQL Server stops a recursive CTE at 100 levels unless the whole statement ends
+    with ``OPTION (MAXRECURSION 0)``), no ``generate_series`` (PostgreSQL and DuckDB only) and
+    no table of the source. Oracle before 23ai needs a ``FROM`` in every ``SELECT``: ``DUAL``.
+    """
+    parts = []
+    for value in range(10):
+        part = exp.select(exp.Literal.number(value).as_("digit"))
+        if dialect == "oracle":
+            part = part.from_("DUAL")
+        parts.append(part)
+    query: exp.Query = parts[0]
+    for part in parts[1:]:
+        query = exp.union(query, part, distinct=False)
+    return query
+
+
+def period_series(
+    start: exp.Expression, grain: str, places: int, source: str, alias: str
+) -> exp.Select:
+    """The periods ``start``, ``start + 1 grain``, ... ``start + (10**places - 1) grains`` as
+    the column ``alias``. The ``source`` CTE (``digits``) cross joined ``places`` times gives
+    the numbers 0 to 10**places - 1, and each number moves ``start``, a period start, by that
+    many periods with one ``DATE_ADD`` node, which SQLGlot prints in every dialect and ``adapt``
+    rewrites for Oracle, as ``shift`` does. A week is 7 days from the Monday ``trunc`` gives; a
+    month is added to the first day of a month, so no database clamps a day the month lacks."""
+    if not 1 <= places <= MAX_SERIES_DIGITS:
+        raise ValueError(f"places must be between 1 and {MAX_SERIES_DIGITS}")
+    tables = [f"cosmos_d{i}" for i in range(places)]
+    number: exp.Expression = exp.column("digit", table=tables[0])
+    for i, table in enumerate(tables[1:], start=1):
+        number = exp.Add(
+            this=number,
+            expression=exp.Mul(
+                this=exp.column("digit", table=table), expression=exp.Literal.number(10**i)
+            ),
+        )
+    unit, length = _SERIES_STEPS[grain]
+    if length != 1:
+        number = exp.Mul(this=exp.Paren(this=number), expression=exp.Literal.number(length))
+    period = exp.DateAdd(this=start, expression=number, unit=exp.Var(this=unit))
+    select = exp.select(period.as_(alias)).from_(exp.to_table(source).as_(tables[0]))
+    for table in tables[1:]:
+        select = select.join(exp.to_table(source).as_(table), join_type="cross")
+    return select

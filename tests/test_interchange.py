@@ -965,7 +965,7 @@ def test_ossie_export_same_numbers(graph, tmp_path, source, request):
     other = compile_project(back.project)
     resolver = _glossary_resolver(other)
     assert {"R17", "R18", "A22", "A24"} <= {c.id for c in REFERENCE}
-    assert len(REFERENCE) == 84
+    assert len(REFERENCE) == 94
     for case in REFERENCE:
         result = run_case(case, other, connector, resolver=resolver)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -1421,7 +1421,7 @@ def test_cube_export_same_numbers(graph, tmp_path, source, request):
     assert {"A08", "A09", "A29", "A30", "A34"} <= {c.id for c in cases}
     assert {"A35", "A36", "A37", "A49", "A50", "A51"} <= {c.id for c in cases}
     assert {"A66", "A67", "A68", "A69"} <= {c.id for c in cases}
-    assert len(cases) == 47
+    assert len(cases) == 55
     for case in cases:
         result = run_case(case, other, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -1433,10 +1433,104 @@ def test_cube_export_same_numbers(graph, tmp_path, source, request):
     # re-imported model too; A33 is the 30-day window of customers by segment.
     assert {"R17", "R18", "A08", "A09", "A32", "A33", "A39", "A40", "A41"} <= {c.id for c in cases}
     assert "A38" in {c.id for c in cases}
-    assert len(cases) == 72
+    assert len(cases) == 82
     for case in cases:
         result = run_case(case, governed, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
+
+
+CUBE_LABELS = {
+    "completed_revenue": "Completed revenue",
+    "average_order_value": "Average order value",
+    "net_revenue": "Net revenue",
+    "revenue_year_to_date": "Revenue, year to date",
+    "revenue_rolling_7_days": "Revenue, last 7 days",
+    "revenue_prev_month": "Revenue, previous month",
+    "gross_revenue": "Gross revenue",
+}
+
+
+def _labelled(project: Project) -> Project:
+    """The example with a data source (one for all, since the planner refuses metrics of two
+    in one query), metric labels and a simple metric without a filter,
+    which the Cube export writes as a plain measure with a `title`."""
+    data = project.model_dump(mode="json")
+    for model in data["semantic_models"]:
+        model["data_source"] = "warehouse"
+    data["metrics"].append(
+        {
+            "name": "gross_revenue",
+            "type": "simple",
+            "measure": "revenue",
+            "owner": "controllership",
+            "description": "Gross revenue of every order",
+        }
+    )
+    for metric in data["metrics"]:
+        if metric["name"] in CUBE_LABELS:
+            metric["label"] = CUBE_LABELS[metric["name"]]
+    return Project.model_validate(data)
+
+
+def test_cube_round_trip_keeps_labels_owners_and_data_source(graph, tmp_path, duckdb_connector):
+    """DEC-74: `cosmos import cube` reads back the `title`, `description`, `meta.owner` and
+    `data_source` the export writes, and the round-tripped model answers the same numbers."""
+    project = _labelled(graph.project)
+    exported, back = _cube_round_trip(project, tmp_path, allow_metric_loss=True)
+    cubes = {c["name"]: c for c in yaml.safe_load(exported.text)["cubes"]}
+    gross = next(m for m in cubes["orders"]["measures"] if m["name"] == "gross_revenue")
+    assert gross == {
+        "name": "gross_revenue",
+        "type": "sum",
+        "sql": "{CUBE}.amount",
+        "title": "Gross revenue",
+        "description": "Gross revenue of every order",
+        "meta": {"owner": "controllership"},
+    }
+    # Models keep their owner and data source.
+    native = {m.name: m for m in project.semantic_models}
+    for model in back.project.semantic_models:
+        assert (model.owner, model.data_source) == (
+            native[model.name].owner,
+            native[model.name].data_source,
+        ), model.name
+    assert {m.name: m.owner for m in back.project.semantic_models}["customers"] == (
+        "digital-commerce"
+    )
+    # Every exported metric keeps its label, description and owner.
+    before = {m.name: m for m in project.metrics}
+    after = {m.name: m for m in back.project.metrics}
+    assert set(before) - set(after) == set(CUBE_LOST)
+    for name, metric in after.items():
+        assert (metric.label, metric.description, metric.owner) == (
+            before[name].label,
+            before[name].description,
+            before[name].owner,
+        ), name
+    assert {n: after[n].label for n in CUBE_LABELS} == CUBE_LABELS
+    # The plain measure with a title is a simple metric over a `__base` measure.
+    assert (after["gross_revenue"].type, after["gross_revenue"].measure) == (
+        "simple",
+        "gross_revenue__base",
+    )
+    assert after["gross_revenue"].filter is None
+    # The metadata changes no number: the reference queries and the new metric agree.
+    other = compile_project(
+        Project.model_validate(_without_policies(back.project.model_dump(mode="json")))
+    )
+    cases = _cube_cases(project, policies=False, lost=CUBE_LOST)
+    assert len(cases) == 55
+    for case in cases:
+        result = run_case(case, other, duckdb_connector)
+        assert result.status == "pass", f"{case.id}: {result.detail}"
+    native_graph = compile_project(
+        Project.model_validate(_without_policies(project.model_dump(mode="json")))
+    )
+    for request in (
+        QueryRequest(metrics=["gross_revenue", "revenue"], dimensions=["orders.status"]),
+        QueryRequest(metrics=["gross_revenue"], dimensions=["customers.region"]),
+    ):
+        same(rows(native_graph, duckdb_connector, request), rows(other, duckdb_connector, request))
 
 
 # Row filters with an exact Cube access_policy equivalent: AND and OR groups, IN, $user on
@@ -2088,7 +2182,13 @@ def test_cube_export_trailing_same_numbers(graph, tmp_path, source, request):
         ({"trailing": "2 week", "offset": "start"}, "sum", None, "does not end on the row's day"),
         ({"trailing": "7 day", "offset": "start"}, "sum", None, "does not end on the row's day"),
         ({"trailing": "7 day", "leading": "1 day"}, "sum", None, "does not end on the row's day"),
-        ({"trailing": "7 day"}, "avg", None, "of type `avg` cannot be combined"),
+        (
+            {"trailing": "7 day"},
+            "avg",
+            None,
+            "of type `avg` is recomputed from the facts of each window in Cosmos "
+            "(DEC-60), and the Cube import does not carry it",
+        ),
         (
             {"trailing": "7 day"},
             "count_distinct",
@@ -2096,16 +2196,94 @@ def test_cube_export_trailing_same_numbers(graph, tmp_path, source, request):
             "of type `count_distinct` is recomputed from the facts of each window in Cosmos "
             "(DEC-49), and the Cube import does not carry it",
         ),
-        # A window in months is skipped (DEC-59): the engine combines calendar months, and the
-        # import is not checked against Cube's numbers.
-        ({"trailing": "1 month"}, "sum", None, "a rolling window in months is computed by"),
-        ({"trailing": "3 month"}, "sum", None, "a rolling window in months is computed by"),
+        # A window in months (DEC-69): from the bucket's first instant, `leading: 1 month` and
+        # `trailing: N - 1 month` read the calendar months M - (N - 1) to M, the engine's
+        # `window: N months` (DEC-59). From its last instant (`offset: end`), Cube clamps the
+        # day (April 30 minus 3 months is January 30), so those windows are skipped.
+        ({"leading": "1 month", "offset": "start"}, "sum", {"window": "1 month"}, "read as"),
+        (
+            {"trailing": "2 month", "leading": "1 month", "offset": "start"},
+            "max",
+            {"window": "3 months"},
+            "read as `window: 3 months`, the calendar months M - (N - 1) to M",
+        ),
+        (
+            {"type": "fixed", "trailing": "11 months", "leading": "1 month", "offset": "start"},
+            "count",
+            {"window": "12 months"},
+            "read as `window: 12 months`",
+        ),
+        (
+            {"trailing": "1 month"},
+            "sum",
+            None,
+            "a trailing window in months: Cube subtracts `1 month` from the last instant of "
+            "each month bucket, clamping the day, so where month M - 1 has more days than month "
+            "M the window also reads its last days (30 April minus 3 months is 30 January), "
+            "while Cosmos combines the calendar months M - (N - 1) to M (DEC-59); written as "
+            "`leading: 1 month, offset: start`, it reads whole months and is imported; measure "
+            "skipped",
+        ),
+        (
+            {"trailing": "3 month", "offset": "end"},
+            "sum",
+            None,
+            "written as `trailing: 2 month, leading: 1 month, offset: start`",
+        ),
         (
             {"trailing": "3 month", "offset": "start"},
             "count",
             None,
-            "a rolling window in months is computed by",
+            "the window does not cover the calendar months ending with the row's month",
         ),
+        (
+            {"trailing": "2 month", "leading": "1 month"},
+            "sum",
+            None,
+            "the window does not cover the calendar months ending with the row's month",
+        ),
+        (
+            {"trailing": "1 month", "leading": "2 month", "offset": "start"},
+            "sum",
+            None,
+            "the window does not cover the calendar months ending with the row's month",
+        ),
+        (
+            {"trailing": "2 month", "leading": "1 month", "offset": "start"},
+            "count_distinct",
+            None,
+            "a rolling window in months over a `count_distinct` measure is not supported",
+        ),
+        (
+            {"trailing": "2 month", "leading": "1 month", "offset": "start"},
+            "avg",
+            None,
+            "a rolling window in months over a `avg` measure is not supported",
+        ),
+        # Another window type with a month interval is skipped, never read as written.
+        (
+            {"type": "rolling", "trailing": "2 month", "leading": "1 month", "offset": "start"},
+            "sum",
+            None,
+            "a trailing window in months: a window of `type: rolling` is not supported (only "
+            "`fixed` or `to_date`); measure skipped",
+        ),
+        # Without a trailing month interval, `leading: 1 month` is skipped (it used to be kept
+        # as `window: unbounded`, refused at query time).
+        (
+            {"trailing": "unbounded", "leading": "1 month"},
+            "sum",
+            None,
+            "the window does not cover the calendar months ending with the row's month",
+        ),
+        # Whitespace and case in the intervals do not change the window.
+        (
+            {"trailing": " 2 MONTH", "leading": "1 months ", "offset": "start"},
+            "sum",
+            {"window": "3 months"},
+            "read as `window: 3 months`",
+        ),
+        ({"leading": " 1 Month ", "offset": "start"}, "count", {"window": "1 month"}, "read as"),
         (
             {"trailing": "1 year"},
             "sum",
@@ -2117,9 +2295,9 @@ def test_cube_export_trailing_same_numbers(graph, tmp_path, source, request):
 def test_cube_import_trailing_windows(tmp_path, window, kind, metric, warning):
     """A trailing window in days ending at the bucket's end, over a measure whose daily values
     combine, is a Cosmos window in days and validates; one that does not end on the row's day,
-    or over an `avg` measure, is skipped with its base measure, as is one over a
-    `count_distinct` measure until Cube's numbers are checked against the engine's (DEC-49);
-    other units stay refused at query time."""
+    is skipped with its base measure, as is one over a `count_distinct` (DEC-49) or `avg`
+    (DEC-60) measure until Cube's numbers are checked against the engine's; other units stay
+    refused at query time."""
     doc = {
         "cubes": [
             {
@@ -2535,18 +2713,25 @@ def test_cube_import_time_shifts(graph, duckdb_connector, tmp_path):
         )
 
 
-@pytest.mark.parametrize("window", ["1 month", "3 months"])
-def test_dbt_import_skips_a_window_in_months(tmp_path, window):
-    """MetricFlow's `window: N month` subtracts the interval from each day of its time spine;
-    the engine combines calendar months (DEC-59). The import skips it, with the metrics that
-    use it, as it skips a distinct-count window (DEC-49), so no metric changes meaning."""
+@pytest.mark.parametrize("window", ["1 month", "3 months", " 1 MONTH", "3 Months "])
+@pytest.mark.parametrize("grain", ["day", None, "month"])
+def test_dbt_import_window_in_months(tmp_path, window, grain):
+    """MetricFlow's `window: N month` over a time dimension with `time_granularity: month` joins
+    its time spine at month grain, so month M reads the calendar months M - (N - 1) to M, the
+    engine's window (DEC-59): it is imported (DEC-69). Over a finer time dimension, MetricFlow
+    computes the window on each day and reports a month by `period_agg`: the import skips it,
+    with the metrics that use it, so no metric changes meaning."""
+    dim: dict = {"name": "ordered_at", "type": "time"}
+    if grain:
+        dim["type_params"] = {"time_granularity": grain}
     doc = {
         "semantic_models": [
             {
                 "name": "orders",
                 "model": "ref('orders')",
+                "defaults": {"agg_time_dimension": "ordered_at"},
                 "entities": [{"name": "order", "type": "primary", "expr": "order_id"}],
-                "dimensions": [{"name": "ordered_at", "type": "time"}],
+                "dimensions": [dim, {"name": "status", "type": "categorical"}],
                 "measures": [{"name": "revenue", "agg": "sum", "expr": "amount"}],
             }
         ],
@@ -2556,15 +2741,7 @@ def test_dbt_import_skips_a_window_in_months(tmp_path, window):
                 "type": "cumulative",
                 "type_params": {
                     "measure": "revenue",
-                    "cumulative_type_params": {"window": window},
-                },
-            },
-            {
-                "name": "revenue_7d",
-                "type": "cumulative",
-                "type_params": {
-                    "measure": "revenue",
-                    "cumulative_type_params": {"window": "7 days"},
+                    "cumulative_type_params": {"window": window, "period_agg": "first"},
                 },
             },
             {
@@ -2577,16 +2754,209 @@ def test_dbt_import_skips_a_window_in_months(tmp_path, window):
     path = tmp_path / "semantic_models.yml"
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     result = import_model("dbt", path, schema="public")
-    assert {m.name for m in result.project.metrics} == {"revenue_7d"}
+    joined = "\n".join(result.warnings)
+    months = int(window.split()[0])
+    span = (
+        "the value of month M is the calendar month M"
+        if months == 1
+        else "the value of month M combines the calendar months M - 2 to M"
+    )
+    if grain == "month":
+        assert {m.name for m in result.project.metrics} == {"revenue_1m", "revenue_1m_doubled"}
+        metric = next(m for m in result.project.metrics if m.name == "revenue_1m")
+        assert metric.window_months() == months
+        assert (
+            f"metrics.revenue_1m: rolling window `{window}` over a time dimension with "
+            f"`time_granularity: month`: {span}, as in MetricFlow; queried by month only, and "
+            "only months with data appear (MetricFlow uses a time spine)"
+        ) in joined
+    else:
+        assert {m.name for m in result.project.metrics} == set()
+        found = f"`time_granularity: {grain}`" if grain else "no `time_granularity`"
+        assert (
+            f"metrics.revenue_1m: over measure `revenue`: its time dimension has {found}, so "
+            f"MetricFlow computes `window: {window}` on each day of its time spine (from the "
+            "same day months back, month ends clamped) and reports a month by `period_agg` "
+            "(`first` by default: the window ending on the month's first day), while in Cosmos "
+            f"{span} (DEC-59); they match only over an `agg_time_dimension` with "
+            "`time_granularity: month` (DEC-69); metric skipped"
+        ) in joined
+        assert "metrics.revenue_1m_doubled: depends on `revenue_1m`" in joined
+    compile_project(result.project)  # validates
+
+
+def test_dbt_import_window_in_months_reads_the_agg_time_dimension(tmp_path):
+    """The granularity is the measure's `agg_time_dimension`'s, in the latest spec too: a
+    measure over a day-grained time dimension is skipped next to one over a month-grained
+    one, and a distinct count in months is refused as the engine refuses it."""
+    doc = {
+        "models": [
+            {
+                "name": "orders",
+                "semantic_model": {"enabled": True},
+                "agg_time_dimension": "ordered_month",
+                "columns": [
+                    {"name": "order_id", "entity": {"name": "order", "type": "primary"}},
+                    {
+                        "name": "ordered_month",
+                        "granularity": "month",
+                        "dimension": {"type": "time"},
+                    },
+                    {"name": "ordered_at", "granularity": "day", "dimension": {"type": "time"}},
+                ],
+                "metrics": [
+                    {"name": "revenue", "type": "simple", "agg": "sum", "expr": "amount"},
+                    {
+                        "name": "daily_revenue",
+                        "type": "simple",
+                        "agg": "sum",
+                        "expr": "amount",
+                        "agg_time_dimension": "ordered_at",
+                    },
+                    {"name": "buyers", "type": "simple", "agg": "count_distinct", "expr": "c"},
+                ],
+            }
+        ],
+        "metrics": [
+            {
+                "name": "revenue_3m",
+                "type": "cumulative",
+                "input_metric": "revenue",
+                "window": "3 months",
+            },
+            {
+                "name": "daily_revenue_3m",
+                "type": "cumulative",
+                "input_metric": "daily_revenue",
+                "window": "3 months",
+            },
+            {
+                "name": "buyers_3m",
+                "type": "cumulative",
+                "input_metric": "buyers",
+                "window": "3 months",
+            },
+        ],
+    }
+    path = tmp_path / "orders.yml"
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    result = import_model("dbt", path, schema="public")
+    cumulative = {m.name for m in result.project.metrics if m.type == "cumulative"}
+    assert cumulative == {"revenue_3m"}
     joined = "\n".join(result.warnings)
     assert (
-        "metrics.revenue_1m: over measure `revenue`: a rolling window in months is computed by "
-        "calendar months in Cosmos since DEC-59, and the import is not checked against the "
-        "source tool's numbers; metric skipped"
+        "metrics.daily_revenue_3m: over measure `daily_revenue`: its time dimension has "
+        "`time_granularity: day`"
     ) in joined
-    assert "metrics.revenue_1m_doubled: depends on `revenue_1m`" in joined
-    assert "only windows in days or weeks" not in joined
+    assert (
+        "metrics.buyers_3m: over measure `buyers`: a rolling window in months over a "
+        "`count_distinct` measure is not supported"
+    ) in joined
     compile_project(result.project)  # validates
+
+
+# The orders of the e-commerce example with its two month windows, as each tool writes the
+# window that reads the calendar months M - (N - 1) to M (DEC-69).
+DBT_MONTH_WINDOWS = {
+    "semantic_models": [
+        {
+            "name": "orders",
+            "model": "ref('orders')",
+            "defaults": {"agg_time_dimension": "ordered_at"},
+            "entities": [{"name": "order", "type": "primary", "expr": "order_id"}],
+            "dimensions": [
+                {
+                    "name": "ordered_at",
+                    "type": "time",
+                    "type_params": {"time_granularity": "month"},
+                },
+                {"name": "status", "type": "categorical"},
+            ],
+            "measures": [
+                {"name": "revenue", "agg": "sum", "expr": "amount"},
+                {"name": "order_count", "agg": "count", "expr": "1"},
+            ],
+        }
+    ],
+    "metrics": [
+        {
+            "name": name,
+            "type": "cumulative",
+            "type_params": {"measure": measure, "cumulative_type_params": {"window": window}},
+        }
+        for name, measure, window in (
+            ("revenue_rolling_3_months", "revenue", "3 month"),
+            ("order_count_rolling_12_months", "order_count", "12 month"),
+        )
+    ],
+}
+CUBE_MONTH_WINDOWS = {
+    "cubes": [
+        {
+            "name": "orders",
+            "sql_table": "public.orders",
+            "dimensions": [
+                {
+                    "name": "order_id",
+                    "sql": "{CUBE}.order_id",
+                    "type": "string",
+                    "primary_key": True,
+                },
+                {"name": "ordered_at", "sql": "{CUBE}.ordered_at", "type": "time"},
+                {"name": "status", "sql": "{CUBE}.status", "type": "string"},
+            ],
+            "measures": [
+                {"name": "revenue", "type": "sum", "sql": "{CUBE}.amount"},
+                {"name": "order_count", "type": "count"},
+                {
+                    "name": "revenue_rolling_3_months",
+                    "type": "sum",
+                    "sql": "{CUBE}.amount",
+                    "rolling_window": {
+                        "trailing": "2 month",
+                        "leading": "1 month",
+                        "offset": "start",
+                    },
+                },
+                {
+                    "name": "order_count_rolling_12_months",
+                    "type": "count",
+                    "rolling_window": {
+                        "trailing": "11 month",
+                        "leading": "1 month",
+                        "offset": "start",
+                    },
+                },
+            ],
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize("source", SOURCES)
+@pytest.mark.parametrize(
+    ("kind", "doc"), [("dbt", DBT_MONTH_WINDOWS), ("cube", CUBE_MONTH_WINDOWS)]
+)
+def test_imported_month_windows_answer_the_reference_queries(tmp_path, kind, doc, source, request):
+    """A dbt `window: N month` over a month-grained time dimension and a Cube window of whole
+    months, imported (DEC-69), answer the month-window reference queries A76 (trailing 3
+    months across a year boundary) and A77 (last 12 months by status, across a month without
+    orders) with the hand-written SQL's numbers, on every database available."""
+    connector = request.getfixturevalue(source)
+    path = tmp_path / ("semantic_models.yml" if kind == "dbt" else "model.yml")
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    graph, warnings = imported(kind, path, **({"schema": "public"} if kind == "dbt" else {}))
+    windows = {m.name: m.window_months() for m in graph.project.metrics if m.type == "cumulative"}
+    assert windows == {
+        "revenue_rolling_3_months": 3,
+        "order_count_rolling_12_months": 12,
+    }
+    assert not [w for w in warnings if "skipped" in w], warnings
+    cases = [c for c in REFERENCE if c.id in ("A76", "A77")]
+    assert len(cases) == 2
+    for case in cases:
+        result = run_case(case, graph, connector)
+        assert result.status == "pass", f"{case.id}: {result.detail}"
 
 
 @pytest.mark.parametrize("spec", ["legacy", "latest"])
@@ -3100,17 +3470,18 @@ def test_dbt_export_same_numbers(graph, tmp_path, source, request):
         c.id for c in cases
     }
     assert {"A66", "A67", "A68", "A69"} <= {c.id for c in cases}
-    assert len(cases) == 47
+    assert len(cases) == 55
     for case in cases:
         result = run_case(case, other, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
     # With the original policies put back, the queries that read the user pass too, and the
     # running totals are refused where the native model refuses them: month-to-date by quarter
-    # (A32), year-to-date by week (A39) and with a metric filter (A42).
+    # (A32) and year-to-date by week (A39). A running total with a metric filter (A42) passes
+    # since DEC-58.
     governed = compile_project(_with_policies(back.project, graph.project))
     cases = _cube_cases(graph.project, policies=True, lost=DBT_LOST)
     assert {"R17", "R18", "A32", "A33", "A38", "A39", "A40", "A41", "A42"} <= {c.id for c in cases}
-    assert len(cases) == 72
+    assert len(cases) == 82
     for case in cases:
         result = run_case(case, governed, connector)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -3956,3 +4327,14 @@ def test_cli_export_dbt(tmp_path):
     assert (
         len(import_model("dbt", out, schema="public").warnings) == len(ROLLING) + 3
     )  # and the three offsets
+
+
+def test_cube_import_reads_default_data_source_as_none(tmp_path):
+    """Cube's `data_source: default` is the source used when none is named, as Cosmos's
+    default connection is: it is not read as a data source called `default`. Any other name is
+    kept (DEC-74)."""
+    named = {**_POLICY_CUBE, "name": "u", "sql_table": "public.u", "data_source": "warehouse"}
+    path = _policy_file(tmp_path, "sources", {**_POLICY_CUBE, "data_source": "default"}, named)
+    models = {m.name: m for m in import_model("cube", path).project.semantic_models}
+    assert models["t"].data_source is None
+    assert models["u"].data_source == "warehouse"

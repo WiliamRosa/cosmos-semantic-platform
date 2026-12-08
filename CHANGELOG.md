@@ -9,6 +9,322 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Azure Marketplace: connect your own database in the deployment wizard. A new "Data source"
+  step in `deploy/azure/createUiDefinition.json` keeps the e-commerce demo as the default, or
+  takes a PostgreSQL or Azure SQL Database / SQL Server host, port, database, user, password
+  and optional schema. `main.bicep` stores the password as the `data-source-password` secret
+  in the deployment's Key Vault and hands it to the container only through a Container Apps
+  Key Vault reference (the user-assigned identity) and a `secretRef`; the other fields are
+  plain `COSMOS_DATA_SOURCE_*` variables, and with the demo choice nothing is added. Your own
+  database requires Microsoft Entra ID: the wizard needs the Identity step's issuer and
+  audience, and the container refuses to start without `COSMOS_OIDC_ISSUER` and
+  `COSMOS_OIDC_AUDIENCE` and never runs anonymously with it. The connection is encrypted
+  (`sslmode=require` for PostgreSQL, `encryption=require` for SQL Server; explicit opt-outs
+  `COSMOS_DATA_SOURCE_SSLMODE` and `COSMOS_DATA_SOURCE_ENCRYPTION`), and host, port and schema
+  are validated at start-up.
+  `entrypoint.sh` then writes a `connections.yml` that names `${COSMOS_DATA_SOURCE_URI}`
+  (built in memory, never on disk) and an empty starter model to `/tmp/cosmos-semantic`, and
+  prints the `cosmos bootstrap` command to draft a model; the console's overview says when the
+  model is empty. The image now includes the `postgres` and `sqlserver` drivers. See
+  `deploy/azure/README.md`, including how to rotate the password.
+- Connector errors never show a data source's secrets: when a driver error from connecting or
+  querying would contain the password in the URI (as written or decoded) or a password or token
+  option, it is raised as a `ConnectorError` with the secret replaced by `***` and without the
+  original exception chained. The PostgreSQL and SQL Server drivers were checked not to include
+  it today.
+- Ready for agents and verified questions (DEC-104, first slice). A model can declare
+  `verified_questions`: a question tied to the request that answers it, with optional user
+  context and optional expected rows (`expect`). `cosmos validate` and `cosmos check` plan each
+  one as an agent asks it (a duplicate id, an invalid request, an unknown member or personal
+  data is an error), and `cosmos check --run-questions` (or with `--cases`) runs them on the
+  data source and compares the rows; each run records them under `verified_questions`, and a
+  failing one fails the run. Agents get them as examples from the new MCP tool
+  `verified_questions`, which leaves out questions an agent cannot ask. The console's new "Ready for agents" view (`GET
+  /v1/console/readiness`) scores each metric on five computed checks (description, owner,
+  synonyms, personal-data classification by a heuristic on names, example questions), says how
+  to fix each gap, lists the verified questions with their latest check, and marks the model
+  "approved for agents" only when every metric passes every check and every verified question
+  has `expect` and passed its latest run on the current model. The runs log keeps no value of
+  a question's answer; the values that differ appear only in `cosmos check`'s output. The e-commerce example has three verified questions, and the
+  console demo now uses the data `cosmos demo-data` loads by default (seed 42). See
+  [docs/semantic-model.md](docs/semantic-model.md#verified-questions).
+- `cosmos import powerbi` imports dynamic row-level security as row filters (DEC-89, first
+  slice). Until now every role was skipped with a warning, so an imported model returned every
+  row to every user. When the model has a single `read` role, each of its table filters of the
+  exact form `T[c] = USERPRINCIPALNAME()` (or `USERNAME()`) becomes `{c} = $user.email` on `T`
+  and `{t.c} = $user.email` on every model with a direct many-to-one join to `T` (Power BI
+  restricts the facts through the relationship; a Cosmos row filter applies only when its model
+  takes part in the query). The column `c` becomes a dimension with `sensitivity: personal`
+  (hidden or not), so agents cannot group by the raw emails. `email` is declared in `user_context` as a required claim, so a
+  caller without it is denied; `--rls-claim` names another claim. Several roles, static roles,
+  `LOOKUPVALUE`, other functions and operators stay warnings that name the condition skipped,
+  as do tables more than one relationship away and relationships Power BI may carry the filter
+  across further. Checked against hand-written SQL on every available database. See
+  [docs/interoperability.md](docs/interoperability.md#row-level-security).
+- Console: trust badges per metric and measure in the catalog (DEC-105): verified (a
+  reconciliation case with hand-written SQL covers it), reconciled (the latest result of every
+  covering case matched; attention when a covering case was skipped or never ran, when older
+  than `health.max_age` or when recorded under another model hash),
+  fresh (which models it reads declare `freshness`; always unknown in the catalog, which runs no
+  query), owned, and changed recently (a business rule it reads has a version that took effect
+  in the last 30 days or takes effect later). Each badge says why in its tooltip and on the
+  member page, in English and Portuguese; missing data is shown as unknown, never as a pass.
+  Read-only, from the model, the declared cases and the check runs: `trust` on metric and
+  measure rows of `GET /v1/console/catalog` and on `GET /v1/console/members/{id}`. See
+  [docs/console.md](docs/console.md#trust-badges).
+- `cosmos import databricks`, second slice (DEC-86): an aggregate over an expression of the
+  view's own columns (`SUM(quantity * unit_price)`, `SUM(CASE WHEN status = 'completed' THEN
+  amount END)`) becomes a measure with that `expr`, and `MEASURE(a) / MEASURE(b)` a ratio
+  metric, other arithmetic of `MEASURE()` references and numbers a derived metric (in any order
+  in the view, a label from `display_name`). Expressions are translated only when they mean the
+  same on every database: columns, numbers, strings, `+ - *`, `CASE`, `IF`, `COALESCE`, `ABS`,
+  and comparisons, `IN`, `IS NULL`, `AND`, `OR`, `NOT` as conditions; division, casts and other
+  functions inside an aggregate, window measures, `FILTER` clauses, joined tables' columns and
+  inline arithmetic of aggregates stay skipped with a warning that names them. The e-commerce
+  export now reads back with `item_revenue` and `completed_revenue`, and a test checks the
+  imported measures and metrics against hand-written SQL on data with NULLs and a zero
+  denominator. See [docs/interoperability.md](docs/interoperability.md#importing-databricks-metric-views).
+- Console: "Why did this change?" on the Explore page (DEC-88). A second view of the query
+  explorer (`/console/explore/?view=change`) compares a metric between two periods and splits
+  the change by one to three dimensions, through the existing `POST /v1/explain-change` with the
+  console's credential, so the caller's row filters and policies apply and the four queries are
+  audited. It shows each period's value and the change, the `contributions_sum_to_total` check
+  per dimension, a table per dimension ranked by contribution with each value's share of the
+  change and an "Other" row for the values past the limit, and links to the audited answer of
+  each of the four `query_id`s, where it can be reproduced. The endpoint's numbers are shown
+  unchanged; the console only formats them. Strings in English and Portuguese. See
+  [docs/console.md](docs/console.md#why-did-this-change).
+- MCP prompts, ready-made workflows for agent users (DEC-102). The MCP server lists three
+  prompts, shown as slash commands by Claude Desktop and VS Code: `why_did_it_change(metric,
+  before, after)` (`explain_change`, then the evidence), `explain_a_number(metric)` (`explain`,
+  `show_sql`, naming the time dimension a metric with an offset or a window needs, then the
+  caveats) and `kpi_review(period)` (the governed metrics against the previous period,
+  filtered on the time dimension's `__day` like `explain_change`, with the `1 month`,
+  `3 months` or `12 months` offset metrics where they exist, and each one's owner). Periods are
+  `2026-10`, `2026-Q3`, `2026` or `2026-10-01..2026-10-15`; `before` must end before `after`
+  starts, and periods of different lengths are flagged. Prompts are text templates: they
+  carry no data, query nothing and grant nothing, and need the same credential as the tools.
+  An argument longer than 200 characters, a name that is not a metric of the model, a period in
+  another format, an unknown prompt or a missing argument is refused with an invalid-params
+  error. See [docs/connect-agents.md](docs/connect-agents.md#ready-made-prompts).
+- Console: sign in with your organization (DEC-99, first slice). When the server uses OIDC and
+  `COSMOS_OIDC_CONSOLE_CLIENT_ID` names a public client registered at the provider, the sign-in
+  dialog offers "Sign in with your organization": the authorization code flow with PKCE (S256)
+  from the browser, with the issuer from `/.well-known/oauth-protected-resource` and the
+  endpoints from its discovery document. The access token is kept in `sessionStorage`, refreshed
+  with the refresh token when the provider returns one, and dropped on expiry otherwise. The new
+  unauthenticated `GET /v1/console/auth-config` returns public values only (issuer, client ID,
+  scopes from `COSMOS_OIDC_CONSOLE_SCOPES`). Pasting a token or API key stays available. Silent
+  renewal and signing out at the provider are the second slice. See `docs/console.md` and, for
+  Entra ID, `deploy/azure/README.md` (register the console's `/console/` URL as a SPA redirect URI).
+
+- Console: download an explorer answer as CSV, and its evidence as JSON (DEC-94). On the
+  query explorer, "Download CSV" saves the rows with their raw, unrounded values, UTF-8 with a byte order mark, quoted
+  per RFC 4180, with numbers as numbers and text cells that would start a spreadsheet formula
+  (`=`, `+`, `-`, `@`, tab, CR, LF) prefixed with `'`. "Download evidence" saves the evidence
+  envelope (query id, SQL hash, row filters, caveats, reference date). Both are built in the
+  browser from the response the page already has: no new endpoint, and nothing the API did
+  not return. File names carry the metric and the query id.
+- Row filters that do not reach a metric are reported (DEC-83). A row filter applies only
+  where its model takes part in the query, so a user restricted to the Midwest by the
+  `customers` filter who asks for revenue alone gets every region's revenue. The evidence of
+  every answer now carries `policies.row_filters_not_applied`: the row filters the caller's
+  own claims activate that the query does not touch (`model`, `name` and the caller's
+  `user_fields`), with a `row_filter_not_applied:` caveat; it never names another user's
+  filter or a filter's text. `cosmos validate` warns about each model with measures that
+  joins a model with row filters while none of its own filters reaches it, and names the
+  filter to declare (`{customers.region} = $user.region` on `orders`); the e-commerce example
+  now shows three such warnings, and still validates. A freshness entry (DEC-64) lists, in
+  its own `row_filters_not_applied`, the filters the answer applies that reach the model only
+  through a join, with a caveat (DEC-91). Numbers, SQL and `sql_hash` are unchanged. See
+  `docs/architecture.md`.
+- `cosmos diff`: what a model change does to metrics, SQL and owners (DEC-80).
+  `cosmos diff <old> <new>`, or `cosmos diff --base <git-ref> -m semantic` to compare the model
+  with its version at a Git reference, lists the metrics, measures, dimensions and rules that
+  were added, removed or changed, with the expanded definition before and after (the formula of
+  the evidence envelope), and the other changed members (concepts, systems, processes, models)
+  by name. With `--cases` (reference queries, reconciliation cases), it plans each request on
+  both versions and lists those whose `sql_hash` changes or that no longer plan, in the dialect
+  of `--dialect` (default `duckdb`). The owners and processes affected come from `cosmos impact`.
+  Text, `--json` and `--github` (annotations on the changed members' lines) outputs. It is
+  read-only: nothing runs on a data source, and no number or generated SQL changes. It exits
+  with 0 whether or not the versions differ, and with 1 when a version cannot be read. See
+  `docs/ci.md`.
+- `cosmos explain-change` (DEC-85): "why did this number change?" from the terminal, such as
+  `cosmos explain-change revenue --before 2026-10-01..2026-10-31 --after 2026-11-01..2026-11-30
+  --by customers.region`. It calls the same service code as the MCP tool `explain_change` and
+  `POST /v1/explain-change`, so the numbers are identical, and takes the options of
+  `cosmos query` (`-u`, `--agent`, `--where`, `--as-of`, `--rules-as-of`, `-m`, `-c`), so row
+  filters apply as there, plus `--time-dimension` and `--limit`. It prints a ranked table per
+  dimension, the `contributions_sum_to_total` check and the four `query_id`s; `--evidence` adds
+  each query's evidence, `--json` the full answer and `--csv` one row per value. A period that
+  is not `START..END` with ISO dates is refused with a clear message. See `docs/quickstart.md`.
+
+- Distinct windows in the example and the randomized cross-database test (DEC-61): the
+  e-commerce example (and the `retail` pack seeded from it) gains `active_customers_30d`, the
+  distinct customers who bought in the 30 days ending on each day, a rolling window over the
+  `count_distinct` measure `buyers` (DEC-49). `tests/test_cross_db.py` draws such windows on
+  requests of their own (seeded, planned on every dialect before they are kept): by day of any
+  time dimension, beside a window combined from daily values and a plain metric, by another
+  dimension, with a filter on the time dimension or not (DEC-34) and another filter, so every
+  configured database must return the same numbers for them. The dbt and Cube exports refuse
+  the new metric as metric loss, as for any distinct window, so exporting the example to them
+  reports it next to `max_order_value_year_to_date` (dropped with `--allow-metric-loss`, which
+  the example already needed); the Databricks export refuses it as it does every cumulative
+  metric, and the Ossie export keeps it in its Cosmos extension with a warning. No engine
+  change; existing `sql_hash` values are unchanged.
+
+### Fixed
+
+- Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
+  bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
+  customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
+  "BRIDGE"."PAYMENTS__PAID_AT__DAY": must appear in the GROUP BY clause` (draw #89 of the
+  randomized cross-database test on #139), although the aggregate that groups by the bridge's
+  column runs on its own, as does the same request without the rolling window. A diagnostic
+  run on Oracle (DEC-78) tried hand-made variants of that SQL: only grouping the aggregate by
+  an expression over the bridge's column, and an `INLINE` hint, ran; `ROWNUM` fences on the
+  bridge and the aggregate, a renamed column, reading the aggregate once and a `MATERIALIZE`
+  hint did not. On Oracle the aggregate that reads a bridge now selects and groups by the
+  bridge's time column truncated again (`CAST(TRUNC(bridge.payments__paid_at__day, 'DD') AS
+  TIMESTAMP)`), the same value, with no hint, which Autonomous Data Warehouse would ignore. The
+  numbers do not change; Oracle's SQL and `sql_hash` change for requests grouped by a time
+  dimension reached through a bridge only, and every other dialect's SQL stays byte-identical
+  (pinned in `tests/test_bridge_fence.py`). Reference case A81 checks the request against
+  hand-written SQL, and the cross-database test runs it, and the same metrics without the
+  window at each grain, on every source.
+
+## [0.6.0] - 2026-12-05
+
+This release adds rolling windows in months, over distinct counts and over averages, `metric_filters` on running totals, rolling windows and offsets, periods with no facts (`fill_periods`), opt-in data freshness in answers, reconciliation through MCP and REST, TPC-H reference cases on every container database, and a Databricks metric view export with descriptions, labels and synonyms. The console gains a Get started page and a model map. Date filters now choose the output rows of running totals and offsets without cutting the earlier period they read, expressions are read as standard SQL on every data source, and BigQuery gains safety guards and `TIMESTAMP` support.
+
+### Added
+
+- Console: a model map. A new page after Catalog draws each data model as a box and each
+  join as a line labelled with its cardinality (many → one), with the number of metrics,
+  measures, dimensions and rules per model and marks for personal or sensitive data and row
+  filters. Selecting a model lists the metrics it feeds, its measures and its business rules,
+  each with its health and a link to its catalog page; a table under the drawing carries the
+  same content for screen readers and small screens. It reads the new read-only
+  `GET /v1/console/model-map`, which returns metadata only and shows row filter expressions to
+  admins only. The public demo includes it. See `docs/console.md`.
+- Console: a **Get started** page, first in the menu, for new deployments such as the Azure
+  Marketplace one. A checklist computed from the running server by the new read-only
+  `GET /v1/console/onboarding` (any signed-in user): the data source (and whether it is still
+  the bundled demo DuckDB), the model's size, the identity mode (OIDC, development API keys or
+  `--allow-anonymous`), a first audited answer, an answer over MCP, a recorded `cosmos check`
+  run, and metrics with an owner and a description. Each step to do says what to run. It
+  returns counts and yes or no only, never who asked what or any credential, and queries no
+  data source. A "Connect an agent" section has copy-paste settings for Claude, VS Code with
+  GitHub Copilot, Azure AI Foundry and REST, with the server's MCP and API addresses. New
+  guide: [docs/connect-agents.md](docs/connect-agents.md).
+- Periods with no facts (DEC-72, first slice): a request with `fill_periods: true` (REST
+  `/v1/query` and `/v1/sql`, the MCP tool `query`, `cosmos query --fill-periods` and
+  `cosmos sql --fill-periods`) returns every day, week or month between the bounds of its date
+  filter, including periods with no facts, ordered by period unless `order_by` says otherwise.
+  There, a `count` or `count_distinct` input is 0 and the other inputs are NULL, and ratio and
+  derived metrics are computed from them as over no facts (`average_order_value` is NULL). It
+  needs exactly one dimension, a time dimension at day, week or month grain, and filters on it
+  with a lower bound (`>=`) and an upper bound (`<` or `<=`), or a `BETWEEN`, against ISO dates
+  or `CURRENT_DATE` plus or minus an interval; at most 10,000 periods. Other dimensions, other
+  grains, cumulative metrics (running totals, grain-to-date and rolling windows), offsets and a
+  missing bound are refused with an error that says why. The series is a cross join of a digits
+  CTE, the same on every dialect, LEFT JOINed to the aggregates on the period. The evidence
+  records `filled_periods`. The default is off: the SQL, and `sql_hash`, of every request
+  without it is unchanged (pinned for every reference query on nine dialects). Reference cases
+  A85 to A89 (days, ISO weeks with bounds at the grain, months emptied by a filter with
+  payments from another model, two refusals) and new draws in the cross-database test check
+  the numbers.
+- Data freshness in every answer (DEC-64): a time dimension may declare
+  `freshness: {max_age: 1 day}` (days or weeks; one per model). The evidence of every answer
+  that reads that model, over REST and MCP, then carries a `freshness` entry with
+  `data_through`, the latest local day with rows of the model (one `MAX` query per model,
+  under the model's own row filters for the caller, not filters that reach it only through
+  joins, and not the request's filters; at the answer's `as_of` and `rules_as_of`, reading
+  no day after `as_of`), its `age_days` at the answer's `as_of` and `stale`; past
+  `max_age`, a `stale_data` warning in `warnings` and a caveat. Without `freshness` nothing
+  changes: no extra query, the same SQL, `sql_hash`, envelope and model hash. The console
+  badge comes in a later slice.
+
+- Offline checks of the Azure Marketplace package (DEC-70). `tests/test_azure_package.py`
+  runs on every CI build, with no Azure account, and fails when a TextBox in
+  `deploy/azure/createUiDefinition.json` lacks a `constraints.validations` entry with a
+  well-formed, anchored `regex` and a non-empty `message` (the certification failures fixed by
+  hand in #137 and #138), when a wizard output is not a parameter of `main.bicep`, or when a
+  `main.bicep` parameter without a default is not supplied by the wizard. See
+  `deploy/azure/README.md`.
+- Console: open a failed or stale reconciliation and run it again (DEC-65). On the Checks
+  page, "Details" on a case opens a panel with its latest result, whether it is stale under
+  `health.max_age`, the likely causes, the tolerance that applied and the rows that do not
+  match (at most 200), from the latest report the server kept from a run through
+  `POST /v1/reconcile/{case}` or MCP. The new read-only `GET /v1/console/reconciliations/{case}`
+  needs the same credentials as the other console views and shows a report's rows only to a
+  viewer who could run the case: unchanged since that run, no row filters on its governed
+  side or its SQL, and rows keyed by personal data to admins only; otherwise
+  `report_withheld` says why. Admins get "Run now", which calls the existing
+  `POST /v1/reconcile/{case}` with its rate limit and audit.
+- `cosmos import databricks` reads Unity Catalog metric view YAML, `version` 0.1 and 1.1
+  (DEC-75, first slice), one or more documents per file, such as the output of `cosmos export
+  databricks`. A view's `source` table becomes a model named after the table, `joins` with one
+  equality of columns (or `using` with one column) become many-to-one joins through entities,
+  `dimensions` become dimensions of the view's model or of the joined one (`customers_segment`
+  is `customers.segment` again), and measures whose `expr` is a plain `SUM`, `COUNT`,
+  `COUNT(DISTINCT ...)`, `AVG`, `MIN` or `MAX` of a source column become measures. `comment`
+  becomes a description and a measure's `display_name` a simple metric with that label.
+  Dimensions come in as `categorical`, or `boolean` for a comparison (metric views declare no
+  types), with a warning. Window measures, `FILTER` clauses, other expressions, measures that
+  refer to other measures, nested joins, a view `filter` and SQL sources are skipped with a
+  warning that names them. The e-commerce export read back answers the reference queries it can
+  carry with the hand-written SQL's numbers.
+- "Why did this number change?" (DEC-63): the MCP tool `explain_change` and
+  `POST /v1/explain-change` take a metric, two periods (`before` and `after`, ISO days, both
+  included) and one or more dimensions, and return the change split by each dimension's
+  values, ranked by absolute contribution, at most `limit` values per dimension (20 by
+  default, 100 at most) with the rest summed into `other`. The numbers are four ordinary
+  queries with the same filters, the caller's row filters, one pinned `as_of`, audit records
+  and evidence: per period, the metric grouped by the dimensions and the metric alone, which
+  gives the period's value exactly as `query` returns it. The response's evidence carries the
+  four `query_id`s and the check `contributions_sum_to_total`, which compares each split with
+  the change of those totals (exactly for integers, within 1e-9 relative for floats). A
+  mismatch fails the check and adds a caveat, for example when the split joins a model
+  with a row filter that the total does not read. Each answer is audited once with the event
+  `explain_change`. A value present in one period only counts as zero in the other. First
+  slice: simple metrics over `sum` and `count` measures (and such measures),
+  whose contributions add up exactly to the total change; ratios, averages, distinct counts,
+  minimums, maximums, derived and cumulative metrics are refused with the reason, and so is a
+  split through a one-to-many join.
+- `cosmos validate --json` and `--github`, `cosmos check --github` (DEC-76), to gate a model in
+  a model repository's own CI. `--json` prints the issues with their severity, member, message
+  and, when a model file declares the member, the YAML file and line. `--github` prints each
+  error and warning as a GitHub Actions annotation (`::error file=…,line=…,title=…::message`),
+  so a broken reference or a failing rule test shows on its line of the pull request; for
+  `cosmos check`, a failing rule test points at its rule and a failing reconciliation case at
+  the case. The text output and the exit codes do not change. [docs/ci.md](docs/ci.md) gives
+  a copy-paste workflow.
+- `cosmos import cube` reads back the metadata `cosmos export cube` writes (DEC-74): a cube's
+  `data_source` and `meta.owner` become the model's `data_source` and `owner`, and a
+  measure's `title`, `description` and `meta.owner` become its metric's `label`,
+  `description` and `owner`. A Cosmos → Cube → Cosmos round trip now keeps labels, owners and
+  data sources. A plain measure with a `title` or an owner comes in as a simple metric over a
+  `<name>__base` measure, so they are kept; the numbers do not change, but the SQL and
+  `sql_hash` of such a re-imported model do. Cube's `data_source: default` is read as no data
+  source (the default connection). Filtered and `number` measures also keep their
+  `description`, which the import used to drop.
+- Month windows in the dbt and Cube imports (DEC-69, second slice of DEC-59): `cosmos import
+  dbt` reads MetricFlow's `window: N month` as `window: N months` when the measure's
+  `agg_time_dimension` has `time_granularity: month`, where MetricFlow joins its time spine at
+  month grain and reads the same calendar months; over a day-grained time dimension, where
+  MetricFlow computes the window on each day and reports a month by `period_agg`, the metric is
+  still skipped with a warning that names the difference. `cosmos import cube` reads a window
+  of whole months, `trailing: N - 1 month, leading: 1 month, offset: start`, as
+  `window: N months`; `trailing: N month` with `offset: end` (the default) is skipped with a
+  warning, because Cube subtracts the months from the bucket's last instant and clamps the day
+  (30 April minus 3 months is 30 January, so April also reads 31 January), and so are other
+  windows in months. A Cube window with `leading: 1 month` and `trailing: unbounded` (or no
+  `trailing`), previously imported as `window: unbounded` with a warning and refused at query
+  time, is now skipped with its measure, and so is a window in months of another `type`.
+  The imported windows answer the reference queries A76 and A77 with the
+  hand-written SQL's numbers. The exports still refuse a window in months as metric loss.
 - Rolling windows in months (DEC-59): `window: 3 months` (trailing 3 months) or
   `window: 12 months` (last 12 months) over a `sum`, `count`, `min` or `max` measure, queried
   with the time dimension at month grain. Each month combines the N calendar months ending on
@@ -28,19 +344,33 @@ format or the API; such changes are listed under **Changed**.
   test draws month windows at month grain, with and without a date filter. Requests without a
   window in months keep their SQL and `sql_hash`.
 
-- Distinct windows in the example and the randomized cross-database test (DEC-61): the
-  e-commerce example (and the `retail` pack seeded from it) gains `active_customers_30d`, the
-  distinct customers who bought in the 30 days ending on each day, a rolling window over the
-  `count_distinct` measure `buyers` (DEC-49). `tests/test_cross_db.py` draws such windows on
-  requests of their own (seeded, planned on every dialect before they are kept): by day of any
-  time dimension, beside a window combined from daily values and a plain metric, by another
-  dimension, with a filter on the time dimension or not (DEC-34) and another filter, so every
-  configured database must return the same numbers for them. The dbt and Cube exports refuse
-  the new metric as metric loss, as for any distinct window, so exporting the example to them
-  reports it next to `max_order_value_year_to_date` (dropped with `--allow-metric-loss`, which
-  the example already needed); the Databricks export refuses it as it does every cumulative
-  metric, and the Ossie export keeps it in its Cosmos extension with a warning. No engine
-  change; existing `sql_hash` values are unchanged.
+- `metric_filters` on running totals, rolling windows and offsets (DEC-58): a request with a
+  cumulative metric or a metric that reads an input at an earlier period now accepts
+  `metric_filters` instead of refusing them, as in "the months where revenue grew more than
+  10% over the month before" (`{revenue_mom_growth} > 0.1`). They keep output rows only,
+  after the window or shift is computed: a day or month they remove still counts in the
+  window, the running total or as the earlier period of the rows returned, and date filters
+  keep their DEC-34, DEC-48 and DEC-54 behaviour. `order_by` and `limit` apply to the rows
+  kept. The evidence says so in each such metric's `time.metric_filters_applied` (`after`)
+  and in `caveats`. Requests without `metric_filters` get the same SQL as before. Reference
+  cases A73 to A75 and A80 check the numbers against hand-written SQL, A80 with a date
+  filter on an offset; A42, which checked the refusal, now checks a month-to-date by day
+  with a metric filter.
+- Rolling windows over an average (DEC-60, second slice of DEC-49): a cumulative metric with a
+  `window` over an `avg` measure ("7-day average order value") is now valid, and is recomputed
+  over each window from the facts as the window's sum over its count of values, never as an
+  average of daily averages. As in SQL `AVG`, a NULL value counts in neither, and a window
+  without a non-null value is NULL; the values are summed as floating point, as the daily
+  `avg` is, so no database divides integers. Each output day is joined to the facts CTE
+  (`<measure>_facts`) of DEC-49, which holds each day's sum and count under the same filters
+  and row filters; a filter on the time dimension still chooses the output days without
+  cutting the windows short (DEC-34), and windows in weeks (DEC-27) work too. The evidence
+  marks such a window with `time.from_facts: true`, and its formula reads `SUM(...) /
+  COUNT(...) recomputed over the 7 days ending on each day`. The dbt and Cube exports refuse
+  it as metric loss, and the dbt, Cube and Power BI imports skip it with a warning, until
+  their numbers are checked against the engine's. Reference cases A70 to A72 check the
+  numbers against hand-written SQL on every database. Requests without such a window keep
+  their SQL and `sql_hash` on every dialect.
 
 - TPC-H on the container databases (DEC-47): the `examples/tpch` reference cases run on
   Postgres, SQL Server, MySQL, MariaDB and Oracle as well as DuckDB. `tests/test_tpch.py`
@@ -133,6 +463,18 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- `cosmos export databricks` writes metric view YAML **version 1.1** by default, with the
+  model's metadata (DEC-73): a model's description is the view's `comment`, a dimension's,
+  measure's or metric's description its `comment`, a metric's label its `display_name`, and
+  the labels (preferred and alternative, every language) of the glossary concepts that map to
+  a dimension, measure or metric its `synonyms`, at most 10. Only fields that are set are
+  written; every `expr` is the same string as before, so the numbers do not change. The
+  descriptions-and-labels warning is gone, owners and the glossary concepts that map to no
+  exported member are still warnings. **Behaviour change:** workspaces that do not read 1.1
+  pass `--yaml-version 0.1` (`yaml_version="0.1"` in `export_databricks`), which writes the
+  previous output byte for byte, warnings included. `cosmos import databricks` reads the 1.1
+  export back with its descriptions and labels, and now lists the `synonyms` it does not
+  import in its warning.
 - BigQuery safety guards (DEC-56, from the security review of #100):
   - a BigQuery source that sets both `options.api_endpoint` and `options.credentials_file` is
     refused with an error. Before, the endpoint won silently with anonymous credentials and
@@ -993,7 +1335,8 @@ and on the lowest dependency versions this release allows.
   `GET /v1/glossary`.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
-[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/releases/tag/v0.3.0

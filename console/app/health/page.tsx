@@ -1,13 +1,14 @@
 "use client";
 
 import { CheckCircle2, XCircle } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { ReconciliationTable } from "@/components/ReconciliationTable";
 import { Pagination } from "@/components/table";
 import { Card, Empty, ListSkeleton, Loader, MemberLink, PageHeader, Rich } from "@/components/ui";
-import { endpoints } from "@/lib/api";
+import { endpoints, type Reconciliation } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { useLoad } from "@/lib/session";
+import { ReconciliationPanel } from "./ReconciliationPanel";
 import { pageInfo } from "@/lib/table";
 
 const SIZE = 10;
@@ -17,9 +18,13 @@ export default function HealthPage() {
   const [page, setPage] = useState(1);
   // The server pages the runs, so the whole history stays reachable.
   const loaded = useLoad(() => endpoints.runs({ offset: (page - 1) * SIZE, limit: SIZE }), `runs:${page}`);
+  // The case whose detail panel is open (DEC-65).
+  const [open, setOpen] = useState<Reconciliation | null>(null);
+  const close = useCallback(() => setOpen(null), []);
   return (
     <>
       <PageHeader title={t("health.title")} lead={t("health.lead")} />
+      {open && <ReconciliationPanel row={open} onClose={close} onRan={loaded.reload} />}
       <Loader
         loaded={loaded}
         skeleton={
@@ -73,7 +78,9 @@ export default function HealthPage() {
                         </div>
                       ))}
                     </div>
-                    {run.reconciliations.length > 0 && <ReconciliationTable cases={run.reconciliations} />}
+                    {run.reconciliations.length > 0 && (
+                      <ReconciliationTable cases={run.reconciliations} onOpen={setOpen} />
+                    )}
                   </Card>
                 );
               })}

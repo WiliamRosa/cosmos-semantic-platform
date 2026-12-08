@@ -1,4 +1,4 @@
-"""Command line: ``cosmos validate``, ``query``, ``sql``, ``schema``, ``test``, ``import``,
+"""Command line: ``cosmos validate``, ``query``, ``explain-change``, ``sql``, ``schema``, ``test``, ``import``,
 ``demo-data``, ``reference``, ``serve`` and ``mcp``."""
 
 from __future__ import annotations
@@ -67,6 +67,7 @@ def _request(
     as_of,
     rules_as_of=None,
     metric_filters=None,
+    fill_periods: bool = False,
 ) -> QueryRequest:
     return QueryRequest(
         metrics=metrics,
@@ -77,6 +78,7 @@ def _request(
         limit=limit,
         as_of=dt.date.fromisoformat(as_of) if as_of else None,
         rules_as_of=dt.date.fromisoformat(rules_as_of) if rules_as_of else None,
+        fill_periods=fill_periods,
     )
 
 
@@ -89,6 +91,17 @@ MetricFilterOpt = Annotated[
         help=(
             "Keep only the rows where a requested metric meets a condition, after aggregation, "
             "such as `{revenue} > 1000`; repeatable (conditions are joined by AND)."
+        ),
+    ),
+]
+FillOpt = Annotated[
+    bool,
+    typer.Option(
+        "--fill-periods",
+        help=(
+            "Return every period between the bounds of the date filter, including periods "
+            "with no facts (counts 0, other metrics empty). Needs one time dimension at day, "
+            "week or month grain and --where filters with both bounds on it."
         ),
     ),
 ]
@@ -157,17 +170,167 @@ def explain(
         typer.echo(f"  {key:15} {value}")
 
 
+GithubOpt = Annotated[
+    bool,
+    typer.Option(
+        "--github",
+        help="Print each error and warning as a GitHub Actions annotation (for CI).",
+    ),
+]
+
+
+def _escape_data(text: str) -> str:
+    """A workflow command's message, escaped as GitHub Actions reads it back."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_property(text: str) -> str:
+    """A workflow command's property value (file, title), escaped like a message plus `:`
+    and `,`, which separate properties."""
+    return _escape_data(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def _display_path(path: Path) -> str:
+    """A path relative to the working directory when it is under it, with `/` separators:
+    GitHub matches annotation files against paths from the repository root."""
+    resolved = path.resolve()
+    with contextlib.suppress(ValueError):
+        return resolved.relative_to(Path.cwd().resolve()).as_posix()
+    return resolved.as_posix()
+
+
+def _annotation(
+    severity: str,
+    message: str,
+    *,
+    file: Path | None = None,
+    line: int | None = None,
+    title: str | None = None,
+) -> str:
+    """One GitHub Actions annotation: ``::error file=…,line=…,title=…::message``."""
+    props = []
+    if file is not None:
+        props.append(f"file={_escape_property(_display_path(file))}")
+        if line is not None:
+            props.append(f"line={line}")
+    if title:
+        props.append(f"title={_escape_property(title)}")
+    head = f"{severity} {','.join(props)}" if props else severity
+    return f"::{head}::{_escape_data(message)}"
+
+
+def _issue_dicts(issues, model: Path) -> list[dict]:
+    """Issues as dicts, with the YAML file and line of the member when a file declares it."""
+    from cosmos_semantic.loader import locate_members, member_source
+
+    members = locate_members(model) if issues else {}
+    out = []
+    for issue in issues:
+        item = {"severity": issue.severity, "member": issue.location, "message": issue.message}
+        source = member_source(issue.location, members)
+        if source is not None:
+            item["file"] = _display_path(source[0])
+            item["line"] = source[1]
+        out.append(item)
+    return out
+
+
+def _load_failure_issues(exc: Exception, model: Path) -> list[dict]:
+    """The issues behind a model that does not load or compile: a file that cannot be read,
+    the model's validation errors, or the error itself."""
+    from cosmos_semantic.loader import ModelFileError
+
+    if isinstance(exc, ModelFileError):
+        message = str(exc).removeprefix(f"{exc.file}: ")
+        return [
+            {
+                "severity": "error",
+                "member": None,
+                "message": message,
+                "file": _display_path(exc.file),
+            }
+        ]
+    if isinstance(exc, errors.ModelError):
+        with contextlib.suppress(Exception):
+            issues = compile_project(load_project(model), strict=False).issues
+            found = _issue_dicts([i for i in issues if i.severity == "error"], model)
+            if found:
+                return found
+    return [{"severity": "error", "member": None, "message": str(exc)}]
+
+
+def _print_annotations(issues: list[dict]) -> None:
+    for issue in issues:
+        file = issue.get("file")
+        typer.echo(
+            _annotation(
+                issue["severity"],
+                issue["message"],
+                file=Path(file) if file else None,
+                line=issue.get("line"),
+                title=issue.get("member"),
+            )
+        )
+
+
+def _exclusive(as_json: bool, github: bool) -> None:
+    if as_json and github:
+        raise typer.BadParameter("use --json or --github, not both")
+
+
 @app.command()
-def validate(model: ModelOpt = Path("semantic")) -> None:
+def validate(
+    model: ModelOpt = Path("semantic"),
+    as_json: Annotated[
+        bool,
+        typer.Option(
+            "--json",
+            help="Print the issues as JSON: severity, member, message and the YAML file.",
+        ),
+    ] = False,
+    github: GithubOpt = False,
+) -> None:
     """Validates the model: references, entities, join paths and row filters."""
+    _exclusive(as_json, github)
     try:
         graph = compile_project(load_project(model), strict=False)
     except errors.CosmosError as exc:
+        if as_json or github:
+            issues = _load_failure_issues(exc, model)
+            if as_json:
+                report = {"ok": False, "models": None, "measures": None, "metrics": None}
+                typer.echo(json.dumps({**report, "issues": issues}, ensure_ascii=False, indent=2))
+                raise typer.Exit(1) from exc
+            _print_annotations(issues)
         _fail(exc)
-    for issue in graph.issues:
-        color = typer.colors.RED if issue.severity == "error" else typer.colors.YELLOW
-        typer.secho(str(issue), fg=color)
-    if any(i.severity == "error" for i in graph.issues):
+    from cosmos_semantic.evidence import row_filter_gaps
+    from cosmos_semantic.readiness import verified_question_issues
+
+    # Row filters a model with measures does not reach (DEC-83): warnings, never errors.
+    graph.issues.extend(row_filter_gaps(graph))
+    # Verified questions an agent could not ask (DEC-104); planned only on a valid model.
+    if not any(i.severity == "error" for i in graph.issues):
+        graph.issues.extend(verified_question_issues(graph))
+    ok = not any(i.severity == "error" for i in graph.issues)
+    if as_json:
+        report = {
+            "ok": ok,
+            "models": len(graph.models),
+            "measures": len(graph.measure_owner),
+            "metrics": len(graph.metrics),
+            "issues": _issue_dicts(graph.issues, model),
+        }
+        typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+        if not ok:
+            raise typer.Exit(1)
+        return
+    if github:
+        _print_annotations(_issue_dicts(graph.issues, model))
+    else:
+        for issue in graph.issues:
+            color = typer.colors.RED if issue.severity == "error" else typer.colors.YELLOW
+            typer.secho(str(issue), fg=color)
+    if not ok:
         raise typer.Exit(1)
     typer.secho(
         f"ok: {len(graph.models)} models, {len(graph.measure_owner)} measures, "
@@ -204,6 +367,7 @@ def sql(
     limit: LimitOpt = None,
     as_of: AsOfOpt = None,
     rules_as_of: RulesAsOfOpt = None,
+    fill_periods: FillOpt = False,
     user: UserOpt = None,
     agent: AgentOpt = False,
 ) -> None:
@@ -212,7 +376,15 @@ def sql(
         engine = Engine.from_paths(model, load_connections(connections))
         compiled = engine.compile(
             _request(
-                metrics, dimension, filter, order_by, limit, as_of, rules_as_of, metric_filter
+                metrics,
+                dimension,
+                filter,
+                order_by,
+                limit,
+                as_of,
+                rules_as_of,
+                metric_filter,
+                fill_periods,
             ),
             _principal(user, "mcp" if agent else "cli"),
         )
@@ -233,6 +405,7 @@ def query(
     limit: LimitOpt = None,
     as_of: AsOfOpt = None,
     rules_as_of: RulesAsOfOpt = None,
+    fill_periods: FillOpt = False,
     user: UserOpt = None,
     agent: AgentOpt = False,
     show_sql: Annotated[bool, typer.Option("--show-sql")] = False,
@@ -255,6 +428,9 @@ def query(
         cosmos query revenue average_order_value --by orders.status --csv
 
         cosmos query revenue --by customers.state --metric-filter "{revenue} > 1000"
+
+        cosmos query order_count --by orders.ordered_at__day --fill-periods
+        --where "{orders.ordered_at} >= '2026-01-01'" --where "{orders.ordered_at} < '2026-02-01'"
     """
     from cosmos_semantic.service import SemanticService
 
@@ -264,7 +440,15 @@ def query(
         engine = Engine.from_paths(model, load_connections(connections))
         result = SemanticService(engine).query(
             _request(
-                metrics, dimension, filter, order_by, limit, as_of, rules_as_of, metric_filter
+                metrics,
+                dimension,
+                filter,
+                order_by,
+                limit,
+                as_of,
+                rules_as_of,
+                metric_filter,
+                fill_periods,
             ),
             _principal(user, "mcp" if agent else "cli"),
         )
@@ -314,6 +498,237 @@ def _csv_text(result: dict) -> str:
     return buf.getvalue()
 
 
+def _period(option: str, text: str) -> dict[str, dt.date]:
+    """A ``START..END`` period of ISO dates, both included, as `explain_change` takes it."""
+    start, sep, end = text.partition("..")
+    try:
+        if not sep:
+            raise ValueError
+        return {"start": dt.date.fromisoformat(start), "end": dt.date.fromisoformat(end)}
+    except ValueError:
+        _fail(
+            ValueError(
+                f"{option} expects START..END with ISO dates, such as "
+                f"2026-10-01..2026-10-31; got `{text}`"
+            )
+        )
+        raise  # unreachable: _fail exits
+
+
+def _change_rows(result: dict) -> list[dict]:
+    """The rows of an `explain_change` answer, one per dimension value in the ranked order
+    the service returns (largest contribution first), then the dimension's `other` row."""
+    rows = []
+    for split in result["breakdowns"]:
+        for rank, item in enumerate(split["values"], start=1):
+            rows.append({"dimension": split["dimension"], "rank": rank, **item})
+        other = split["other"]
+        if other:
+            rows.append(
+                {
+                    "dimension": split["dimension"],
+                    "rank": "other",
+                    "value": f"({other['values']} more)",
+                    **{k: other[k] for k in ("before", "after", "change", "share_of_change")},
+                    "present_in": [],
+                }
+            )
+    return rows
+
+
+CHANGE_COLUMNS = ["dimension", "rank", "value", "before", "after", "change", "share_of_change"]
+
+
+def _change_csv(result: dict) -> str:
+    """An `explain_change` answer as CSV: a header, then one row per dimension value, ranked
+    as the text table, with values exactly as the service returns them."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(CHANGE_COLUMNS)
+    for row in _change_rows(result):
+        writer.writerow(["" if row[c] is None else row[c] for c in CHANGE_COLUMNS])
+    return buf.getvalue()
+
+
+def _signed(value) -> str:
+    text = _fmt(value)
+    return f"+{text}" if isinstance(value, int | float) and value > 0 else text
+
+
+def _share(value) -> str:
+    return "" if value is None else f"{value * 100:+.1f}%"
+
+
+def _print_change(result: dict) -> None:
+    """The text form of an `explain_change` answer: the periods' values and the change, then
+    one ranked table per dimension."""
+    before, after = result["before"], result["after"]
+    typer.echo(
+        f"{result['metric']}  {before['start']}..{before['end']} -> "
+        f"{after['start']}..{after['end']}  ({result['time_dimension']})"
+    )
+    typer.echo(
+        f"  before {_fmt(before['value'])}  after {_fmt(after['value'])}  "
+        f"change {_signed(result['change'])} ({_share(result['relative_change']) or 'n/a'})"
+    )
+    names = ["#", "value", "before", "after", "change", "share"]
+    for split in result["breakdowns"]:
+        rows = [
+            [
+                str(r["rank"]),
+                _fmt(r["value"]),
+                _fmt(r["before"]),
+                _fmt(r["after"]),
+                _signed(r["change"]),
+                _share(r["share_of_change"]),
+            ]
+            for r in _change_rows({"breakdowns": [split]})
+        ]
+        widths = [max([len(n)] + [len(r[i]) for r in rows]) for i, n in enumerate(names)]
+        # Text left, numbers right.
+        align = [str.rjust, str.ljust, str.rjust, str.rjust, str.rjust, str.rjust]
+        typer.echo("")
+        count = split["value_count"]
+        typer.echo(f"{split['dimension']}  ({count} value{'' if count == 1 else 's'})")
+        typer.echo("  ".join(a(n, w) for a, n, w in zip(align, names, widths, strict=True)))
+        typer.echo("  ".join("-" * w for w in widths))
+        for row in rows:
+            typer.echo("  ".join(a(v, w) for a, v, w in zip(align, row, widths, strict=True)))
+
+
+def _print_change_summary(ev: dict, out=typer.echo) -> None:
+    """The check and the four `query_id`s of an `explain_change` answer."""
+    checks = ev["checks"]
+    by_dim = checks["contributions"]["by_dimension"]
+    status = "passed" if checks["contributions_sum_to_total"] else "FAILED"
+    out(
+        f"contributions_sum_to_total {status}  total change "
+        f"{_signed(checks['contributions']['total_change'])}  "
+        + "  ".join(f"{d}: sum {_signed(c['sum'])}" for d, c in by_dim.items())
+    )
+    out("query_ids " + "  ".join(f"{side}={qid}" for side, qid in ev["query_ids"].items()))
+
+
+@app.command("explain-change")
+def explain_change(
+    metric: Annotated[
+        str, typer.Argument(help="A simple metric over a sum or count measure, or such a measure.")
+    ],
+    before: Annotated[
+        str,
+        typer.Option(
+            "--before", help="The period compared against: START..END, ISO dates, both included."
+        ),
+    ],
+    after: Annotated[
+        str,
+        typer.Option(
+            "--after", help="The period whose change is explained: START..END, ISO dates."
+        ),
+    ],
+    dimension: Annotated[
+        list[str] | None,
+        typer.Option("--by", "-b", help="Dimensions to split the change by; repeatable."),
+    ] = None,
+    model: ModelOpt = Path("semantic"),
+    connections: ConnOpt = Path("connections.yml"),
+    filter: WhereOpt = None,
+    time_dimension: Annotated[
+        str | None,
+        typer.Option(
+            "--time-dimension",
+            help="The time dimension the periods apply to; default: the only one of the model.",
+        ),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option(
+            "--limit", "-l", help="Values per dimension (default 20); the rest go to `other`."
+        ),
+    ] = None,
+    as_of: AsOfOpt = None,
+    rules_as_of: RulesAsOfOpt = None,
+    user: UserOpt = None,
+    agent: AgentOpt = False,
+    evidence: Annotated[
+        bool,
+        typer.Option("--evidence", help="Print the evidence of the four queries after the result."),
+    ] = False,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the answer and its evidence as JSON.")
+    ] = False,
+    as_csv: Annotated[
+        bool,
+        typer.Option("--csv", help="Print the splits as CSV (header + one row per value)."),
+    ] = False,
+) -> None:
+    """Explains why a metric changed between two periods: the change split by the values of
+    each dimension, largest contribution first. The same answer as the MCP tool
+    `explain_change` and `POST /v1/explain-change`, with the same row filters.
+
+    Example:
+
+        cosmos explain-change revenue --before 2026-10-01..2026-10-31
+        --after 2026-11-01..2026-11-30 --by customers.region -u region=Midwest
+    """
+    from cosmos_semantic.service import ChangeRequest, SemanticService
+
+    if as_csv and as_json:
+        _fail(ValueError("use either --csv or --json"))
+    periods = {"before": _period("--before", before), "after": _period("--after", after)}
+    dates = {}
+    for option, value in (("--as-of", as_of), ("--rules-as-of", rules_as_of)):
+        try:
+            dates[option] = dt.date.fromisoformat(value) if value else None
+        except ValueError:
+            _fail(ValueError(f"{option} expects an ISO date (YYYY-MM-DD), got `{value}`"))
+    try:
+        change = ChangeRequest(
+            metric=metric,
+            before=periods["before"],
+            after=periods["after"],
+            dimensions=dimension or [],
+            time_dimension=time_dimension,
+            filters=filter or [],
+            limit=limit,
+            as_of=dates["--as-of"],
+            rules_as_of=dates["--rules-as-of"],
+        )
+        engine = Engine.from_paths(model, load_connections(connections))
+        result = SemanticService(engine).explain_change(
+            change, _principal(user, "mcp" if agent else "cli")
+        )
+    except errors.CosmosError as exc:
+        _fail(exc)
+    ev = result["evidence"]
+
+    def err(text: str) -> None:
+        typer.secho(text, fg=typer.colors.BRIGHT_BLACK, err=True)
+
+    if as_json:
+        typer.echo(json.dumps(result, default=str, ensure_ascii=False, indent=2))
+        return
+    if as_csv:
+        sys.stdout.write(_change_csv(result))
+        _print_change_summary(ev, out=err)
+    else:
+        _print_change(result)
+        typer.echo("")
+        _print_change_summary(ev)
+        for caveat in ev["caveats"]:
+            typer.echo(f"  note    {caveat}")
+    if not ev["checks"]["contributions_sum_to_total"]:
+        typer.secho(
+            "warning: the splits do not add up to the change; see the notes",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+    if evidence:
+        out = (lambda s: typer.echo(s, err=True)) if as_csv else typer.echo
+        for envelope in ev["queries"].values():
+            _print_evidence(envelope, out=out)
+
+
 def _print_evidence(ev: dict, out=typer.echo) -> None:
     out("")
     out(f"evidence  {ev['query_id']}")
@@ -338,6 +753,9 @@ def _print_evidence(ev: dict, out=typer.echo) -> None:
         out(f"  policy  {f['model']}.{f['name']}: {f['filter']} {f['user_fields']}")
     for f in ev.get("metric_filters", []):
         out(f"  kept    {f['text']} (metric filter, after aggregation)")
+    if ev.get("filled_periods"):
+        filled = ev["filled_periods"]
+        out(f"  filled  every {filled['grain']} of {filled['dimension']} between the bounds")
     out(f"  lineage {', '.join(ev['lineage']['models'])}")
     out(
         f"  sql     {ev['sql']['hash'][:16]}  result {ev['result']['hash'][:16]} "
@@ -570,12 +988,22 @@ def check(
         Path | None,
         typer.Option("--log", help="Runs log to append to; default: COSMOS_RUNS_LOG."),
     ] = None,
+    run_questions: Annotated[
+        bool,
+        typer.Option(
+            "--run-questions",
+            help="Also run the verified questions on the data source and compare their "
+            "expected rows; without it (or --cases) they are only planned.",
+        ),
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
+    github: GithubOpt = False,
 ) -> None:
-    """Runs the rule tests and the reconciliation cases and records the run, so the console
-    shows health over time. Exits with 1 when a test or a reconciliation fails (for CI).
+    """Runs the rule tests, the reconciliation cases and the verified questions and records
+    the run, so the console shows health over time. Exits with 1 when a test, a
+    reconciliation or a verified question fails (for CI).
     Risky data source settings, such as a BigQuery source without a byte cap, are warnings on
-    standard error."""
+    standard error (with --github, annotations on standard output)."""
     import os
 
     from cosmos_semantic.checks import append_run, run_checks, run_ok
@@ -583,21 +1011,27 @@ def check(
     from cosmos_semantic.evidence import EvidenceBuilder
     from cosmos_semantic.reconcile import cases_from_bytes
 
+    _exclusive(as_json, github)
     connector = None
     try:
         graph = compile_project(load_project(model))
         loaded, cases_hash = cases_from_bytes(cases.read_bytes()) if cases else ([], None)
+        # The values behind a failing verified question: printed here, never logged.
+        details: dict[str, str] = {}
         name = None
         conns = None
-        if loaded:
+        if loaded or run_questions:
             conns = load_connections(connections)
         elif connections.exists():
             # Only for the warnings: without cases the check does not need the connections.
             with contextlib.suppress(Exception):
                 conns = load_connections(connections)
         for warning in source_warnings(conns) if conns else []:
-            typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
-        if loaded:
+            if github:
+                typer.echo(_annotation("warning", warning, file=connections))
+            else:
+                typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
+        if loaded or run_questions:
             name = source or conns.default or next(iter(conns.data_sources))
             connector = connect(conns.data_sources[name])
         run = run_checks(
@@ -606,11 +1040,15 @@ def check(
             connector=connector,
             source=name,
             cases=loaded,
+            verified_questions=True,
+            verified_details=details,
         )
         # The cases file this run read: the API and MCP (COSMOS_CHECK_CASES) should read the
         # same one, since health matches cases by id.
         run["cases_hash"] = cases_hash
     except (errors.CosmosError, KeyError) as exc:
+        if github:
+            _print_annotations(_load_failure_issues(exc, model))
         _fail(exc)
     finally:
         if connector is not None:
@@ -623,21 +1061,119 @@ def check(
     else:
         tests = run["rule_tests"]
         typer.echo(f"rule tests       {tests['passed']}/{tests['total']} pass")
-        for failure in tests["failures"]:
+        if github:
+            _print_check_annotations(run, model, cases, details)
+        for failure in [] if github else tests["failures"]:
             typer.secho(
                 f"  FAIL {failure['rule']} #{failure['test']}: {failure['detail']}", fg="red"
             )
         for case in run["reconciliations"]:
             causes = ", ".join(c["code"] for c in case.get("causes", [])) or "-"
             ok = case["outcome"] == "pass"
+            if github and case["outcome"] in ("fail", "error"):
+                continue
             typer.secho(
                 f"{case['id']:6} {case['outcome']:7} {case.get('status', ''):9} {causes:30} "
                 f"{case['title']}",
                 fg=typer.colors.GREEN if ok else typer.colors.RED,
             )
+        questions = run.get("verified_questions", [])
+        if questions:
+            passed = sum(1 for q in questions if q["outcome"] == "pass")
+            skipped = sum(1 for q in questions if q["outcome"] == "skipped")
+            typer.echo(
+                f"verified questions {passed}/{len(questions)} pass"
+                + (f", {skipped} planned only" if skipped else "")
+            )
+        for item in questions:
+            if github and item["outcome"] in ("fail", "error"):
+                continue
+            typer.secho(
+                f"{item['id']:30} {item['outcome']:7} "
+                f"{details.get(item['id'], item.get('detail', ''))}",
+                fg=typer.colors.RED
+                if item["outcome"] in ("fail", "error")
+                else typer.colors.GREEN
+                if item["outcome"] == "pass"
+                else None,
+            )
         typer.echo(f"recorded in {path}" if path else "not recorded (set COSMOS_RUNS_LOG or --log)")
     if not run_ok(run):
         raise typer.Exit(1)
+
+
+def _locate_cases(cases: Path) -> dict[str, int]:
+    """The 1-based line of each reconciliation case in its file, by case id."""
+    import yaml
+
+    found: dict[str, int] = {}
+    with contextlib.suppress(OSError, UnicodeDecodeError, yaml.YAMLError):
+        root = yaml.compose(cases.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+        for key, value in root.value if isinstance(root, yaml.MappingNode) else []:
+            if key.value != "cases" or not isinstance(value, yaml.SequenceNode):
+                continue
+            for item in value.value:
+                for k, v in item.value if isinstance(item, yaml.MappingNode) else []:
+                    if k.value == "id" and isinstance(v, yaml.ScalarNode):
+                        found.setdefault(v.value, item.start_mark.line + 1)
+    return found
+
+
+def _print_check_annotations(
+    run: dict, model: Path, cases: Path | None, details: dict[str, str] | None = None
+) -> None:
+    """A check run's failures as GitHub Actions annotations: each failing rule test on its
+    rule's YAML, each failing or erroring reconciliation case on its case."""
+    from cosmos_semantic.loader import locate_members, member_source
+
+    failures = run["rule_tests"]["failures"]
+    members = locate_members(model) if failures else {}
+    for failure in failures:
+        member = f"business_rules.{failure['rule']}"
+        source = member_source(member, members)
+        typer.echo(
+            _annotation(
+                "error",
+                f"rule test #{failure['test']} failed: {failure['detail']}",
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=member,
+            )
+        )
+    bad = [c for c in run["reconciliations"] if c["outcome"] in ("fail", "error")]
+    lines = _locate_cases(cases) if bad and cases else {}
+    for case in bad:
+        if case["outcome"] == "error":
+            message = f"{case['title']}: {case.get('detail', 'case could not run')}"
+        else:
+            causes = ", ".join(f"{c['code']} ({c['summary']})" for c in case.get("causes", []))
+            message = f"{case['title']}: {case.get('status', 'fail')}" + (
+                f"; likely causes: {causes}" if causes else ""
+            )
+        typer.echo(
+            _annotation(
+                "error",
+                message,
+                file=cases,
+                line=lines.get(case["id"]),
+                title=f"reconciliation {case['id']}",
+            )
+        )
+    bad = [q for q in run.get("verified_questions", []) if q["outcome"] in ("fail", "error")]
+    members = locate_members(model) if bad else {}
+    for item in bad:
+        member = f"verified_questions.{item['id']}"
+        source = member_source(member, members)
+        typer.echo(
+            _annotation(
+                "error",
+                f"{item['question']}: "
+                f"{(details or {}).get(item['id'], item.get('detail', item['outcome']))}",
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=member,
+            )
+        )
 
 
 def _print_reconciliation(report: dict) -> None:
@@ -739,6 +1275,206 @@ def impact(
                 f"  consumer    {c['subject'] or '-'} via {c['channel']}: {c['queries']} queries, "
                 f"last {c['last_at']}, using {', '.join(c['members'])}"
             )
+
+
+@app.command("diff")
+def diff_cmd(
+    old: Annotated[
+        Path | None, typer.Argument(help="Previous model version (file or folder).")
+    ] = None,
+    new: Annotated[Path | None, typer.Argument(help="New model version (file or folder).")] = None,
+    base: Annotated[
+        str | None,
+        typer.Option(
+            "--base",
+            help="Compare --model with its version at this Git reference, such as origin/main.",
+        ),
+    ] = None,
+    model: ModelOpt = Path("semantic"),
+    cases: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--cases",
+            help=(
+                "Cases file whose requests are planned on both versions (reference queries, "
+                "reconciliation cases); repeatable."
+            ),
+        ),
+    ] = None,
+    dialect: Annotated[
+        str, typer.Option("--dialect", help="Data source type whose SQL is compared.")
+    ] = "duckdb",
+    as_of: AsOfOpt = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the report as JSON.")] = False,
+    github: Annotated[
+        bool,
+        typer.Option("--github", help="Print each change as a GitHub Actions annotation (for CI)."),
+    ] = False,
+) -> None:
+    """Shows what a model change does: members added, removed or changed with their
+    definition before and after, requests whose SQL changes, and the owners affected.
+    Exits with 0 whether or not the versions differ; 1 when a version cannot be read."""
+    import tempfile
+
+    from cosmos_semantic.connectors import DIALECTS
+    from cosmos_semantic.diff import diff, load_requests, model_at
+
+    _exclusive(as_json, github)
+    if dialect not in DIALECTS:
+        raise typer.BadParameter(f"use one of {', '.join(DIALECTS)}", param_hint="--dialect")
+    if base is not None and old is not None:
+        raise typer.BadParameter("give two model versions or --base, not both")
+    if base is None and (old is None or new is None):
+        raise typer.BadParameter("give two model versions, or --base <git-ref>")
+    with tempfile.TemporaryDirectory(prefix="cosmos-diff-") as tmp:
+        try:
+            if base is not None:
+                new_path = model
+                old_path = model_at(base, model, Path(tmp))
+            else:
+                old_path, new_path = old, new
+            old_graph = compile_project(load_project(old_path))
+            new_graph = compile_project(load_project(new_path))
+            requests = [r for file in cases or [] for r in load_requests(file)]
+            report = diff(
+                old_graph,
+                new_graph,
+                cases=requests,
+                dialect=DIALECTS[dialect],
+                as_of=dt.date.fromisoformat(as_of) if as_of else None,
+            )
+        except (errors.CosmosError, ValueError) as exc:
+            _fail(exc)
+    for item in report["requests"]["changed"]:
+        item["file"] = _display_path(item["file"])
+    if as_json:
+        typer.echo(json.dumps(report, default=str, ensure_ascii=False, indent=2))
+        return
+    if github:
+        _print_diff_annotations(report, new_path)
+        typer.echo(_diff_summary(report))
+        return
+    _print_diff(report)
+
+
+def _diff_summary(report: dict) -> str:
+    from cosmos_semantic.diff import summary
+
+    if not report["changed"]:
+        return "no changes between the two model versions"
+    return f"model diff: {summary(report)}"
+
+
+def _diff_member_key(item: dict, members: dict) -> str | None:
+    """The key under which ``locate_members`` finds a member of the new version."""
+    kind, name = item["kind"], item["name"]
+    if kind == "dimension":
+        model, _, dim = name.partition(".")
+        return f"semantic_models.{model}.dimensions.{dim}"
+    if kind == "measure":
+        suffix = f".measures.{name}"
+        return next(
+            (k for k in members if k.startswith("semantic_models.") and k.endswith(suffix)), None
+        )
+    return {
+        "metric": f"metrics.{name}",
+        "rule": f"business_rules.{name}",
+        "concept": f"glossary.{name}",
+        "system": f"systems.{name}",
+        "process": f"processes.{name}",
+        "model": f"semantic_models.{name}",
+    }.get(kind)
+
+
+def _request_change_text(item: dict) -> str:
+    before, after = item["before"], item["after"]
+    if item["change"] == "sql_changed":
+        return (
+            f"the generated SQL changes (sql_hash {before['sql_hash'][:12]} -> "
+            f"{after['sql_hash'][:12]}); its numbers may change"
+        )
+    if item["change"] == "now_fails":
+        return f"the request no longer plans: {after['error']}"
+    return "the request now plans (it failed on the previous version)"
+
+
+def _print_diff_annotations(report: dict, model: Path) -> None:
+    from cosmos_semantic.diff import before_after
+    from cosmos_semantic.loader import locate_members
+
+    members = locate_members(model) if report["members"] else {}
+    for item in report["members"]:
+        source = None
+        if item["change"] != "removed":
+            key = _diff_member_key(item, members)
+            source = members.get(key) if key else None
+        lines = []
+        if "before" in item:
+            before, after = before_after(item)
+            if item["change"] != "added":
+                lines.append(f"before: {before}")
+            if item["change"] != "removed":
+                lines.append(f"after: {after}")
+        title = f"{item['kind']} {item['name']} {item['change']}"
+        typer.echo(
+            _annotation(
+                "notice",
+                "\n".join(lines) or title,
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=title,
+            )
+        )
+    case_lines: dict[str, dict[str, int]] = {}
+    for item in report["requests"]["changed"]:
+        file = item["file"]
+        if file not in case_lines:
+            case_lines[file] = _locate_cases(Path(file))
+        typer.echo(
+            _annotation(
+                "warning",
+                _request_change_text(item),
+                file=Path(file),
+                line=case_lines[file].get(item["id"]),
+                title=f"request {item['id']}",
+            )
+        )
+    for owner, names in ((report["impact"] or {}).get("owners") or {}).items():
+        typer.echo(_annotation("notice", ", ".join(names), title=f"affected owner {owner}"))
+
+
+def _print_diff(report: dict) -> None:
+    from cosmos_semantic.diff import before_after
+
+    if not report["changed"]:
+        typer.secho(_diff_summary(report), fg=typer.colors.GREEN)
+        return
+    typer.secho(_diff_summary(report), bold=True)
+    colors = {"added": typer.colors.GREEN, "removed": typer.colors.RED}
+    for item in report["members"]:
+        fields = f" ({', '.join(item['fields'])})" if item.get("fields") else ""
+        typer.secho(
+            f"  {item['change']:9} {item['kind']} {item['name']}{fields}",
+            fg=colors.get(item["change"]),
+        )
+        if "before" in item:
+            before, after = before_after(item)
+            if item["change"] != "added":
+                typer.echo(f"            before: {before}")
+            if item["change"] != "removed":
+                typer.echo(f"            after:  {after}")
+    for item in report["requests"]["changed"]:
+        typer.secho(
+            f"  request   {item['id']} ({item['file']}): {_request_change_text(item)}",
+            fg=typer.colors.YELLOW,
+        )
+    impact = report["impact"] or {}
+    for kind, names in impact.get("affected", {}).items():
+        if names:
+            typer.echo(f"  affected  {kind}: {', '.join(names)}")
+    for owner, names in impact.get("owners", {}).items():
+        color = typer.colors.YELLOW if owner == "unowned" else None
+        typer.secho(f"  owner     {owner}: {', '.join(names)}", fg=color)
 
 
 @app.command()
@@ -1216,14 +1952,26 @@ def export_databricks_cmd(
             ),
         ),
     ] = False,
+    yaml_version: Annotated[
+        str,
+        typer.Option(
+            "--yaml-version",
+            help=(
+                "Metric view YAML version: 1.1 (descriptions, labels and glossary synonyms) "
+                "or 0.1, for workspaces without 1.1 (no metadata)."
+            ),
+        ),
+    ] = "1.1",
 ) -> None:
-    """Exports the model as Databricks Unity Catalog metric view YAML (version 0.1): one view
-    per model with measures, with its one-step joins, its dimensions and those of the joined
-    models, its measures, and the simple, ratio and derived metrics over its own measures. The
-    documents are separated by `---`, each after a comment naming its model. What is not
-    exported is listed as warnings on standard error. A model with row filters or sensitivity
-    is refused unless --allow-policy-loss is given, and one with metrics a metric view cannot
-    carry here unless --allow-metric-loss is given."""
+    """Exports the model as Databricks Unity Catalog metric view YAML (version 1.1, or 0.1 with
+    --yaml-version 0.1): one view per model with measures, with its one-step joins, its
+    dimensions and those of the joined models, its measures, and the simple, ratio and derived
+    metrics over its own measures. In 1.1, descriptions are written as `comment`, metric
+    labels as `display_name` and the glossary's labels as `synonyms`. The documents are
+    separated by `---`, each after a comment naming its model. What is not exported is listed
+    as warnings on standard error. A model with row filters or sensitivity is refused unless
+    --allow-policy-loss is given, and one with metrics a metric view cannot carry here unless
+    --allow-metric-loss is given."""
     from cosmos_semantic.interchange.databricks import export_databricks
 
     try:
@@ -1232,6 +1980,7 @@ def export_databricks_cmd(
             catalog=catalog,
             allow_policy_loss=allow_policy_loss,
             allow_metric_loss=allow_metric_loss,
+            yaml_version=yaml_version,
         )
     except (errors.CosmosError, ValueError) as exc:
         _fail(exc)
@@ -1341,11 +2090,17 @@ def test_rules(model: ModelOpt = Path("semantic")) -> None:
 
 @app.command("import")
 def import_cmd(
-    kind: Annotated[str, typer.Argument(help="dbt, ossie, cube or powerbi (.bim or TMDL folder).")],
+    kind: Annotated[
+        str,
+        typer.Argument(
+            help="dbt, ossie, cube, powerbi (.bim or TMDL folder) or databricks (metric views)."
+        ),
+    ],
     source: Annotated[Path, typer.Argument(help="Source file or folder.")],
     output: Annotated[Path, typer.Option("--output", "-o", help="Output .yml file.")],
     schema_name: Annotated[
-        str | None, typer.Option("--schema", help="Table schema (dbt, Cube, Power BI fallback).")
+        str | None,
+        typer.Option("--schema", help="Table schema (dbt, Cube, Databricks, Power BI fallback)."),
     ] = None,
     allow_policy_loss: Annotated[
         bool,
@@ -1357,16 +2112,35 @@ def import_cmd(
             ),
         ),
     ] = False,
+    rls_claim: Annotated[
+        str | None,
+        typer.Option(
+            "--rls-claim",
+            help=(
+                "Power BI: the token claim compared with USERPRINCIPALNAME() in the row filters "
+                "imported from row-level security (default: email)."
+            ),
+        ),
+    ] = None,
 ) -> None:
-    """Imports a model from dbt (latest and legacy), Apache Ossie, Cube (static YAML) or Power BI (.bim or TMDL).
-    A Cube access_policy Cosmos cannot express is refused unless --allow-policy-loss is given."""
+    """Imports a model from dbt (latest and legacy), Apache Ossie, Cube (static YAML), Power BI
+    (.bim or TMDL) or Databricks Unity Catalog metric views (YAML, version 0.1 and 1.1).
+    A Cube access_policy Cosmos cannot express is refused unless --allow-policy-loss is given.
+    Power BI row-level security of the form T[c] = USERPRINCIPALNAME() becomes row filters
+    reading the --rls-claim claim; other roles are reported as warnings."""
     from cosmos_semantic.interchange import dump_project, import_model
 
     options: dict = (
-        {"schema": schema_name} if kind in ("dbt", "cube", "powerbi") and schema_name else {}
+        {"schema": schema_name}
+        if kind in ("dbt", "cube", "powerbi", "databricks") and schema_name
+        else {}
     )
     if kind == "cube" and allow_policy_loss:
         options["allow_policy_loss"] = True
+    if rls_claim is not None:
+        if kind != "powerbi":
+            _fail(ValueError("--rls-claim applies to the Power BI import only"))
+        options["rls_claim"] = rls_claim
     try:
         result = import_model(kind, source, **options)
         graph = compile_project(result.project, strict=False)

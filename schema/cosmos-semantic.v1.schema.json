@@ -543,6 +543,18 @@
           "default": null,
           "description": "Time dimensions only: `timestamp` marks a column that holds an instant in UTC, such as a BigQuery `TIMESTAMP`. On BigQuery the engine reads it as its UTC date and time (`DATETIME(column, 'UTC')`); other data sources ignore it. Default: a date or a date and time without a time zone.",
           "title": "Column Type"
+        },
+        "freshness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Freshness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Time dimensions only, at most one per model: how recent the model's data must be, such as `{max_age: 1 day}`. Every answer that reads the model then carries `data_through` (the latest day with rows of the model under its own row filters for the caller, not filters that reach it only through joins) and a `stale_data` warning when that day is older than `max_age` (DEC-64)."
         }
       },
       "required": [
@@ -602,6 +614,22 @@
         "type"
       ],
       "title": "Entity",
+      "type": "object"
+    },
+    "Freshness": {
+      "additionalProperties": false,
+      "description": "How recent a model's data must be for the answers that read it (DEC-64).",
+      "properties": {
+        "max_age": {
+          "description": "How old the latest day with rows may be, relative to the answer's `as_of`, such as `1 day`, before the answer carries a `stale_data` warning. Days or weeks.",
+          "title": "Max Age",
+          "type": "string"
+        }
+      },
+      "required": [
+        "max_age"
+      ],
+      "title": "Freshness",
       "type": "object"
     },
     "HealthSettings": {
@@ -1385,6 +1413,61 @@
       ],
       "title": "UserContextField",
       "type": "object"
+    },
+    "VerifiedQuestion": {
+      "additionalProperties": false,
+      "description": "A question people ask, tied to the request that answers it (DEC-104).\n\n``cosmos check`` plans every verified question as an AI agent would ask it and, with a\ndata source, runs it and compares the result with ``expect``. Agents receive them as\nexamples (the MCP tool ``verified_questions``).",
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "pattern": "^[a-z_][a-z0-9_]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "question": {
+          "description": "The question, as people ask it.",
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "request": {
+          "additionalProperties": true,
+          "description": "The request that answers it, as `query` takes it: `metrics`, `dimensions`, `filters` and the other fields.",
+          "title": "Request",
+          "type": "object"
+        },
+        "user": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "User context the question is checked with, such as `region: Midwest`, when row filters need it.",
+          "title": "User",
+          "type": "object"
+        },
+        "expect": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The expected rows, keyed by output column, such as `net_revenue: 1234.5`; order does not matter. Numbers are rounded to 4 decimals on both sides, then match within a relative or absolute tolerance of 1e-6. A column left out is not compared. Without it, the request only has to run, and the question does not count as verified.",
+          "title": "Expect"
+        }
+      },
+      "required": [
+        "id",
+        "question",
+        "request"
+      ],
+      "title": "VerifiedQuestion",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -1510,6 +1593,15 @@
         "$ref": "#/$defs/Process"
       },
       "title": "Processes",
+      "type": "array"
+    },
+    "verified_questions": {
+      "default": [],
+      "description": "Questions tied to the request that answers them (DEC-104).",
+      "items": {
+        "$ref": "#/$defs/VerifiedQuestion"
+      },
+      "title": "Verified Questions",
       "type": "array"
     },
     "custom_extensions": {
