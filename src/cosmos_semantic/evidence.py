@@ -527,6 +527,14 @@ CONTRIBUTION_CAVEAT = (
     "Each split adds up to the total change: a value present in one period only counts as "
     "zero in the other, and values past the limit are summed into `other`."
 )
+SHIFT_SHARE_CAVEAT = (
+    "A ratio's or an average's change is split per value into a rate effect (the value's own "
+    "ratio moved, weighted by its average share of the denominator) and a mix effect (its "
+    "share of the denominator moved, weighted by its average ratio), the midpoint shift-share; "
+    "they add up to the value's contribution. A value present in one period only is all mix; "
+    "one with a numerator but no denominator in a period is all rate. Each dimension splits "
+    "the same change into its own rate and mix effects."
+)
 # How far a split's sum may be from the change of the independent totals when the metric's
 # values are floats (summed in a different order by the database), relative to the larger of
 # the two periods' values. Integers must match exactly.
@@ -540,6 +548,7 @@ def change_evidence(
     totals: dict[str, Fraction],
     splits: dict[str, list[Fraction]],
     integral: bool,
+    shift_share: bool = False,
 ) -> dict[str, Any]:
     """The evidence of an `explain_change` answer (DEC-63): the envelopes of its four queries
     (each a `query` envelope, replayable by its `query_id`): per period, the metric grouped by
@@ -549,7 +558,8 @@ def change_evidence(
     ``contributions_sum_to_total`` checks, for every dimension, that the contributions of all
     its values (``splits``, exact) add up to the change of the independent totals: exactly for
     integers, within ``CONTRIBUTION_REL_TOLERANCE`` of the larger period value for floats. A
-    mismatch is not refused: the check fails and a caveat names the dimensions."""
+    mismatch is not refused: the check fails and a caveat names the dimensions. A ratio or an
+    average (``shift_share``, DEC-84) adds the caveat on its rate and mix effects."""
     total_change = totals["after"] - totals["before"]
     tolerance = 0.0 if integral else CONTRIBUTION_REL_TOLERANCE
     allowed = Fraction(tolerance) * max(abs(totals["before"]), abs(totals["after"]))
@@ -567,7 +577,7 @@ def change_evidence(
         "before_total": totals_evidence["before"],
         "after_total": totals_evidence["after"],
     }
-    caveats = [CONTRIBUTION_CAVEAT]
+    caveats = [CONTRIBUTION_CAVEAT, *([SHIFT_SHARE_CAVEAT] if shift_share else [])]
     for envelope in queries.values():
         caveats += [c for c in envelope["caveats"] if c not in caveats]
     if not passed:

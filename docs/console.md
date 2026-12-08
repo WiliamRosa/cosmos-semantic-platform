@@ -189,7 +189,7 @@ The explorer's second view, **Why did this change?** (`/console/explore/?view=ch
 
 | Field | What it sends |
 | --- | --- |
-| Metric | `metric`; `?metric=revenue` preselects it. Only simple metrics over `sum` or `count` measures (and such measures) can be split; the server refuses the others with the reason, which the page shows |
+| Metric | `metric`; `?metric=revenue` preselects it. Simple metrics over `sum` or `count` measures (and such measures), ratios of them and averages can be split; the server refuses the others with the reason, which the page shows. For a ratio or an average the page shows each value's contribution; the rate and mix effects (DEC-84) are in the API answer, not yet on the page |
 | Time dimension | `time_dimension`, or nothing: the server uses the only time dimension of the metric's model |
 | Before and After | `before` and `after`, each `{"start", "end"}`, ISO days, both included. The page opens on the two whole months before the current one |
 | Split by | `dimensions`: one to three categorical or boolean dimensions |

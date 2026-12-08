@@ -252,7 +252,8 @@ def create_app(
         "/v1/explain-change",
         summary=(
             "Why a number changed: a metric in two periods, the change split by each "
-            "dimension's values and ranked by contribution"
+            "dimension's values and ranked by contribution; for a ratio or an average, each "
+            "contribution split into rate and mix effects"
         ),
     )
     def explain_change(body: ChangeRequest, user: User) -> dict[str, Any]:
