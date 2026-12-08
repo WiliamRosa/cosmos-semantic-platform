@@ -1002,7 +1002,8 @@ def check(
     """Runs the rule tests, the reconciliation cases and the verified questions and records
     the run, so the console shows health over time. Exits with 1 when a test, a
     reconciliation or a verified question fails (for CI).
-    Risky data source settings, such as a BigQuery source without a byte cap, are warnings on
+    Risky data source settings, such as a BigQuery source without a byte cap, and risky
+    identity settings, such as COSMOS_OIDC_ISSUER without COSMOS_OIDC_AUDIENCE, are warnings on
     standard error (with --github, annotations on standard output)."""
     import os
 
@@ -1029,6 +1030,11 @@ def check(
         for warning in source_warnings(conns) if conns else []:
             if github:
                 typer.echo(_annotation("warning", warning, file=connections))
+            else:
+                typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
+        for warning in _identity_warnings():
+            if github:
+                typer.echo(_annotation("warning", warning))
             else:
                 typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
         if loaded or run_questions:
@@ -2163,6 +2169,20 @@ def import_cmd(
         raise typer.Exit(1)
 
 
+def _identity_warnings() -> list[str]:
+    """The identity settings in the environment `cosmos serve` would refuse or warn about
+    (DEC-112), as warnings for `cosmos check`. Unreadable settings are `serve`'s to report."""
+    from cosmos_semantic.auth import AuthSettings
+
+    try:
+        settings = AuthSettings.from_env()
+    except Exception:
+        return []
+    problem = settings.startup_error()
+    found = [f"cosmos serve refuses to start: {problem}"] if problem else []
+    return found + settings.warnings()
+
+
 def _service(model: Path, connections: Path):
     import logging
 
@@ -2189,8 +2209,10 @@ def serve(
 
     Identity: COSMOS_OIDC_ISSUER and COSMOS_OIDC_AUDIENCE (provider tokens), or
     COSMOS_DEV_API_KEYS with development keys. COSMOS_PUBLIC_URL is the address clients use
-    (for the OAuth protected resource metadata behind a proxy).
+    (for the OAuth protected resource metadata behind a proxy). With console sign-in
+    (COSMOS_OIDC_CONSOLE_CLIENT_ID), COSMOS_OIDC_AUDIENCE is required.
     """
+    import logging
     import os
 
     import uvicorn
@@ -2202,6 +2224,12 @@ def serve(
         service, authenticator = _service(model, connections)
     except errors.CosmosError as exc:
         _fail(exc)
+    # DEC-112: console sign-in without an audience would accept tokens for any other app.
+    problem = authenticator.settings.startup_error()
+    if problem:
+        _fail(errors.ModelError(problem))
+    for warning in authenticator.settings.warnings():
+        logging.getLogger("cosmos_semantic").warning("warning: %s", warning)
     if not authenticator.settings.enabled and not allow_anonymous:
         _fail(
             errors.ModelError(

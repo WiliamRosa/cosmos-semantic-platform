@@ -39,6 +39,7 @@ REFUSED = {
     "max_order_value_year_to_date",
     "revenue_rolling_7_days",
     "smallest_order_rolling_7_days",
+    "active_customers_30d",
     "revenue_rolling_3_months",
     "order_count_rolling_12_months",
     "largest_order_rolling_3_months",
