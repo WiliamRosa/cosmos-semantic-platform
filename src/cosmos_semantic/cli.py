@@ -521,32 +521,46 @@ def _change_rows(result: dict) -> list[dict]:
     rows = []
     for split in result["breakdowns"]:
         for rank, item in enumerate(split["values"], start=1):
-            rows.append({"dimension": split["dimension"], "rank": rank, **item})
+            rows.append({"dimension": split["dimension"], "rank": rank, **_flat(item)})
         other = split["other"]
         if other:
+            keys = ("before", "after", "change", "share_of_change", "effects")
             rows.append(
                 {
                     "dimension": split["dimension"],
                     "rank": "other",
                     "value": f"({other['values']} more)",
-                    **{k: other[k] for k in ("before", "after", "change", "share_of_change")},
+                    **_flat({k: other[k] for k in keys if k in other}),
                     "present_in": [],
                 }
             )
     return rows
 
 
+def _flat(item: dict) -> dict:
+    """A value of a split with its rate and mix effects (DEC-84) as columns of their own."""
+    effects = item.get("effects")
+    out = {k: v for k, v in item.items() if k != "effects"}
+    if effects:
+        out |= {"rate_effect": effects["rate"], "mix_effect": effects["mix"]}
+    return out
+
+
 CHANGE_COLUMNS = ["dimension", "rank", "value", "before", "after", "change", "share_of_change"]
+# The columns a ratio's or an average's answer adds (DEC-84).
+EFFECT_COLUMNS = ["rate_effect", "mix_effect"]
 
 
 def _change_csv(result: dict) -> str:
     """An `explain_change` answer as CSV: a header, then one row per dimension value, ranked
-    as the text table, with values exactly as the service returns them."""
+    as the text table, with values exactly as the service returns them; a ratio or an average
+    adds its rate and mix effects."""
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(CHANGE_COLUMNS)
+    columns = CHANGE_COLUMNS + (EFFECT_COLUMNS if "decomposition" in result else [])
+    writer.writerow(columns)
     for row in _change_rows(result):
-        writer.writerow(["" if row[c] is None else row[c] for c in CHANGE_COLUMNS])
+        writer.writerow(["" if row[c] is None else row[c] for c in columns])
     return buf.getvalue()
 
 
@@ -571,7 +585,15 @@ def _print_change(result: dict) -> None:
         f"  before {_fmt(before['value'])}  after {_fmt(after['value'])}  "
         f"change {_signed(result['change'])} ({_share(result['relative_change']) or 'n/a'})"
     )
+    shift_share = "decomposition" in result
+    if shift_share:
+        parts = result["decomposition"]
+        typer.echo(
+            f"  rate and mix effects ({parts['method']}) of `{parts['numerator']}` "
+            f"over `{parts['denominator']}`"
+        )
     names = ["#", "value", "before", "after", "change", "share"]
+    names += ["rate", "mix"] if shift_share else []
     for split in result["breakdowns"]:
         rows = [
             [
@@ -582,11 +604,12 @@ def _print_change(result: dict) -> None:
                 _signed(r["change"]),
                 _share(r["share_of_change"]),
             ]
+            + ([_signed(r["rate_effect"]), _signed(r["mix_effect"])] if shift_share else [])
             for r in _change_rows({"breakdowns": [split]})
         ]
         widths = [max([len(n)] + [len(r[i]) for r in rows]) for i, n in enumerate(names)]
         # Text left, numbers right.
-        align = [str.rjust, str.ljust, str.rjust, str.rjust, str.rjust, str.rjust]
+        align = [str.rjust, str.ljust] + [str.rjust] * (len(names) - 2)
         typer.echo("")
         count = split["value_count"]
         typer.echo(f"{split['dimension']}  ({count} value{'' if count == 1 else 's'})")
@@ -612,7 +635,13 @@ def _print_change_summary(ev: dict, out=typer.echo) -> None:
 @app.command("explain-change")
 def explain_change(
     metric: Annotated[
-        str, typer.Argument(help="A simple metric over a sum or count measure, or such a measure.")
+        str,
+        typer.Argument(
+            help=(
+                "A simple metric over a sum or count measure, or such a measure; or a ratio "
+                "of two of those, or an avg measure, split into rate and mix effects too."
+            )
+        ),
     ],
     before: Annotated[
         str,

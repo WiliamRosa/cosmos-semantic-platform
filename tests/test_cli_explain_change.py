@@ -74,7 +74,8 @@ def _service_answer(connections, **change) -> dict:
     for side, text in (("before", BEFORE), ("after", AFTER)):
         start, end = text.split("..")
         period[side] = {"start": start, "end": end}
-    request = ChangeRequest(metric="revenue", **period, as_of=AS_OF, **change)
+    change = {"metric": "revenue"} | change
+    request = ChangeRequest(**period, as_of=AS_OF, **change)
     principal = Principal(user={"region": "Midwest"}, channel="cli")
     return SemanticService(engine).explain_change(request, principal)
 
@@ -199,3 +200,34 @@ def test_a_metric_that_cannot_be_split_is_refused(connections):
     result = _cli(connections, *args)
     assert result.exit_code == 1
     assert "`net_revenue` cannot be split into contributions" in result.output
+
+
+RATIO = ["average_order_value", *REQUEST[1:], "--by", "orders.status"]
+
+
+def test_a_ratio_prints_its_rate_and_mix_effects(connections):
+    """DEC-84: the text table and the CSV add the rate and mix effects of each value."""
+    expected = _service_answer(
+        connections, metric="average_order_value", dimensions=["orders.status"]
+    )
+    values = expected["breakdowns"][0]["values"]
+    text = _cli(connections, *RATIO)
+    assert text.exit_code == 0, text.output
+    assert "rate and mix effects (midpoint_shift_share) of `revenue` over `order_count`" in (
+        text.stdout
+    )
+    header = next(line for line in text.stdout.splitlines() if line.split()[:2] == ["#", "value"])
+    assert header.split()[-2:] == ["rate", "mix"]
+    assert "contributions_sum_to_total passed" in text.stdout
+
+    result = _cli(connections, *RATIO, "--csv")
+    assert result.exit_code == 0, result.output
+    rows = list(csv.reader(io.StringIO(result.stdout)))
+    assert rows[0][-2:] == ["rate_effect", "mix_effect"]
+    for row, item in zip(rows[1:], values, strict=True):
+        assert row[2] == item["value"]
+        assert [float(x) for x in row[-2:]] == [item["effects"]["rate"], item["effects"]["mix"]]
+        assert float(row[-2]) + float(row[-1]) == pytest.approx(float(row[5]), abs=1e-9)
+
+    as_json = _cli(connections, *RATIO, "--json")
+    assert json.loads(as_json.stdout)["breakdowns"] == expected["breakdowns"]
