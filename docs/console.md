@@ -94,6 +94,23 @@ Below the checklist, **Connect an agent** has copy-paste settings for Claude, VS
 GitHub Copilot, Azure AI Foundry and REST, with this server's MCP and API addresses filled in
 and `<token>` where the credential goes. See [Connect agents](connect-agents.md).
 
+It also offers configuration files to download (DEC-107), built in the browser from the MCP
+address: `.mcp.json` for Claude Code, `.vscode/mcp.json` for VS Code and `.cursor/mcp.json` for
+Cursor. None holds a credential: Claude Code and Cursor read the token from the
+`COSMOS_API_KEY` environment variable (`${COSMOS_API_KEY}`, `${env:COSMOS_API_KEY}`), and VS
+Code asks for it once.
+
+**Test the connection** asks a sample question over MCP, the way an agent does, and shows the
+answer with its evidence. The question is the model's first verified question (DEC-104), or
+else its first metric on its own. There is no console endpoint for it: the browser opens an MCP
+session on `/mcp/` with the signed-in user's own credential and calls the read-only tools
+`verified_questions`, `list_members` and `query`, so the answer gets that user's row filters and
+the agent policies (personal data stays out), and it is audited on the `mcp` channel (which
+also completes the checklist's "Connect an AI agent" step). Without a valid credential the
+endpoint answers 401, as it does for any agent. The test is not offered in the live demo or
+when the server does not serve MCP. With the console's dev server on another origin, list it in
+`COSMOS_CORS_ORIGINS`; the server then also allows and exposes the MCP session headers.
+
 ## What each view answers
 
 | View | Question |

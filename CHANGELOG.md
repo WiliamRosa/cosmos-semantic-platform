@@ -9,6 +9,19 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: **Test the connection** and configuration files on Get started, Connect an agent
+  (DEC-107). The button asks a sample question over MCP (the model's first verified question,
+  else its first metric) and shows the answer with its evidence; the browser opens an MCP
+  session on `/mcp/` with the signed-in user's own credential and calls only the read-only
+  tools `verified_questions`, `list_members` and `query`, so row filters, agent policies and
+  the audit (`mcp` channel) apply as for any agent, and no new endpoint is added. The page also
+  downloads `.mcp.json` (Claude Code), `.vscode/mcp.json` (VS Code) and `.cursor/mcp.json`
+  (Cursor) for this server's MCP address, with a `${COSMOS_API_KEY}` placeholder (or VS Code's
+  prompt) in place of any credential. With `COSMOS_CORS_ORIGINS` set, the server now also
+  allows the `Mcp-Session-Id` and `Mcp-Protocol-Version` headers and `DELETE`, and exposes
+  `Mcp-Session-Id`, so the console's dev server can run the test. See
+  [docs/console.md](docs/console.md#get-started) and
+  [Connect agents](docs/connect-agents.md#configuration-files).
 - `explain_change` explains ratios and averages (DEC-84). A ratio metric of `sum` or `count`
   measures of one model, and an `avg` measure whose model declares the `sum` and `count` of its
   expression, are split by each dimension's values from ordinary governed queries of the metric,
