@@ -468,14 +468,14 @@ function cell(value: unknown, number: (v: number, digits?: number) => string): s
   return String(value);
 }
 
-function ResultView({
+export function ResultView({
   result,
   limit,
-  timeDimensions,
+  timeDimensions = [],
 }: {
   result: QueryResult;
   limit: number;
-  timeDimensions: string[];
+  timeDimensions?: string[];
 }) {
   const { t, number, count, date } = useI18n();
   const e = result.evidence;

@@ -410,7 +410,15 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=origins,
-            allow_methods=["GET", "POST"],
-            allow_headers=["Authorization", "X-API-Key", "Content-Type"],
+            allow_methods=["GET", "POST", "DELETE"],
+            # The MCP session headers, for the console's "Test the connection" (DEC-107).
+            allow_headers=[
+                "Authorization",
+                "X-API-Key",
+                "Content-Type",
+                "Mcp-Session-Id",
+                "Mcp-Protocol-Version",
+            ],
+            expose_headers=["Mcp-Session-Id"],
         )
     return console

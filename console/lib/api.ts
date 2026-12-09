@@ -403,7 +403,8 @@ export class ApiError extends Error {
   }
 }
 
-async function headers(): Promise<Record<string, string>> {
+/** The signed-in user's credential as request headers; the MCP connection test sends the same. */
+export async function authHeaders(): Promise<Record<string, string>> {
   // Signed in through the identity provider (DEC-99): its access token, refreshed when needed.
   const token = await accessToken();
   if (token) return { Authorization: `Bearer ${token}` };
@@ -416,6 +417,12 @@ async function headers(): Promise<Record<string, string>> {
 }
 
 const BASE = process.env.NEXT_PUBLIC_COSMOS_API ?? "";
+
+/**
+ * The MCP endpoint of the server this console talks to. The connection test sends the user's
+ * credential here only, never to an address taken from a response.
+ */
+export const MCP_ENDPOINT = `${BASE}/mcp/`;
 
 /** The public demo has no server: it reads JSON snapshots made by console/demo/snapshot.py. */
 export const DEMO = process.env.NEXT_PUBLIC_COSMOS_DEMO === "1";
@@ -455,7 +462,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const response = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: { ...(await headers()), ...(init?.headers ?? {}) },
+    headers: { ...(await authHeaders()), ...(init?.headers ?? {}) },
   });
   if (!response.ok) {
     let detail = response.statusText;
