@@ -464,7 +464,7 @@ function cell(value: unknown, number: (v: number, digits?: number) => string): s
   return String(value);
 }
 
-function ResultView({ result, limit }: { result: QueryResult; limit: number }) {
+export function ResultView({ result, limit }: { result: QueryResult; limit: number }) {
   const { t, number, count, date } = useI18n();
   const e = result.evidence;
   const hashes: [string, string][] = [
