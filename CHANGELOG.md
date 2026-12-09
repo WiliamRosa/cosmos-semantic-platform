@@ -14,15 +14,17 @@ format or the API; such changes are listed under **Changed**.
   dimensions, so "each region's share of revenue" is one governed metric. The request's
   filters, the metric's filter and the row filters apply to both sides: the denominator joins
   the models the request's dimensions reach, without grouping by them, so a user restricted to a
-  region gets shares of what they can see. The planner adds one CTE per model
+  region gets shares of what they can see (a row filter on a model the request does not
+  reach applies to neither side, as for any metric, and the evidence says so). The planner adds one CTE per model
   (`<model>_agg_total`, one row) CROSS JOINed to the result, with the ratio's division; ratios
   without the option keep byte-identical SQL and `sql_hash` (the pinned SQL of every reference
   request is unchanged). The evidence gives the share's `denominator_over` with the dimensions
   its denominator ignores, and a caveat. The example adds `revenue_share`. The first slice reads
   measures, simple metrics and ratios, and refuses with the reason a share inside another
   metric, a share requested with `metric_filters`, `fill_periods`, cumulative metrics or offsets,
-  and a share by a dimension behind a one-to-many bridge; `explain_change` and the Cube, dbt,
-  Databricks and Ossie exports do not carry shares yet. Reference cases A90 to A95 and a
+  and a share by a dimension behind a one-to-many bridge; `explain_change` refuses shares, the
+  Cube, dbt and Databricks exports do not carry them yet, and the Ossie export keeps them only
+  in the Cosmos extension. Reference cases A90 to A95 and a
   randomized cross-database draw of shares. See
   [share of the total](docs/semantic-model.md#share-of-the-total).
 - `explain_change` explains ratios and averages (DEC-84). A ratio metric of `sum` or `count`
