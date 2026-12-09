@@ -183,16 +183,30 @@ export function previousPeriod(period: Period): Period {
   return { start: shift(period.start, -days), end: shift(period.start, -1) };
 }
 
+/** The grain a dimension reference names (`orders.ordered_at__day` -> `day`), or null. */
+function grainOf(dimension: string): string | null {
+  const m = /__(hour|day|week|month|quarter|year)$/.exec(dimension);
+  return m ? m[1] : null;
+}
+
 /**
- * The closed period of days a request's filters keep on one time dimension: `>=`/`>` for the
- * start, `<=`/`<` for the end, or `=` for a single day. Null unless exactly one time dimension
- * has both a start and an end on whole days and every filter on it is one of those.
+ * The closed period of days a request's filters keep on one time dimension, read only where it
+ * is exactly the days `explain_change` compares (`<time>__day >= start AND <= end`):
+ * - on `<time>__day`, `>=`/`>` give the start, `<=`/`<` the end and `=` a single day;
+ * - on the time dimension itself (a date or a timestamp), only `>=` a day for the start and `<`
+ *   a day for the end (half-open at midnight). `<=`, `>` or `=` a day stop or start at midnight
+ *   on a timestamp, so they would not be whole days and are refused;
+ * - any other grain (hour, week, month, quarter, year) is refused.
+ * Null unless exactly one time dimension has both a start and an end and every filter on it
+ * is one of those.
  */
 export function requestPeriod(
   filters: unknown[],
   timeDimensions: string[],
 ): (Period & { timeDimension: string }) | null {
   const bounds = new Map<string, { start: string | null; end: string | null; ok: boolean }>();
+  const later = (a: string | null, x: string) => (a === null || x > a ? x : a);
+  const earlier = (a: string | null, x: string) => (a === null || x < a ? x : a);
   for (const f of filters) {
     if (!f || typeof f !== "object") continue;
     const { dimension, op, value } = f as StructuredFilter;
@@ -200,20 +214,23 @@ export function requestPeriod(
     const key = base(dimension);
     const b = bounds.get(key) ?? { start: null, end: null, ok: true };
     bounds.set(key, b);
-    if (!isDay(value)) {
+    const grain = grainOf(dimension);
+    if (!isDay(value) || (grain !== null && grain !== "day")) {
       b.ok = false;
       continue;
     }
-    const later = (a: string | null, x: string) => (a === null || x > a ? x : a);
-    const earlier = (a: string | null, x: string) => (a === null || x < a ? x : a);
-    if (op === ">=") b.start = later(b.start, value);
-    else if (op === ">") b.start = later(b.start, shift(value, 1));
-    else if (op === "<=") b.end = earlier(b.end, value);
+    if (grain === "day") {
+      if (op === ">=") b.start = later(b.start, value);
+      else if (op === ">") b.start = later(b.start, shift(value, 1));
+      else if (op === "<=") b.end = earlier(b.end, value);
+      else if (op === "<") b.end = earlier(b.end, shift(value, -1));
+      else if (op === "=") {
+        b.start = later(b.start, value);
+        b.end = earlier(b.end, value);
+      } else b.ok = false;
+    } else if (op === ">=") b.start = later(b.start, value);
     else if (op === "<") b.end = earlier(b.end, shift(value, -1));
-    else if (op === "=") {
-      b.start = later(b.start, value);
-      b.end = earlier(b.end, value);
-    } else b.ok = false;
+    else b.ok = false;
   }
   const closed = [...bounds].filter(([, b]) => b.ok && b.start !== null && b.end !== null && b.start <= b.end);
   if (closed.length !== 1 || bounds.size !== 1) return null;
@@ -228,7 +245,12 @@ export type CompareProblem = "metrics" | "period" | "filters";
 export type ChangePrefill = Pick<
   ChangeForm,
   "metric" | "timeDimension" | "beforeStart" | "beforeEnd" | "afterStart" | "afterEnd" | "dimensions"
-> & { filters: (string | StructuredFilter)[] };
+> & {
+  filters: (string | StructuredFilter)[];
+  /** The answer's own reference dates, when its request named them. */
+  asOf?: string;
+  rulesAsOf?: string;
+};
 
 /**
  * The comparison of an answer with the period of equal length just before it, as the prefilled
@@ -241,7 +263,13 @@ export function compareWithPrevious(
   evidence: { request?: unknown; metrics?: { measures?: { model?: string }[] }[]; policies?: { row_filters?: { model: string }[] } },
   timeDimensions: string[],
 ): { prefill: ChangePrefill; href: string; unfiltered: string[] } | { problem: CompareProblem } {
-  const request = (evidence.request ?? {}) as { metrics?: unknown; dimensions?: unknown; filters?: unknown };
+  const request = (evidence.request ?? {}) as {
+    metrics?: unknown;
+    dimensions?: unknown;
+    filters?: unknown;
+    as_of?: unknown;
+    rules_as_of?: unknown;
+  };
   const metrics = list<string>(request.metrics);
   if (metrics.length !== 1 || typeof metrics[0] !== "string") return { problem: "metrics" };
   const filters = list<unknown>(request.filters);
@@ -269,6 +297,9 @@ export function compareWithPrevious(
     dimensions,
     filters: carried,
   };
+  // The same reference dates as the answer, so rules and "today" read the same day.
+  if (isDay(request.as_of)) prefill.asOf = request.as_of;
+  if (isDay(request.rules_as_of)) prefill.rulesAsOf = request.rules_as_of;
   return { prefill, href: changeHref(prefill), unfiltered: unfilteredModels(evidence, carried) };
 }
 
@@ -302,6 +333,8 @@ export function changeHref(prefill: ChangePrefill): string {
   q.set("before_end", prefill.beforeEnd);
   q.set("after_start", prefill.afterStart);
   q.set("after_end", prefill.afterEnd);
+  if (prefill.asOf) q.set("as_of", prefill.asOf);
+  if (prefill.rulesAsOf) q.set("rules_as_of", prefill.rulesAsOf);
   for (const d of prefill.dimensions) q.append("split", d);
   for (const f of prefill.filters) q.append("filter", typeof f === "string" ? f : JSON.stringify(f));
   return `/explore/?${q.toString()}`;
@@ -337,7 +370,11 @@ export function prefillFromParams(params: [string, string][]): ChangePrefill | n
   const all = (name: string) => params.filter(([k]) => k === name).map(([, v]) => v);
   const days = ["before_start", "before_end", "after_start", "after_end"].map(one);
   if (!days.every(isDay)) return null;
+  const asOf = one("as_of");
+  const rulesAsOf = one("rules_as_of");
   return {
+    ...(isDay(asOf) ? { asOf } : {}),
+    ...(isDay(rulesAsOf) ? { rulesAsOf } : {}),
     metric: one("metric"),
     timeDimension: one("time"),
     beforeStart: days[0],

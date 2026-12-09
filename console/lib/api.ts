@@ -686,6 +686,9 @@ export interface ChangeRequest {
   time_dimension?: string;
   filters?: (string | StructuredFilter)[];
   limit?: number;
+  /** ISO days; "today" and the rule versions of all four queries (default: today). */
+  as_of?: string;
+  rules_as_of?: string;
 }
 
 /** One value of a dimension's split, as the server ranked it (largest contribution first). */

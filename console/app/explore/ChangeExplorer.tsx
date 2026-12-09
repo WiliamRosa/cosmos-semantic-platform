@@ -74,6 +74,8 @@ export function ChangeExplorer({
       dimensions: prefill.dimensions.filter((d) => splitDimensions.some((x) => x.name === d)),
       limit: DEFAULT_CHANGE_VALUES,
       filters: prefill.filters,
+      asOf: prefill.asOf,
+      rulesAsOf: prefill.rulesAsOf,
     };
   });
   const [busy, setBusy] = useState(false);
@@ -107,6 +109,16 @@ export function ChangeExplorer({
           <Rich text={t("change.lead")} />
         </p>
         {prefill && <p className="mb-4 text-sm text-sky-800 dark:text-sky-300">{t("change.prefilled")}</p>}
+        {(form.asOf || form.rulesAsOf) && (
+          <p className="mb-4 text-xs text-slate-500">
+            {[
+              form.asOf ? `as_of ${form.asOf}` : null,
+              form.rulesAsOf ? `rules_as_of ${form.rulesAsOf}` : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        )}
         <div className="grid gap-4 md:grid-cols-2">
           <div>
             <label htmlFor="change-metric" className={label}>

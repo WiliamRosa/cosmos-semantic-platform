@@ -195,7 +195,18 @@ Under the result, **Why this number?** (DEC-106) draws the answer's evidence env
 6. **SQL**: the SQL fingerprint (`sql.hash`), the data source and the dialect.
 7. **Freshness** and **Caveats**, when the envelope has them (DEC-64).
 
-**Compare with the previous period** opens **Why did this change?** prefilled from the answer: the same metric, the time dimension and days of the answer's period as **After**, the period of equal length just before it as **Before** (for example 2026-11-01 to 2026-11-30 against 2026-10-02 to 2026-10-31), the answer's other filters (structured filters and business rules) and its other dimensions (up to three) as the split. Nothing runs until **Explain the change** is pressed, and the server computes both periods. The answer needs one metric and a closed period of days on one time dimension (`>=` or `>` and `<=` or `<`, or `=` for one day); otherwise the card says what is missing. When the caller's row filter reached the answer only through a dimension (for example a region filter on `customers` with a split by `customers.state`), the card warns that the comparison's period values are the metric alone with the same filters, which the row filter may not restrict; the `contributions_sum_to_total` check then fails and says so. Filter on that model (for example `customers.segment is not null`) to keep the slices aligned.
+**Compare with the previous period** opens **Why did this change?** prefilled from the answer: the same metric, the time dimension and days of the answer's period as **After**, the period of equal length just before it as **Before**, the answer's other filters (structured filters and business rules), its `as_of` and `rules_as_of` when it named them, and its other dimensions (up to three) as the split. Nothing runs until **Explain the change** is pressed, and the server computes both periods as whole days (`<time>__day >= start` and `<= end`).
+
+The answer needs one metric and a period that is exactly whole days on one time dimension; otherwise the card says what is missing:
+
+| Filters of the answer | Period | Compared |
+| --- | --- | --- |
+| `orders.ordered_at >= 2026-11-01` and `orders.ordered_at < 2026-12-01` | 2026-11-01 to 2026-11-30, against 2026-10-02 to 2026-10-31 | Yes |
+| `orders.ordered_at__day >= 2026-11-01` and `<= 2026-11-30` (or `>`, `<`, `=` for one day) | 2026-11-01 to 2026-11-30 | Yes |
+| `orders.ordered_at <= 2026-11-30`, `> 2026-10-31` or `= 2026-11-30` | On a timestamp these stop or start at midnight, so they are not whole days | No |
+| Any bound on the `__hour`, `__week`, `__month`, `__quarter` or `__year` grain | Not the days the comparison reads | No |
+
+In the explorer, filter the time dimension with `>=` the first day and `<` the day after the last. When the caller's row filter reached the answer only through a dimension (for example a region filter on `customers` with a split by `customers.state`), the card warns that the comparison's period values are the metric alone with the same filters, which the row filter may not restrict; the `contributions_sum_to_total` check then fails and says so. Filter on that model (for example `customers.segment is not null`) to keep the slices aligned.
 
 ### Why did this change?
 

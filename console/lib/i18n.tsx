@@ -286,7 +286,7 @@ const en = {
     "Opens Why did this change? for the same metric and filters, against the period of equal length just before this one.",
   "why.compare.metrics": "Comparing needs an answer with exactly one metric.",
   "why.compare.period":
-    "To compare, filter one time dimension to a first and a last day (for example `>=` and `<=`), then run the query again.",
+    "To compare, filter one time dimension with `>=` the first day and `<` the day after the last (or use its `__day` grain), then run the query again. Other grains, and `<=`, `>` or `=` on the dimension itself, are not whole days.",
   "why.compare.filters": "This answer has a filter that cannot be carried over to the comparison.",
   "why.compare.unfiltered":
     "Your row filter on {models} restricted this answer through its dimensions. The comparison's period values are the metric alone with the same filters, which may not read {models}: they can differ from this answer, and its `contributions_sum_to_total` check will say so.",
@@ -907,7 +907,7 @@ const pt: Record<Key, string> = {
     "Abre Por que mudou? para a mesma métrica e os mesmos filtros, contra o período de mesmo tamanho logo antes deste.",
   "why.compare.metrics": "A comparação precisa de uma resposta com exatamente uma métrica.",
   "why.compare.period":
-    "Para comparar, filtre uma dimensão de tempo por um primeiro e um último dia (por exemplo `>=` e `<=`) e execute a consulta de novo.",
+    "Para comparar, filtre uma dimensão de tempo com `>=` o primeiro dia e `<` o dia seguinte ao último (ou use a granularidade `__day`) e execute a consulta de novo. Outras granularidades, e `<=`, `>` ou `=` na própria dimensão, não são dias inteiros.",
   "why.compare.filters": "Esta resposta tem um filtro que não pode ser levado para a comparação.",
   "why.compare.unfiltered":
     "Seu filtro de linha em {models} restringiu esta resposta por meio das dimensões dela. Os valores dos períodos na comparação são a métrica sozinha com os mesmos filtros, que podem não ler {models}: eles podem diferir desta resposta, e a verificação `contributions_sum_to_total` vai indicar isso.",

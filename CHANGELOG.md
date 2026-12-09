@@ -15,8 +15,10 @@ format or the API; such changes are listed under **Changed**.
   claim values, and the caller's filters the answer does not read), the SQL fingerprint, and
   freshness and caveats when present. "Compare with the previous period" opens "Why did this
   change?" prefilled with the same metric, filters and split, the answer's period as `after` and
-  the period of equal length just before it as `before`; the existing
-  `POST /v1/explain-change` computes both when the analyst runs it. No new endpoint, and the
+  the period of equal length just before it as `before`, and the answer's `as_of` and
+  `rules_as_of`; the existing `POST /v1/explain-change` computes both when the analyst runs it.
+  The period is read only where it is exactly whole days: `>=` and `<` on the time dimension,
+  or any bound on its `__day` grain; other shapes and grains are refused with the reason. No new endpoint, and the
   browser computes no number. When the caller's row filter reached the answer only through a
   dimension, the card warns that the comparison's period values may not apply it. See
   [Why this number?](docs/console.md#why-this-number).
