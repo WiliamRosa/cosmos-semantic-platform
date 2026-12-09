@@ -144,7 +144,7 @@ def test_sqlserver_stops_a_query_at_the_timeout():
         with pytest.raises(ConnectorError, match="1-second timeout"):
             connector.execute(SLOW_SQLSERVER)
         assert time.monotonic() - started < 15
-        # The timed-out connection is discarded; the next query gets a working one.
+        # After a timeout the next query still gets a working connection.
         assert connector.execute("SELECT 42 AS answer").to_pylist() == [{"answer": 42}]
     finally:
         connector.close()
