@@ -174,6 +174,15 @@ format or the API; such changes are listed under **Changed**.
   each query's evidence, `--json` the full answer and `--csv` one row per value. A period that
   is not `START..END` with ISO dates is refused with a clear message. See `docs/quickstart.md`.
 
+- `metric_filters` on windows and offsets in the randomized cross-database test (DEC-68):
+  `tests/test_cross_db.py` now also draws 16 requests with a running total (to date), a
+  rolling window in days or in months, or an offset and a condition on its value, each kind
+  without and with a filter on its time dimension (DEC-34, DEC-48, DEC-54, DEC-59), beside a
+  plain metric or none, another dimension and another filter or none, planned on every dialect
+  before they are kept (DEC-58). Every configured database must keep the same rows with the
+  same numbers. A coverage test fails if a later change stops drawing a kind, with or without
+  the date filter. The eight plain metric-filter draws are unchanged. Test-only change.
+
 - Distinct windows in the example and the randomized cross-database test (DEC-61): the
   e-commerce example (and the `retail` pack seeded from it) gains `active_customers_30d`, the
   distinct customers who bought in the 30 days ending on each day, a rolling window over the
