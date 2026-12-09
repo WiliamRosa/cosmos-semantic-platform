@@ -105,7 +105,7 @@ and `<token>` where the credential goes. See [Connect agents](connect-agents.md)
 | Ready for agents | Is the model ready for AI agents? Each metric's score (description, owner, synonyms, personal-data classification by a heuristic on names, example questions) with how to fix each gap, the verified questions with their latest check, and whether the model is approved for agents: every verified question passed its latest run on the current model (DEC-104) |
 | Catalog | What does this metric or rule mean, and can I trust it? Definition, formula, versions, reconciliations, trust badges, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
-| Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope. "Why did this change?" splits the change between two periods by dimension values |
+| Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope, drawn as a chain by "Why this number?". "Why did this change?" splits the change between two periods by dimension values |
 | Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
 | Usage and cost | Who asks what, and at what estimated cost? Admins only |
 
@@ -183,13 +183,27 @@ An answer has two downloads (DEC-94), both built in the browser from the respons
 
 The files are named after the metric and the query id (`cosmos-revenue-<query id>.csv`, `cosmos-revenue-<query id>-evidence.json`). They hold only what the API returned to the console's credential, so personal data the API refuses or masks stays refused or masked. The evidence file includes the caller's identity claims (`user_context`) and the SQL, as the page does; it is saved unencrypted, so handle it like the answer itself.
 
+### Why this number?
+
+Under the result, **Why this number?** (DEC-106) draws the answer's evidence envelope as a chain, read from the response the page already has, with no further request and no number computed in the browser:
+
+1. **Metric**: the metric, its type and formula.
+2. **Measures**: the leaf measures it reads, with their aggregation and model.
+3. **Tables**: the tables those models read.
+4. **Business rules**: each rule the answer used, how it was used, the version (the day it took effect; "only version" for a rule without history, and the number of versions when it has several), a mark when it was not the current version, and its tests.
+5. **Row filters**: the row filters that restricted the answer, with the caller's own claim values, and, greyed, the caller's row filters on models the answer does not read (`row_filters_not_applied`, DEC-83). These come from the caller's own evidence, so no one else's filters or values are shown.
+6. **SQL**: the SQL fingerprint (`sql.hash`), the data source and the dialect.
+7. **Freshness** and **Caveats**, when the envelope has them (DEC-64).
+
+**Compare with the previous period** opens **Why did this change?** prefilled from the answer: the same metric, the time dimension and days of the answer's period as **After**, the period of equal length just before it as **Before** (for example 2026-11-01 to 2026-11-30 against 2026-10-02 to 2026-10-31), the answer's other filters (structured filters and business rules) and its other dimensions (up to three) as the split. Nothing runs until **Explain the change** is pressed, and the server computes both periods. The answer needs one metric and a closed period of days on one time dimension (`>=` or `>` and `<=` or `<`, or `=` for one day); otherwise the card says what is missing. When the caller's row filter reached the answer only through a dimension (for example a region filter on `customers` with a split by `customers.state`), the card warns that the comparison's period values are the metric alone with the same filters, which the row filter may not restrict; the `contributions_sum_to_total` check then fails and says so. Filter on that model (for example `customers.segment is not null`) to keep the slices aligned.
+
 ### Why did this change?
 
 The explorer's second view, **Why did this change?** (`/console/explore/?view=change`, DEC-88), compares a metric between two periods and splits the change by the values of one to three dimensions. It calls the existing `POST /v1/explain-change` ([contribution analysis](architecture.md#contribution-analysis)); there is no console endpoint for it.
 
 | Field | What it sends |
 | --- | --- |
-| Metric | `metric`; `?metric=revenue` preselects it. Simple metrics over `sum` or `count` measures (and such measures), ratios of them and averages can be split; the server refuses the others with the reason, which the page shows. For a ratio or an average the page shows each value's contribution; the rate and mix effects (DEC-84) are in the API answer, not yet on the page |
+| Metric | `metric`; `?metric=revenue` preselects it, and an answer's **Compare with the previous period** prefills the whole form, with the filters it carries over listed (and removable) above **Explain the change**. Simple metrics over `sum` or `count` measures (and such measures), ratios of them and averages can be split; the server refuses the others with the reason, which the page shows. For a ratio or an average the page shows each value's contribution; the rate and mix effects (DEC-84) are in the API answer, not yet on the page |
 | Time dimension | `time_dimension`, or nothing: the server uses the only time dimension of the metric's model |
 | Before and After | `before` and `after`, each `{"start", "end"}`, ISO days, both included. The page opens on the two whole months before the current one |
 | Split by | `dimensions`: one to three categorical or boolean dimensions |

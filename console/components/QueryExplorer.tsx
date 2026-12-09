@@ -7,11 +7,13 @@
 // dialect, so the console never quotes or escapes it, and checks it like any other request.
 // The same credential, row filters and audit apply as for any API client. Everything shown is
 // rendered as text. An answer downloads as CSV, and its evidence as JSON (DEC-94), built in
-// the browser from the response alone.
+// the browser from the response alone. "Why this number?" (DEC-106) draws that evidence as a
+// chain and links to the comparison with the previous period.
 
 import { Download, FileJson, Play, Plus, SquareTerminal, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { WhyThisNumber } from "@/app/explore/WhyThisNumber";
 import {
   ApiError,
   endpoints,
@@ -336,7 +338,9 @@ export function QueryExplorer({ members, initialMetric }: { members: Members; in
         {outcome?.kind === "sql" && (
           <SqlCard sql={outcome.preview.sql} note={`${t("explore.previewOnly")} · ${outcome.preview.dialect}`} />
         )}
-        {outcome?.kind === "result" && <ResultView result={outcome.result} limit={limit} />}
+        {outcome?.kind === "result" && (
+          <ResultView result={outcome.result} limit={limit} timeDimensions={timeDimensions.map((d) => d.name)} />
+        )}
         {!outcome && <Empty>{t("explore.empty")}</Empty>}
       </div>
     </div>
@@ -464,7 +468,15 @@ function cell(value: unknown, number: (v: number, digits?: number) => string): s
   return String(value);
 }
 
-function ResultView({ result, limit }: { result: QueryResult; limit: number }) {
+function ResultView({
+  result,
+  limit,
+  timeDimensions,
+}: {
+  result: QueryResult;
+  limit: number;
+  timeDimensions: string[];
+}) {
   const { t, number, count, date } = useI18n();
   const e = result.evidence;
   const hashes: [string, string][] = [
@@ -541,6 +553,8 @@ function ResultView({ result, limit }: { result: QueryResult; limit: number }) {
         )}
         {result.row_count >= limit && <p className="mt-3 text-xs text-slate-500">{t("explore.atLimit")}</p>}
       </Card>
+
+      <WhyThisNumber evidence={e} timeDimensions={timeDimensions} />
 
       <Card
         title={t("explore.evidence")}
