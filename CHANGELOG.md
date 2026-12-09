@@ -200,6 +200,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- SQL Server and DuckDB sources now enforce `timeout_seconds` (DEC-92); they used to ignore it,
+  so a runaway query ran on. On SQL Server the driver's query timeout is set before each query
+  (pymssql's `query_timeout`, or pyodbc's connection `timeout`), and the timed-out connection
+  is discarded; on DuckDB a timer interrupts the connection, and a timer that fires after the
+  query ended does nothing, so it cannot stop a later query. Both refuse the query with "the
+  query ran longer than the source's N-second timeout". Setup scripts (demo data) still run
+  without it. Numbers and SQL do not change. Databricks is next. See the README's data
+  sources.
 - Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
   bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
   customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:

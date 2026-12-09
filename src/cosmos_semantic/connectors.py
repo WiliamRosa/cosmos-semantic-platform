@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Literal
@@ -208,25 +209,60 @@ class Connector(ABC):
         pass
 
 
+def _timeout_error(config: DataSourceConfig) -> ConnectorError:
+    """The error of a query stopped at the source's timeout, for the sources whose driver
+    reports it in a form of its own (DuckDB and SQL Server)."""
+    return ConnectorError(
+        f"the query ran longer than the source's {int(config.timeout_seconds)}-second timeout "
+        "(`timeout_seconds`) and was stopped; use filters, fewer dimensions or a higher timeout"
+    )
+
+
 class DuckDBConnector(Connector):
+    """DuckDB has no statement timeout setting: a timer interrupts the connection when a query
+    runs longer than the source's timeout. The timer is cancelled when the query ends, and a
+    timer that fires after that does nothing, so it cannot stop a later query."""
+
     def __init__(self, config: DataSourceConfig) -> None:
         super().__init__(config)
         import duckdb
 
+        self._duckdb = duckdb
         self._con = duckdb.connect(config.path or ":memory:")
+        self._interrupt_lock = threading.Lock()
 
     @property
     def connection(self):
         return self._con
 
     def _run(self, sql: str, fetch_limit: int) -> pa.Table:
-        relation = self._con.sql(sql)
-        batch = min(fetch_limit, 100_000)
-        if hasattr(relation, "to_arrow_reader"):
-            reader = relation.to_arrow_reader(batch)
-        else:
-            reader = relation.fetch_arrow_reader(batch)
-        return _read_limited(reader, fetch_limit)
+        state = {"running": True, "interrupted": False}
+
+        def interrupt() -> None:
+            with self._interrupt_lock:
+                if state["running"]:
+                    state["interrupted"] = True
+                    self._con.interrupt()
+
+        timer = threading.Timer(self.config.timeout_seconds, interrupt)
+        timer.daemon = True
+        timer.start()
+        try:
+            relation = self._con.sql(sql)
+            batch = min(fetch_limit, 100_000)
+            if hasattr(relation, "to_arrow_reader"):
+                reader = relation.to_arrow_reader(batch)
+            else:
+                reader = relation.fetch_arrow_reader(batch)
+            return _read_limited(reader, fetch_limit)
+        except self._duckdb.InterruptException:
+            if state["interrupted"]:
+                raise _timeout_error(self.config) from None
+            raise
+        finally:
+            with self._interrupt_lock:
+                state["running"] = False
+            timer.cancel()
 
     def run_script(self, sql: str) -> None:
         self._con.execute(sql)
@@ -708,15 +744,26 @@ class SQLAlchemyConnector(Connector):
         import sqlalchemy as sa
 
         with self._engine.connect() as con:
-            result = con.execute(sa.text(sql))
-            names = _unique_names(list(result.keys()))
-            rows = result.fetchmany(fetch_limit)
+            sqlserver = self.config.type == "sqlserver"
+            if sqlserver:
+                _sqlserver_query_timeout(con, int(self.config.timeout_seconds))
+            try:
+                result = con.execute(sa.text(sql))
+                names = _unique_names(list(result.keys()))
+                rows = result.fetchmany(fetch_limit)
+            except sa.exc.DBAPIError as exc:
+                if sqlserver and _is_sqlserver_timeout(exc):
+                    raise _timeout_error(self.config) from None
+                raise
         return pa.table({n: [r[i] for r in rows] for i, n in enumerate(names)})
 
     def run_script(self, sql: str) -> None:
         import sqlalchemy as sa
 
         with self._engine.begin() as con:
+            if self.config.type == "sqlserver":
+                # Setup scripts (demo data) are not queries and run without the timeout.
+                _sqlserver_query_timeout(con, 0)
             con.execute(sa.text(sql))
 
     def close(self) -> None:
@@ -737,6 +784,27 @@ def _session_setup(config: DataSourceConfig) -> list[str]:
             f"SET SESSION max_statement_time = {int(config.timeout_seconds)}",
         ]
     return []
+
+
+def _sqlserver_query_timeout(con, seconds: int) -> None:
+    """Sets the query timeout of a SQL Server connection before each query (0: none). pymssql
+    keeps it in FreeTDS, which applies it to the whole process, so it is set again right
+    before every query rather than once per connection; pyodbc keeps it per connection."""
+    dbapi_con = con.connection.dbapi_connection
+    inner = getattr(dbapi_con, "_conn", None)  # pymssql
+    if inner is not None and hasattr(inner, "query_timeout"):
+        inner.query_timeout = seconds
+    elif hasattr(dbapi_con, "timeout"):  # pyodbc
+        dbapi_con.timeout = seconds
+
+
+def _is_sqlserver_timeout(exc: Exception) -> bool:
+    """pymssql reports a query timeout as DB-Lib error 20003; pyodbc as SQLSTATE HYT00."""
+    text = str(getattr(exc, "orig", exc))
+    return any(
+        marker in text
+        for marker in ("message 20003", "Adaptive Server connection timed out", "HYT00")
+    )
 
 
 def _unique_names(names: list[str]) -> list[str]:
