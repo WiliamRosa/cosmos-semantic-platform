@@ -891,6 +891,11 @@ class _DbtWriter:
         if isinstance(metric, SimpleMetric):
             item: dict[str, Any] = {"type": "simple", "type_params": {"measure": metric.measure}}
         elif isinstance(metric, RatioMetric):
+            if metric.denominator_over is not None:
+                raise _NotExported(
+                    "it is a share of the total (`denominator_over: all`, DEC-79), whose denominator ignores the query's grouping; a MetricFlow "
+                    "ratio cannot express it yet"
+                )
             params = {"numerator": self._use(metric.numerator)}
             params["denominator"] = self._use(metric.denominator)
             item = {"type": "ratio", "type_params": params}

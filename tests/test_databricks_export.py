@@ -49,6 +49,7 @@ REFUSED = {
     "order_count_7_days_earlier",
     "collection_gap",
     "items_per_order",
+    "revenue_share",
 }
 # Per view, the dimensions the numbers are compared by: none (the total), one of the model's
 # own and one of a joined model.

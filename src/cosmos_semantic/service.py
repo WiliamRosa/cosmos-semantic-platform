@@ -272,6 +272,11 @@ def _change_shape(graph: Any, name: str) -> dict[str, Any] | str:
 
 
 def _ratio_shape(graph: Any, metric: RatioMetric) -> dict[str, Any] | str:
+    if metric.denominator_over is not None:
+        return (
+            "a share of the total (`denominator_over: all`, DEC-79) is not split yet; explain "
+            f"its numerator (`{metric.numerator}`)"
+        )
     if metric.filter:
         return (
             "a ratio with a filter of its own is not split yet; explain its numerator "

@@ -259,6 +259,12 @@ def _metric_text(metric) -> str:
         text = f"the measure `{metric.measure}`"
         return f"{text}, only where {metric.filter}" if metric.filter else text
     if isinstance(metric, RatioMetric):
+        if metric.denominator_over is not None:
+            # A share of the total (DEC-79).
+            return (
+                f"`{metric.numerator}` divided by `{metric.denominator}` over all groups "
+                "(a share of the total)"
+            )
         return f"`{metric.numerator}` divided by `{metric.denominator}`"
     if isinstance(metric, DerivedMetric):
         shifted = "".join(

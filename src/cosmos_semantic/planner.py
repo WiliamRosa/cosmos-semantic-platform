@@ -37,6 +37,7 @@ from cosmos_semantic.compiler import (
     SemanticGraph,
     metrics_under,
     offset_input_problem,
+    share_problem,
     to_date_grain_problem,
 )
 from cosmos_semantic.errors import PolicyError, QueryError
@@ -222,6 +223,9 @@ class QueryTrace:
     # Periods with no facts (DEC-72): the time dimension whose periods were filled, its grain
     # and the request filters the bounds came from; None without `fill_periods`.
     filled_periods: dict[str, Any] | None = None
+    # Shares of the total (DEC-79): per metric, the request's dimensions its denominator
+    # ignores (`model.dimension`, with the grain when there is one).
+    shares: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -246,6 +250,9 @@ class _Group:
     # The period of a grain-to-date metric (DEC-48): the request's filters on the time
     # dimension reach back to the start of the period of every row they keep.
     to_date: str | None = None
+    # The denominator of a share of the total (DEC-79): aggregated without the request's
+    # grouping dimensions, into one row.
+    total: bool = False
 
     # The measure a rolling window recomputes from the facts: its distinct values by the
     # requested dimensions (DEC-49), grouped without aggregating, or for an average the sum and
@@ -254,6 +261,8 @@ class _Group:
 
     @property
     def cte(self) -> str:
+        if self.total:
+            return f"{self.model}_agg_total"
         if self.facts is not None:
             name = f"{self.facts}_facts"
             return name if self.lookback is None else f"{name}_lookback_{self.lookback}_days"
@@ -305,6 +314,9 @@ _SAFE_AGGS = {
     "max": exp.Max,
 }
 
+# The key of the groups of a share's denominator (DEC-79), in place of an offset.
+_TOTAL = (0, "total")
+
 
 class Planner:
     def __init__(
@@ -350,6 +362,7 @@ class Planner:
         cumulative: dict[str, CumulativeMetric] = {}
         windows: dict[str, CumulativeMetric] = {}
         self._offset_uses: list[_OffsetUse] = []
+        self._shares: list[str] = []
         for name in request.metrics:
             if name in metric_exprs:
                 raise QueryError(f"metric `{name}` requested more than once")
@@ -357,6 +370,8 @@ class Planner:
             metric = g.metrics.get(name)
             if isinstance(metric, CumulativeMetric):
                 (windows if metric.window else cumulative)[name] = metric
+        if self._shares:
+            self._check_shares(request, dims, [*windows, *cumulative])
         clock = now if request.as_of is None else dt.datetime.combine(request.as_of, dt.time())
         fill = None
         if request.fill_periods:
@@ -396,9 +411,15 @@ class Planner:
         ctes: list[tuple[str, exp.Select]] = []
         used_models: set[str] = set()
         for group in groups.values():
-            select, joined = self._group_select(
-                group, dims, earlier.get(group.cte, filters), principal
-            )
+            if group.total:
+                # A share's denominator (DEC-79): no grouping, but the models the request's
+                # dimensions reach are joined, so their row filters restrict it as they do
+                # the numerator.
+                select, joined = self._group_select(group, [], filters, principal, ungrouped=dims)
+            else:
+                select, joined = self._group_select(
+                    group, dims, earlier.get(group.cte, filters), principal
+                )
             ctes.append((group.cte, select))
             used_models |= joined
         # Rolling windows read their facts from a CTE of their own when the request filters
@@ -469,8 +490,19 @@ class Planner:
             ctes.append((f"{name}_running", running))
             metric_exprs[name] = exp.column(column.name, table=f"{name}_running")
 
+        totals = {group.cte for group in groups.values() if group.total}
         final = self._final_select(
-            ctes, dims, metric_exprs, cumulative, request, shifts, time, kept, rows_from, fill
+            ctes,
+            dims,
+            metric_exprs,
+            cumulative,
+            request,
+            shifts,
+            time,
+            kept,
+            rows_from,
+            fill,
+            totals,
         )
         final = _pin_clock(final, as_of, clock)
         columns = [OutputColumn(d.alias, "dimension", _dim_member(d)) for d in dims] + [
@@ -702,10 +734,11 @@ class Planner:
         stack: set[str],
         extra_filter: str | None = None,
         offset: tuple[int, str] | None = None,
+        total: bool = False,
     ) -> exp.Expression:
         g = self.graph
         if name in g.measure_owner:
-            return self._input(_Input(name, extra_filter), groups, offset)
+            return self._input(_Input(name, extra_filter), groups, offset, total)
         metric = g.metrics.get(name)
         if metric is None:
             raise QueryError(f"metric `{name}` does not exist")
@@ -715,16 +748,33 @@ class Planner:
 
         if isinstance(metric, SimpleMetric):
             item = _Input(metric.measure, _and(metric.filter, extra_filter))
-            return self._input(item, groups, offset)
+            return self._input(item, groups, offset, total)
         if isinstance(metric, RatioMetric):
             flt = _and(metric.filter, extra_filter)
-            num = self._metric_expr(metric.numerator, groups, stack, flt, offset)
-            den = self._metric_expr(metric.denominator, groups, stack, flt, offset)
+            share = metric.denominator_over is not None
+            if share:
+                # Model validation refuses these too; kept for graphs compiled without `strict`.
+                problem = share_problem(g, name)
+                if problem:
+                    raise QueryError(problem)
+                if stack != {name} or extra_filter or offset is not None or total:
+                    raise QueryError(
+                        f"`{name}` is a share of the total (`denominator_over: all`); a share "
+                        "cannot be part of another metric yet"
+                    )
+                self._shares.append(name)
+            num = self._metric_expr(metric.numerator, groups, stack, flt, offset, total)
+            den = self._metric_expr(metric.denominator, groups, stack, flt, offset, total or share)
             return exp.Div(
                 this=exp.Cast(this=num, to=exp.DataType.build("double")),
                 expression=exp.Nullif(this=den, expression=exp.Literal.number(0)),
             )
         if isinstance(metric, DerivedMetric):
+            if total:
+                raise QueryError(
+                    f"`{name}` is a derived metric under a share of the total; a share reads "
+                    "measures, simple metrics and ratios only"
+                )
             template = parse_template(metric.expr, self.dialect)
             template.tree = template.tree.transform(_safe_division)
             shifted = metric.offsets()
@@ -777,13 +827,42 @@ class Planner:
         item: _Input,
         groups: dict[tuple[str, tuple[int, str] | None], _Group],
         offset: tuple[int, str] | None = None,
+        total: bool = False,
     ) -> exp.Expression:
         owner = self.graph.measure_owner[item.measure]
-        group = groups.setdefault((owner, offset), _Group(owner, offset=offset))
+        if total:
+            group = groups.setdefault((owner, _TOTAL), _Group(owner, total=True))
+        else:
+            group = groups.setdefault((owner, offset), _Group(owner, offset=offset))
         if item not in group.inputs:
             suffix = "" if item.filter is None else f"__f{len(group.inputs)}"
             group.inputs[item] = f"{item.measure}{suffix}"
         return exp.column(group.inputs[item], table=group.cte)
+
+    def _check_shares(
+        self, request: QueryRequest, dims: list[DimensionRef], running: list[str]
+    ) -> None:
+        """What the first slice of shares of the total (DEC-79) does not combine with, as a
+        QueryError; records the dimensions each share's denominator ignores."""
+        first = self._shares[0]
+        what = f"`{first}` is a share of the total (`denominator_over: all`)"
+        if request.metric_filters:
+            raise QueryError(f"{what}; metric_filters do not combine with shares yet")
+        if request.fill_periods:
+            raise QueryError(f"{what}; fill_periods does not combine with shares yet")
+        if running:
+            raise QueryError(
+                f"{what}; it cannot be requested with cumulative metrics yet (`{running[0]}` "
+                "requested: running totals, grain-to-date metrics and rolling windows)"
+            )
+        if self._offset_uses:
+            use = self._offset_uses[0]
+            raise QueryError(
+                f"{what}; it cannot be requested with metrics that read an input at an earlier "
+                f"period yet (`{use.metric}` reads `{use.input}` {use.offset} earlier)"
+            )
+        for name in self._shares:
+            self._trace.shares[name] = [_dim_member(d) for d in dims]
 
     def _offset_time(self, dims: list[DimensionRef]) -> DimensionRef:
         """The request's time dimension for inputs read at an earlier period (DEC-18): exactly
@@ -975,8 +1054,14 @@ class Planner:
         principal: Principal,
         extra: list[tuple[str, str, str]] | None = None,
         label: str | None = None,
+        ungrouped: list[DimensionRef] | None = None,
     ) -> tuple[exp.Select, set[str]]:
         """One aggregation CTE starting at ``group.model``.
+
+        ``ungrouped``: dimensions whose models are joined without grouping by them, for the
+        denominator of a share of the total (DEC-79): the row filters of those models then
+        restrict it as they restrict the grouped numerator. Many-to-one joins only, so no row
+        is repeated; a dimension behind a bridge is refused.
 
         Dimensions and filters the base cannot reach through many-to-one joins (for example,
         product category for order revenue) go through a *bridge*: distinct pairs of the base
@@ -1017,6 +1102,15 @@ class Planner:
         def need(model: str) -> None:
             for edge in g.join_path(base, model):
                 joins.setdefault(edge.target, edge)
+
+        for ref in ungrouped or []:
+            if ref.model not in g.reachable(base):
+                raise QueryError(
+                    f"a share of the total by `{_dim_member(ref)}` is not supported yet: the "
+                    f"dimension is reached from `{base}` through a one-to-many bridge, whose "
+                    "groups can overlap"
+                )
+            need(ref.model)
 
         def dim_sql(ref: DimensionRef, condition: bool = False, move: str = "") -> exp.Expression:
             if ref.model != base and ref.model not in g.reachable(base):
@@ -1265,12 +1359,16 @@ class Planner:
         kept: exp.Expression | None = None,
         rows_from: dict[str, str] | None = None,
         fill: _Fill | None = None,
+        totals: set[str] | None = None,
     ) -> exp.Select:
         shifts = shifts or {}
         rows_from = rows_from or {}
         # A CTE only feeding another one (an aggregate under a rolling window) is not joined.
         used = {c.table for e in metric_exprs.values() for c in e.find_all(exp.Column)}
-        names = [name for name, _ in ctes if name in used]
+        # The denominators of shares of the total (DEC-79) are one row each, CROSS JOINed last:
+        # they add no row to the spine and are not joined on the dimensions.
+        crossed = [name for name, _ in ctes if name in used and name in (totals or ())]
+        names = [name for name, _ in ctes if name in used and name not in crossed]
         # With more than one CTE and dimensions, the "spine" is the union of the dimension
         # combinations of all CTEs; each CTE is LEFT JOINed to it with null-safe equality.
         # Postgres rejects FULL JOIN with IS NOT DISTINCT FROM. A CTE of inputs read at an
@@ -1326,6 +1424,8 @@ class Planner:
         else:
             for name in names[1:]:
                 body = body.join(exp.to_table(name), join_type="cross")
+        for name in crossed:
+            body = body.join(exp.to_table(name), join_type="cross")
         if kept is None:
             select = body
         for name, cte in ctes:
