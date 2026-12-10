@@ -9,6 +9,24 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`
+  business rule (DEC-93, first slice); until now they were refused as "not exported yet". The
+  filter carries the rule's **current version**, expanded through its `applies_to` binding, with
+  each input and the whole rule in parentheses: in Cube over the cube's columns, in dbt with each
+  input as the `Dimension()` it is bound to (a time input as `.grain('day')`, only where every
+  use is `>=` or `<` against a date at midnight, which MetricFlow's day truncation cannot
+  change). The Cube export also writes each such rule as a segment of the metric's cube, which
+  `cosmos import cube` reads back as the rule; segments of the same name and SQL on several
+  cubes now import as one rule with a binding per cube. A warning names each exported rule and
+  says its `history` is not carried (Cube and MetricFlow apply the current version to every
+  date, Cosmos the one in effect on `rules_as_of`), that its PostgreSQL-syntax logic is passed
+  to the database as written, when it reads the clock, that it follows the database's, and,
+  when its current version starts after today, that today's Cosmos answers still use the
+  earlier version. `classification` and `derived` rules, and in dbt inputs bound to a column
+  that is not a dimension or logic that reads a column directly, stay refused. Round trips of the example's `active_customer` and two rules on
+  `orders` return the original's numbers. See
+  [Exporting Cube](docs/interoperability.md#exporting-cube) and
+  [Exporting dbt](docs/interoperability.md#exporting-dbt).
 - Row filters that reach only part of an answer are reported (DEC-100). In a request over
   several facts, such as `smb_revenue` (whose filter joins `customers`) with `paid_value`, the
   `customers.by_region` filter restricts the orders part and not the payments part. The
