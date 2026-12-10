@@ -971,6 +971,11 @@ def rows_match_result_hash(evidence: dict[str, Any], rows: list[dict[str, Any]])
     columns, expected = result.get("columns"), result.get("hash")
     if not isinstance(columns, list) or not isinstance(expected, str):
         return False
+    if not all(isinstance(c, str) for c in columns):
+        return False
+    # Each row must have exactly the signed columns: an extra or missing field is a change.
+    if not all(isinstance(row, dict) and set(row) == set(columns) for row in rows):
+        return False
     times = {d.get("column") for d in evidence.get("dimensions") or [] if d.get("type") == "time"}
     readings = ({c for c in columns if c in times}, set(columns), set())
     try:

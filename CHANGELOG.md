@@ -16,7 +16,10 @@ format or the API; such changes are listed under **Changed**.
   public key. New command `cosmos verify answer.json --public-key key.pub` checks the signature
   offline and recomputes the result hash from the rows, with no data source; it reads an API,
   MCP or `cosmos query --json` answer, or the console's evidence download (whose missing rows it
-  reports). Exit code 0 valid, 1 invalid or unsigned, 2 unreadable. The key comes from the
+  reports). Exit code 0 valid, 1 invalid or unsigned, 2 unreadable, 3 signature valid but
+  rows NOT verified (none, or not all of them, in the file; or a mismatch on rows with nulls,
+  which may stand for a NaN or infinity JSON cannot carry). The public key must be obtained
+  out of band: `verify` does not compare it with `key_id`. The key comes from the
   environment only and is never logged, returned or shown in an error; an unusable key stops
   the server at startup. Without the variable, answers are unchanged. Signing uses
   `cryptography`, which the `server` extra already installs. See

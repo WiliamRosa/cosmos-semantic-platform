@@ -130,12 +130,77 @@ def test_a_changed_row_fails_the_result_hash(signed, tmp_path):
     assert "signature valid" in out.output
     assert "rows do not match the signed result_hash" in out.output
 
-    swapped = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
-    swapped["rows"].pop()
-    swapped["row_count"] -= 1
-    out = _verify(tmp_path, swapped, public)
-    assert out.exit_code == 0  # signature valid, the rows are reported as incomplete
-    assert "not recomputed" in out.output
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        lambda a: a["rows"].pop(),  # fewer rows than the signed row_count
+        lambda a: a.update(truncated=True),  # an MCP answer cut at its row limit
+        lambda a: a.update(rows=[], row_count=0),
+    ],
+)
+def test_rows_that_cannot_be_checked_exit_3(signed, tmp_path, cut):
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    cut(answer)
+    out = _verify(tmp_path, answer, public)
+    assert out.exit_code == 3, out.output
+    assert "signature valid" in out.output
+    assert "rows NOT verified" in out.output
+
+
+def test_nulls_that_may_be_non_finite_values_are_not_verified(signed, tmp_path):
+    """The server hashes NaN and infinity, which JSON carries as null: a mismatch on rows with
+    nulls is reported as not verified (exit 3), not as a change; without nulls it is exit 1."""
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    answer["rows"][0]["revenue"] = None  # as `jsonable` writes a NaN or an infinity
+    out = _verify(tmp_path, answer, public)
+    assert out.exit_code == 3, out.output
+    assert "rows NOT verified" in out.output and "non-finite" in out.output
+
+
+@pytest.mark.parametrize(
+    "reshape",
+    [
+        lambda row: row.update(extra="field"),
+        lambda row: row.pop("order_count"),
+        lambda row: row.update(order_count=row.pop("order_count"), Order_Count=1),
+    ],
+)
+def test_rows_with_other_fields_do_not_match(signed, tmp_path, reshape):
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    for row in answer["rows"]:
+        reshape(row)
+    out = _verify(tmp_path, answer, public)
+    assert out.exit_code == 1, out.output
+    assert "rows do not match the signed result_hash" in out.output
+
+
+def test_untrusted_text_is_printed_without_control_characters(signed, tmp_path, keys):
+    """`key_id` and `query_id` come from the file: an escape sequence or a line break in them
+    must not reach the terminal, whether the signature is valid or not."""
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    evidence = answer["evidence"]
+    evidence["query_id"] = "q_1\x1b[2J\nsignature valid‮"
+    # Re-signed with the right key, so the line printed for a valid signature is reached too.
+    del evidence["signature"]
+    answer["evidence"] = EvidenceSigner(keys[2], "id\x1b]0;title\x07\r").sign(evidence)
+    out = _verify(tmp_path, answer, public)
+    assert out.exit_code == 0, out.output
+    for bad in ("\x1b", "\x07", "\r", "‮"):
+        assert bad not in out.output
+    # The injected line break became `?`: no line of the output starts with the fake text.
+    assert out.output.splitlines()[0].startswith("signature valid  key_id=id?]0;title??")
+    assert "query_id=q_1?[2J?signature valid?" in out.output
+    assert not any(line.startswith("signature valid") for line in out.output.splitlines()[1:])
+
+    answer["evidence"]["as_of"] = "2001-01-01"  # now invalid: the error line is clean too
+    out = _verify(tmp_path, answer, public)
+    assert out.exit_code == 1
+    assert "\x1b" not in out.output and "\x07" not in out.output
 
 
 def test_the_rows_order_does_not_matter(signed, tmp_path):
@@ -186,9 +251,9 @@ def test_evidence_download_verifies_without_rows(signed, tmp_path):
         return value
 
     out = _verify(tmp_path, as_javascript(evidence), public, "evidence.json")
-    assert out.exit_code == 0, out.output
+    assert out.exit_code == 3, out.output
     assert "signature valid" in out.output
-    assert "not recomputed: the file has no rows" in out.output
+    assert "rows NOT verified: the file has no rows" in out.output
 
 
 def test_api_answer_verifies(signed, graph, tmp_path):
@@ -252,7 +317,8 @@ def test_signing_keeps_the_envelope_content(signed):
         evidence.pop(volatile)
         plain["evidence"].pop(volatile)
     assert evidence == plain["evidence"]
-    assert signed_answer["rows"] == plain["rows"]
+    # Without `order_by` the database may return the rows in any order.
+    assert sorted(map(json.dumps, signed_answer["rows"])) == sorted(map(json.dumps, plain["rows"]))
 
 
 def test_canonical_json_is_sorted_compact_utf8():

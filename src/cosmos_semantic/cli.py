@@ -836,9 +836,14 @@ def verify(
     """Checks a signed answer offline (DEC-101): the evidence signature, and the result hash
     recomputed from the rows when the file has them. Needs no data source.
 
-    Exit code 0: the signature is valid (and the rows match `result.hash` when present);
-    1: the evidence is unsigned, the signature is invalid or the rows do not match;
-    2: the file or the key cannot be read.
+    The public key must come from the server's operator through a channel you trust: the
+    command does not compare it with the envelope's `key_id`, which is only a label.
+
+    Exit codes: 0 the signature is valid and the rows match the signed `result.hash`;
+    1 the evidence is unsigned, the signature is invalid or the rows do not match;
+    2 the file or the key cannot be read; 3 the signature is valid but the rows are NOT
+    verified (the file has no rows, or not all of them, or they do not match while holding
+    nulls, which may be a NaN or infinity the server hashed: JSON cannot carry those).
 
     Example:
 
@@ -878,37 +883,58 @@ def verify(
     except SignatureError as exc:
         stop(f"invalid: {exc}", 1)
     signature = envelope["signature"]
+    key_id = _printable(signature.get("key_id"))
     if not valid:
         stop(
-            f"invalid: the signature (key_id {signature.get('key_id')}) does not match: the "
+            f"invalid: the signature (key_id {key_id}) does not match: the "
             "evidence was changed after it was signed, or it was signed with another key",
             1,
         )
     result = envelope.get("result") or {}
     typer.secho(
-        f"signature valid  key_id={signature.get('key_id')}  query_id={envelope.get('query_id')}",
+        f"signature valid  key_id={key_id}  query_id={_printable(envelope.get('query_id'))}",
         fg=typer.colors.GREEN,
     )
-    signed_hash = str(result.get("hash"))
+    signed_hash = _printable(result.get("hash"))[:16]
     if not isinstance(rows, list):
-        typer.echo(
-            f"result_hash {signed_hash[:16]} is signed, but not recomputed: the file has no "
-            "rows (an evidence file); verify the full answer to check the rows"
+        stop(
+            f"rows NOT verified: the file has no rows (an evidence file), so result_hash "
+            f"{signed_hash} was not recomputed; verify the full answer to check the rows",
+            3,
         )
-        return
     if data.get("truncated") or len(rows) != result.get("row_count"):
-        typer.echo(
-            f"result_hash {signed_hash[:16]} is signed, but not recomputed: the file has "
-            f"{len(rows)} of {result.get('row_count')} rows"
+        stop(
+            f"rows NOT verified: the file has {len(rows)} of "
+            f"{_printable(result.get('row_count'))} rows, so result_hash {signed_hash} was "
+            "not recomputed",
+            3,
         )
-        return
     if not rows_match_result_hash(envelope, rows):
+        if any(isinstance(row, dict) and None in row.values() for row in rows):
+            # The server hashes NaN and infinity as they are, while JSON carries null for them,
+            # so a mismatch with nulls in the rows cannot be told from a change.
+            stop(
+                f"rows NOT verified: they do not match the signed result_hash {signed_hash}, "
+                "and they contain nulls; a NaN or infinity the server hashed is null in JSON "
+                "(non-finite values are not representable in JSON), so a change cannot be "
+                "told apart",
+                3,
+            )
         stop(
             f"invalid: the {len(rows)} rows do not match the signed result_hash "
-            f"{signed_hash[:16]}: the rows were changed",
+            f"{signed_hash}: the rows were changed",
             1,
         )
     typer.secho(f"result_hash matches the {len(rows)} rows", fg=typer.colors.GREEN)
+
+
+def _printable(value: object, limit: int = 200) -> str:
+    """A value from an untrusted file, safe to print: control and format characters (escape
+    sequences, line breaks, bidirectional overrides) become `?`, and long text is cut."""
+    import unicodedata
+
+    text = str(value)[:limit]
+    return "".join("?" if unicodedata.category(c).startswith("C") else c for c in text)
 
 
 def _fmt(value) -> str:

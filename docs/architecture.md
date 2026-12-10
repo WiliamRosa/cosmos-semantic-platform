@@ -161,9 +161,18 @@ The signature covers the canonical JSON of the envelope without its top-level `s
 
 The key is read from the environment only. It is never logged, returned or quoted in an error: an unreadable key, an encrypted one or one of another algorithm stops `cosmos serve` (and `cosmos mcp`, `cosmos query`) at startup with a message naming the variable, not its value. Signing needs the `cryptography` package, which the `server` extra installs. Without the variable nothing changes: no signature, and the same envelope byte for byte.
 
-`cosmos verify answer.json --public-key key.pub` (`openssl pkey -in key.pem -pubout -out key.pub` gives the public key) needs no data source. It accepts an answer (the JSON of `POST /v1/query`, of the MCP tool `query` or of `cosmos query --json`) or the envelope alone (the console's **Download evidence** file). It checks the signature, then recomputes `result_hash` from the rows the same way the server does, reading ISO dates and timestamps in the rows as timestamps. When the file has no rows (the envelope alone) or not all of them (an MCP answer cut at 200 rows), it says that the signed `result_hash` was not recomputed. Exit codes: `0` the signature is valid and the rows, when present, match; `1` the evidence is unsigned, the signature does not match (the envelope was changed, or another key signed it) or the rows do not match; `2` the file or the key cannot be read, or `cryptography` is not installed.
+`cosmos verify answer.json --public-key key.pub` (`openssl pkey -in key.pem -pubout -out key.pub` gives the public key) needs no data source. It accepts an answer (the JSON of `POST /v1/query`, of the MCP tool `query` or of `cosmos query --json`) or the envelope alone (the console's **Download evidence** file). It checks the signature, then recomputes `result_hash` from the rows the same way the server does, reading ISO dates and timestamps in the rows as timestamps. Each row must have exactly the signed `result.columns`: a row with an extra or a missing field does not match. Values read from the file, such as `key_id` and `query_id`, are printed with control characters replaced by `?`.
 
-A valid signature proves that this server produced the envelope and the rows unchanged; like the rest of the envelope, it does not prove that the number is right.
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The signature is valid and the rows match the signed `result_hash` |
+| `1` | The evidence is unsigned, the signature does not match (the envelope was changed, or another key signed it), or the rows do not match |
+| `2` | The file or the public key cannot be read, or `cryptography` is not installed |
+| `3` | The signature is valid but the rows are NOT verified: the file has no rows (the envelope alone, such as the console's evidence download) or not all of them (an MCP answer cut at 200 rows, `truncated`); or they do not match while some values are null: the server hashes NaN and infinity as they are, but JSON carries them as null, so such a mismatch cannot be told from a change |
+
+**Get the public key out of band.** `cosmos verify` trusts the public key it is given: obtain it from the server's operator through a channel you trust, not from the file being checked or from whoever sent it. It does not compare the key's fingerprint with `key_id`, which is only a label (and may be set freely with `COSMOS_EVIDENCE_KEY_ID`); a valid signature means the envelope was signed by the private key matching the key you supplied.
+
+A valid signature proves that the holder of that private key produced the envelope and the rows unchanged; like the rest of the envelope, it does not prove that the number is right.
 
 ## Reconciliation
 
