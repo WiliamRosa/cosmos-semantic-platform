@@ -206,3 +206,58 @@ def test_dbt_export_predicate_rules_hand_written_sql(graph, tmp_path, duckdb_con
     request = QueryRequest(metrics=["full_price_open_orders"])
     assert rows(other, duckdb_connector, request) == [(float(want),)]
     assert want > 0
+
+
+def test_dbt_export_refuses_a_rule_that_reads_a_bare_column(graph):
+    """A rule whose logic reads a column directly, not through an input, would be resolved by
+    MetricFlow against its own query: refused, with the column named."""
+    data = _project(graph.project).model_dump(mode="json")
+    data["business_rules"].append(
+        {
+            "name": "big_completed",
+            "kind": "predicate",
+            "owner": "sales-leadership",
+            "effective_from": "2026-01-01",
+            "inputs": {"s": "categorical"},
+            "logic": "{s} = 'completed' AND amount > 100",
+            "applies_to": [{"model": "orders", "bind": {"s": "status"}}],
+        }
+    )
+    data["metrics"].append(
+        {
+            "name": "big_completed_orders",
+            "type": "simple",
+            "measure": "order_count",
+            "filter": "{rule.big_completed}",
+        }
+    )
+    project = Project.model_validate(data)
+    reason = (
+        "its filter uses the business rule `rule.big_completed`, whose logic reads the column "
+        "`amount` directly; MetricFlow would resolve a bare column against its own query, so "
+        "only inputs bound to dimensions are exported"
+    )
+    with pytest.raises(MetricLossError) as exc:
+        export_dbt(project)
+    assert f"big_completed_orders: {reason}" in str(exc.value)
+    result = export_dbt(project, allow_metric_loss=True)
+    assert f"metrics.big_completed_orders: {reason}; it is not exported to dbt" in result.warnings
+    exported = {m["name"] for m in yaml.safe_load(result.text)["metrics"]}
+    assert "big_completed_orders" not in exported
+
+
+def test_export_warns_when_the_current_version_starts_after_today(graph):
+    """A current version that takes effect after today: Cosmos answers today with the earlier
+    version, the export writes the future one, and the warning says so."""
+    data = _project(graph.project).model_dump(mode="json")
+    rule = next(r for r in data["business_rules"] if r["name"] == "active_customer")
+    future = dt.date.today() + dt.timedelta(days=30)
+    rule["effective_from"] = future.isoformat()
+    warnings = export_dbt(Project.model_validate(data), allow_metric_loss=True).warnings
+    (note,) = [w for w in warnings if w.startswith("business_rules.active_customer:")]
+    assert (
+        f"Its current version takes effect on {future}, after today: today's Cosmos answers "
+        "still use the earlier version, while the export writes the future one"
+    ) in note
+    current = export_dbt(_project(graph.project), allow_metric_loss=True).warnings
+    assert not any("after today" in w for w in current)

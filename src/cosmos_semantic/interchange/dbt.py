@@ -1194,6 +1194,14 @@ class _DbtWriter:
             raise _NotExported(
                 f"its filter uses the business rule `{text}`, whose SQL has Jinja delimiters"
             )
+        bare = _bare_columns(logic)
+        if bare is None or bare:
+            what = "does not parse" if bare is None else f"reads the column `{bare[0]}` directly"
+            raise _NotExported(
+                f"its filter uses the business rule `{text}`, whose logic {what}; MetricFlow "
+                "would resolve a bare column against its own query, so only inputs bound to "
+                "dimensions are exported"
+            )
         entity = next((e.name for e in spec.entities if e.type == "primary"), None)
         if entity is None:
             raise _NotExported(
@@ -1224,6 +1232,23 @@ class _DbtWriter:
                 jinja += ".grain('day')"
             exprs[name_in] = jinja + " }}"
         return f"({bind_rule(logic, exprs)})"
+
+
+def _bare_columns(logic: str) -> list[str] | None:
+    """The columns a rule's logic reads other than its ``{input}`` placeholders, or None when
+    it does not parse."""
+    text = _RULE_INPUT.sub(lambda m: f"__in_{m.group(1)}", logic)
+    try:
+        tree = sqlglot.parse_one(text, read=RULE_DIALECT)
+    except sqlglot.errors.SqlglotError:
+        return None
+    return sorted(
+        {
+            c.sql(dialect=RULE_DIALECT)
+            for c in tree.find_all(exp.Column)
+            if c.table or not c.name.startswith("__in_")
+        }
+    )
 
 
 _DATE_UNITS = ("DAY", "DAYS", "WEEK", "WEEKS", "MONTH", "MONTHS", "YEAR", "YEARS")

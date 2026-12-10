@@ -43,6 +43,7 @@ present is a warning.
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -1074,6 +1075,14 @@ def rule_note(rule: BusinessRule, target: str, written: str, metrics: list[str])
         "effect on each query's `rules_as_of`. Its logic is written as Cosmos reads rules "
         f"(PostgreSQL syntax), and {target} passes it to the database as written"
     )
+    today = dt.date.today()
+    if rule.history and rule.effective_from and rule.effective_from > today:
+        # Before its first date a rule's version is the latest earlier one (`version_at`).
+        note += (
+            f". Its current version takes effect on {rule.effective_from}, after today: "
+            "today's Cosmos answers still use the earlier version, while the export writes the "
+            "future one"
+        )
     try:
         tree = sqlglot.parse_one(_RULE_INPUT.sub(r"\1", rule_logic(rule)), read=RULE_DIALECT)
     except sqlglot.errors.SqlglotError:

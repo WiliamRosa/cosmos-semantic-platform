@@ -20,9 +20,10 @@ format or the API; such changes are listed under **Changed**.
   cubes now import as one rule with a binding per cube. A warning names each exported rule and
   says its `history` is not carried (Cube and MetricFlow apply the current version to every
   date, Cosmos the one in effect on `rules_as_of`), that its PostgreSQL-syntax logic is passed
-  to the database as written, and, when it reads the clock, that it follows the database's.
-  `classification` and `derived` rules, and in dbt inputs bound to a column that is not a
-  dimension, stay refused. Round trips of the example's `active_customer` and two rules on
+  to the database as written, when it reads the clock, that it follows the database's, and,
+  when its current version starts after today, that today's Cosmos answers still use the
+  earlier version. `classification` and `derived` rules, and in dbt inputs bound to a column
+  that is not a dimension or logic that reads a column directly, stay refused. Round trips of the example's `active_customer` and two rules on
   `orders` return the original's numbers. See
   [Exporting Cube](docs/interoperability.md#exporting-cube) and
   [Exporting dbt](docs/interoperability.md#exporting-dbt).
