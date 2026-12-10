@@ -33,8 +33,12 @@ truncating it, which at every grain the planner accepts moves whole periods, as 
 does. The export fails closed on row filters it cannot express, and on metrics it cannot carry
 (running totals of other aggregations or without a period, metrics over a cumulative one,
 filters beyond the measure's own cube), unless the caller accepts the loss.
-Business rules, the glossary and the business context are not exported yet; each one present is
-a warning.
+Sixth slice (DEC-93): a simple metric whose filter reads a ``predicate`` business rule carries
+the rule's current version, bound to the cube's columns, in its ``filters``, and the rule is
+written as a segment of that cube, which ``import_cube`` reads back as the rule; a warning names
+each exported rule and says its ``history`` is not carried. Classification and derived rules,
+the other business rules, the glossary and the business context are not exported yet; each one
+present is a warning.
 """
 
 from __future__ import annotations
@@ -52,10 +56,12 @@ from sqlglot.tokens import TokenType
 from cosmos_semantic.errors import QueryError
 from cosmos_semantic.expressions import REF_RE, USER_RE
 from cosmos_semantic.interchange import ExportResult, ImportResult
+from cosmos_semantic.ontology import RULE_DIALECT, bind_rule, rule_logic
 from cosmos_semantic.spec import (
     RECOMPUTED_WINDOW_AGGS,
     RECOMPUTED_WINDOW_DECISIONS,
     WINDOW_AGGS,
+    BusinessRule,
     CumulativeMetric,
     DerivedMetric,
     Project,
@@ -218,7 +224,16 @@ def import_cube(
                 skipped.add(measure["name"])
         for segment in cube.get("segments") or []:
             rule = _segment(name, segment, col_to_dim[name], models[name], warnings)
-            if rule:
+            same = next((r for r in rules if rule and r["name"] == rule["name"]), None)
+            if same and (same["logic"], same["inputs"]) == (rule["logic"], rule["inputs"]):
+                # One rule on several cubes (as `cosmos export cube` writes it): one more binding.
+                same["applies_to"] += rule["applies_to"]
+            elif same:
+                warnings.append(
+                    f"cubes.{name}.segments.{rule['name']}: a segment of another cube has this "
+                    "name with other SQL; skipped"
+                )
+            elif rule:
                 rules.append(rule)
         for join in cube.get("joins") or []:
             _join(name, join, models, pk, warnings)
@@ -1016,6 +1031,60 @@ class _NotExported(Exception):
     """A metric the Cube export cannot carry; the message is the reason."""
 
 
+_CLOCK = tuple(
+    getattr(exp, name)
+    for name in ("CurrentDate", "CurrentTimestamp", "CurrentDatetime", "CurrentTime")
+    if hasattr(exp, name)
+)
+_RULE_INPUT = re.compile(r"\{\s*([a-z_][a-z0-9_]*)\s*\}")
+
+
+def rule_refusal(rule: BusinessRule, text: str) -> str | None:
+    """Why a metric filter that reads ``rule`` (as ``text``) is not exported, or None for a
+    predicate rule, whose current version the Cube and dbt exports write into the filter
+    (DEC-93)."""
+    if rule.kind != "predicate":
+        return (
+            f"its filter uses the {rule.kind} business rule `{text}`; only predicate rules are "
+            "exported in filters"
+        )
+    return None
+
+
+def rule_sql(graph, rule: BusinessRule, model: str) -> str:
+    """The rule's current version bound to ``model``'s columns, as the rule's dimension holds
+    it: each input in parentheses (``bind_rule``)."""
+    return bind_rule(rule_logic(rule), graph.rule_bindings[(rule.name, model)])
+
+
+def rule_note(rule: BusinessRule, target: str, written: str, metrics: list[str]) -> str:
+    """The warning for an exported rule: where it is written, the version, that its history is
+    not carried, and, when it reads the clock, whose clock that is (DEC-93)."""
+    since = f"effective_from {rule.effective_from}" if rule.effective_from else "no effective_from"
+    earlier = len(rule.history)
+    history = (
+        f"its history ({_plural(earlier, 'earlier version')}) is not carried"
+        if earlier
+        else "it has no history to carry"
+    )
+    note = (
+        f"business_rules.{rule.name}: exported with its current version ({since}) {written}"
+        f"the filter of {_plural(len(metrics), 'metric')} ({', '.join(metrics)}); {history}: "
+        f"{target} applies this version to every date, where Cosmos applies the version in "
+        "effect on each query's `rules_as_of`. Its logic is written as Cosmos reads rules "
+        f"(PostgreSQL syntax), and {target} passes it to the database as written"
+    )
+    try:
+        tree = sqlglot.parse_one(_RULE_INPUT.sub(r"\1", rule_logic(rule)), read=RULE_DIALECT)
+    except sqlglot.errors.SqlglotError:
+        return note
+    if tree.find(*_CLOCK):
+        note += (
+            f"; it reads the clock, which in {target} follows the database, not the query's `as_of`"
+        )
+    return note
+
+
 def export_cube(
     project: Project,
     *,
@@ -1070,15 +1139,39 @@ def export_cube(
             "month buckets); relative dates such as today then follow UTC in Cube, not "
             f"{project.timezone}"
         )
+    out = writer.cubes()  # also finds the segments a measure's name keeps out
+    for name, cubes in writer.rules.items():
+        segments = [c for c in cubes if c not in writer.clashes.get(name, set())]
+        written = (
+            f"as the segment `{name}` of the {'cube' if len(segments) == 1 else 'cubes'} "
+            f"{', '.join(segments)} and in "
+            if segments
+            else "in "
+        )
+        metrics = [m for c in cubes for m in cubes[c]]
+        warnings.append(rule_note(writer.graph.rules[name], "Cube", written, metrics))
+        for cube in sorted(writer.clashes.get(name, set())):
+            warnings.append(
+                f"business_rules.{name}: not written as a segment of the cube `{cube}`, which "
+                "has a measure of the same name; the filters that read it still carry it"
+            )
     for key in _CUBE_LATER:
         items = getattr(project, key)
+        if key == "business_rules" and writer.rules:
+            rest = [r.name for r in items if r.name not in writer.rules]
+            if rest:
+                warnings.append(
+                    f"{key}: not exported to Cube yet ({len(rest)} in the project that no "
+                    f"exported metric's filter reads: {', '.join(rest)})"
+                )
+            continue
         if items:
             warnings.append(f"{key}: not exported to Cube yet ({len(items)} in the project)")
     if project.custom_extensions:
         warnings.append(
             f"custom_extensions: {', '.join(project.custom_extensions)} not exported to Cube yet"
         )
-    text = yaml.safe_dump({"cubes": writer.cubes()}, sort_keys=False, allow_unicode=True, width=100)
+    text = yaml.safe_dump({"cubes": out}, sort_keys=False, allow_unicode=True, width=100)
     return ExportResult(text, list(dict.fromkeys(warnings)))
 
 
@@ -1092,6 +1185,9 @@ class _CubeWriter:
         self.placed: dict[str, str] = {}  # member -> cube it is written on
         self.leaves: dict[str, set[str]] = {}  # member -> cubes whose measures it aggregates
         self.staged: set[str] = set()  # multi-stage measures (offsets and what uses them)
+        # predicate rule -> cube -> metrics whose filter reads it there (DEC-93)
+        self.rules: dict[str, dict[str, list[str]]] = {}
+        self.clashes: dict[str, set[str]] = {}  # rule -> cubes with a measure of its name
         self._helpers: dict[str, list[tuple[str, dict[str, Any], set[str]]]] = {}
         self.measures: dict[str, list[dict[str, Any]]] = {m: [] for m in graph.models}
         for node in graph.models.values():
@@ -1128,9 +1224,32 @@ class _CubeWriter:
             cube["dimensions"] = self._dimensions(spec)
             if self.measures[spec.name]:
                 cube["measures"] = self.measures[spec.name]
+            segments = self._segments(spec.name)
+            if segments:
+                cube["segments"] = segments
             if policy:
                 cube["access_policy"] = [policy]
             out.append(cube)
+        return out
+
+    def _segments(self, cube: str) -> list[dict[str, Any]]:
+        """Each predicate rule an exported metric's filter reads on this cube, as a segment
+        with the rule's current version, which ``import_cube`` reads back as the rule (DEC-93).
+        """
+        out = []
+        taken = {m["name"] for m in self.measures[cube]}
+        for name, cubes in self.rules.items():
+            if cube not in cubes:
+                continue
+            if name in taken:
+                self.clashes.setdefault(name, set()).add(cube)
+                continue
+            rule = self.graph.rules[name]
+            sql = _cube_sql(rule_sql(self.graph, rule, cube))
+            item: dict[str, Any] = {"name": name, "sql": sql}
+            if rule.description:
+                item["description"] = rule.description
+            out.append(item)
         return out
 
     # -- access policy ----------------------------------------------------------------------
@@ -1391,7 +1510,10 @@ class _CubeWriter:
             node, measure = self.graph.measure(metric.measure)
             item = self._measure(measure, name=metric.name)
             if metric.filter:
-                item["filters"] = [{"sql": self._condition(metric.filter, node.name)}]
+                sql, rules = self._condition(metric.filter, node.name)
+                item["filters"] = [{"sql": sql}]
+                for rule in rules:
+                    self.rules.setdefault(rule, {}).setdefault(node.name, []).append(metric.name)
             return node.name, item, {node.name}
         if isinstance(metric, RatioMetric):
             if metric.filter:
@@ -1582,12 +1704,15 @@ class _CubeWriter:
             "the earlier period's total; Cosmos refuses both requests"
         )
 
-    def _condition(self, flt: str, model: str) -> str:
-        """A metric filter over the measure's own cube, as Cube SQL."""
+    def _condition(self, flt: str, model: str) -> tuple[str, list[str]]:
+        """A metric filter over the measure's own cube, as Cube SQL, and the predicate rules it
+        reads: each one is written as its current version over the cube's columns, in
+        parentheses (DEC-93)."""
         if USER_RE.search(flt):
             raise _NotExported("its filter uses $user, which only Cosmos resolves")
         node = self.graph.models[model]
         own = {d.name for d in node.spec.dimensions}
+        rules: list[str] = []
 
         def ref(match):
             text = match.group(1)
@@ -1602,9 +1727,21 @@ class _CubeWriter:
             if dim.grain:
                 raise _NotExported(f"its filter uses a time grain (`{text}`)")
             if dim.name not in own:
-                raise _NotExported(f"its filter uses the business rule `{text}`, not exported yet")
+                rule = self.graph.rules[dim.name]
+                refusal = rule_refusal(rule, text)
+                if refusal:
+                    raise _NotExported(refusal)
+                sql = rule_sql(self.graph, rule, model)
+                if re.search(r"[{}]", sql):
+                    raise _NotExported(
+                        f"its filter uses the business rule `{text}`, whose SQL has braces, "
+                        "which Cube reads as member references"
+                    )
+                rules.append(rule.name)
+                return f"({_cube_sql(sql)})"
             spec = node.dimensions[dim.name]
             text = spec.expr or spec.name
             return _cube_sql(text) if _IDENT.fullmatch(text) else f"({_cube_sql(text)})"
 
-        return REF_RE.sub(ref, flt)
+        sql = REF_RE.sub(ref, flt)
+        return sql, list(dict.fromkeys(rules))
