@@ -242,6 +242,13 @@ class EvidenceBuilder:
                 # Row filters the caller's claims activate that this query does not touch
                 # (DEC-83): they do not restrict the numbers.
                 "row_filters_not_applied": row_filters_not_applied(g, principal, trace.row_filters),
+                # Row filters this query applies to the facts of some requested metrics and
+                # not to others (DEC-100): they restrict only part of the answer.
+                "row_filters_partially_applied": row_filters_partially_applied(
+                    g,
+                    {name: self._leaf_measures(name) for name in request.metrics},
+                    trace.row_filters,
+                ),
                 "sensitive_data_blocked_for_agents": principal.is_agent,
             },
             "lineage": {
@@ -263,6 +270,16 @@ class EvidenceBuilder:
                 "does not restrict this answer, because the query does not read "
                 f"`{item['model']}` (a row filter applies only where its model takes part). "
                 f"Group or filter by a dimension of `{item['model']}` to apply it."
+            )
+        for item in envelope["policies"]["row_filters_partially_applied"]:
+            metrics = ", ".join(f"`{m}`" for m in item["metrics_not_restricted"])
+            models = ", ".join(f"`{m}`" for m in item["models_not_restricted"])
+            caveats.append(
+                f"row_filter_partially_applied: the row filter `{item['model']}.{item['name']}` "
+                f"restricts only part of this answer: it does not restrict {metrics}, because "
+                f"the facts of {models} do not join `{item['model']}` in this query (a row "
+                "filter applies only where its model takes part). Declare the filter on "
+                f"{models} too to restrict them."
             )
         if freshness:
             # Only when a model the answer reads declares `freshness` (DEC-64), so the other
@@ -695,6 +712,54 @@ def row_filters_not_applied(
                 }
             )
     return out
+
+
+def row_filters_partially_applied(
+    graph: SemanticGraph, leaves: dict[str, set[str]], applied: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The row filters a query applies to the facts of some requested metrics and not to
+    others (DEC-100), read from the planner's per-CTE trace: ``{"model", "name",
+    "user_fields", "metrics_not_restricted", "models_not_restricted"}``, in the order of
+    ``policies.row_filters``. ``leaves`` maps each requested metric to its measures. A metric
+    is not restricted when the facts of at least one of its measures were aggregated without
+    the filter, so a derived metric over two models is listed when the filter reaches only one
+    of them. ``user_fields`` are the values ``policies.row_filters`` already shows the caller;
+    nothing else is named."""
+    owners = {name: {graph.measure_owner[m] for m in measures} for name, measures in leaves.items()}
+    used: set[str] = set().union(*owners.values())
+    out = []
+    for item in merge_row_filters(applied):
+        reached = {_cte_model(graph, label) for label in item["applied_in"]} & used
+        if not reached:
+            continue
+        missed = [name for name, models in owners.items() if models - reached]
+        if not missed:
+            continue
+        out.append(
+            {
+                "model": item["model"],
+                "name": item["name"],
+                "user_fields": item["user_fields"],
+                "metrics_not_restricted": missed,
+                "models_not_restricted": sorted(used - reached),
+            }
+        )
+    return out
+
+
+def _cte_model(graph: SemanticGraph, label: str) -> str | None:
+    """The model whose facts a planner CTE aggregates, from its trace label (DEC-100): an
+    aggregate ``<model>_agg[_...]``, the facts of a measure ``<measure>_facts[_...]``, or a
+    bridge ``<cte> bridge via <model>`` of either; None for the queries outside the answer's
+    aggregates (dimension values, time ranges)."""
+    cte = label.split(" bridge via ")[0]
+    for model in sorted(graph.models, key=len, reverse=True):
+        if cte == f"{model}_agg" or cte.startswith(f"{model}_agg_"):
+            return model
+    for measure in sorted(graph.measure_owner, key=len, reverse=True):
+        if cte == f"{measure}_facts" or cte.startswith(f"{measure}_facts_"):
+            return graph.measure_owner[measure]
+    return None
 
 
 def row_filter_gaps(graph: SemanticGraph) -> list[Issue]:

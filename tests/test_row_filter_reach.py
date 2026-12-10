@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from cosmos_semantic import evidence
 from cosmos_semantic.cli import app
 from cosmos_semantic.compiler import compile_project
 from cosmos_semantic.connectors import ConnectionsFile
@@ -25,7 +26,13 @@ from cosmos_semantic.expressions import remap_sql
 from cosmos_semantic.loader import load_project
 from cosmos_semantic.planner import Principal, QueryRequest
 from cosmos_semantic.service import SemanticService
-from cosmos_semantic.spec import Freshness, RowFilter, UserContextField
+from cosmos_semantic.spec import (
+    DerivedMetric,
+    Freshness,
+    RowFilter,
+    SimpleMetric,
+    UserContextField,
+)
 from tests.conftest import EXAMPLE
 
 SOURCES = [
@@ -155,6 +162,121 @@ def test_the_documented_fix_restricts_revenue_alone(duckdb_connector):
         "ON o.customer_id = c.customer_id WHERE c.region = 'Northeast'",
     )
     assert result["rows"][0]["revenue"] == pytest.approx(float(own))
+
+
+# -- partial reach (DEC-100) -----------------------------------------------------------
+
+SMB_AND_PAID = QueryRequest(metrics=["smb_revenue", "paid_value"])
+PARTIAL = {
+    "model": "customers",
+    "name": "by_region",
+    "user_fields": {"region": "Northeast"},
+    "metrics_not_restricted": ["paid_value"],
+    "models_not_restricted": ["payments"],
+}
+
+
+def _partial_project():
+    """The example with `smb_revenue` (revenue of SMB customers, so `orders` joins
+    `customers`) and `smb_gap` (SMB revenue minus every payment, over both models)."""
+    project = load_project(EXAMPLE)
+    project.metrics.append(
+        SimpleMetric(
+            name="smb_revenue",
+            type="simple",
+            measure="revenue",
+            filter="{customers.segment} = 'SMB'",
+        )
+    )
+    project.metrics.append(
+        DerivedMetric(name="smb_gap", type="derived", expr="{smb_revenue} - {paid_value}")
+    )
+    return project
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_a_filter_that_reaches_one_fact_lists_the_metrics_it_misses(source, request, tmp_path):
+    connector = request.getfixturevalue(source)
+    service = _service(compile_project(_partial_project()), connector, tmp_path)
+    result = service.query(SMB_AND_PAID, NORTHEAST)
+    ev = result["evidence"]
+    assert [(f["name"], f["applied_in"]) for f in ev["policies"]["row_filters"]] == [
+        ("by_region", ["orders_agg"])
+    ]
+    assert ev["policies"]["row_filters_not_applied"] == []
+    assert ev["policies"]["row_filters_partially_applied"] == [PARTIAL]
+    [caveat] = [c for c in ev["caveats"] if c.startswith("row_filter_partially_applied")]
+    assert "`customers.by_region`" in caveat and "only part of this answer" in caveat
+    assert "does not restrict `paid_value`" in caveat and "`payments`" in caveat
+    # Hand-written SQL: the SMB revenue is the caller's region only, the paid value every
+    # region's, as before.
+    [row] = result["rows"]
+    smb = _scalar(
+        connector,
+        "SELECT SUM(o.amount) FROM public.orders o JOIN public.customers c "
+        "ON o.customer_id = c.customer_id WHERE c.segment = 'SMB' AND c.region = 'Northeast'",
+    )
+    paid = _scalar(connector, "SELECT SUM(value) FROM public.payments")
+    assert row["smb_revenue"] == pytest.approx(float(smb))
+    assert row["paid_value"] == pytest.approx(float(paid))
+    # The SMB revenue alone is restricted whole: nothing is partial.
+    alone = service.query(QueryRequest(metrics=["smb_revenue"]), NORTHEAST)["evidence"]
+    assert alone["policies"]["row_filters_partially_applied"] == []
+    assert not any(c.startswith("row_filter_partially_applied") for c in alone["caveats"])
+
+
+def test_the_reach_check_changes_no_sql_or_number(duckdb_connector, monkeypatch):
+    """The entries are read from the trace after compiling: SQL, `sql_hash` and the result
+    are those of the same envelope built without the check."""
+    service = _service(compile_project(_partial_project()), duckdb_connector)
+    ev = service.query(SMB_AND_PAID, NORTHEAST)["evidence"]
+    monkeypatch.setattr(evidence, "row_filters_partially_applied", lambda *a: [])
+    before = service.query(SMB_AND_PAID, NORTHEAST)["evidence"]
+    assert before["policies"]["row_filters_partially_applied"] == []
+    assert ev["sql"] == before["sql"]
+    assert ev["sql"]["hash"] == sql_hash(service.compile(SMB_AND_PAID, NORTHEAST).sql)
+    assert ev["result"] == before["result"]
+    assert [c for c in ev["caveats"] if not c.startswith("row_filter_partially")] == [
+        c for c in before["caveats"]
+    ]
+
+
+def test_a_derived_metric_over_both_facts_is_listed(duckdb_connector):
+    service = _service(compile_project(_partial_project()), duckdb_connector)
+    ev = service.query(QueryRequest(metrics=["smb_gap"]), NORTHEAST)["evidence"]
+    assert ev["policies"]["row_filters_partially_applied"] == [
+        PARTIAL | {"metrics_not_restricted": ["smb_gap"]}
+    ]
+    ev = service.query(QueryRequest(metrics=["smb_revenue", "smb_gap"]), NORTHEAST)["evidence"]
+    [entry] = ev["policies"]["row_filters_partially_applied"]
+    assert entry["metrics_not_restricted"] == ["smb_gap"]
+
+
+def test_a_filter_that_reaches_every_fact_or_none_is_not_partial(duckdb_connector):
+    service = _service(compile_project(_partial_project()), duckdb_connector)
+    by_region = QueryRequest(metrics=["smb_revenue", "paid_value"], dimensions=["customers.region"])
+    ev = service.query(by_region, NORTHEAST)["evidence"]
+    assert {tuple(f["applied_in"]) for f in ev["policies"]["row_filters"]} == {
+        ("orders_agg", "payments_agg")
+    }
+    assert ev["policies"]["row_filters_partially_applied"] == []
+    # Reaching no fact at all is DEC-83's `row_filters_not_applied`, not a partial reach.
+    ev = service.query(QueryRequest(metrics=["revenue", "paid_value"]), NORTHEAST)["evidence"]
+    assert ev["policies"]["row_filters_not_applied"] == [NOT_APPLIED]
+    assert ev["policies"]["row_filters_partially_applied"] == []
+
+
+def test_a_filter_applied_through_a_bridge_counts_for_its_base(graph, duckdb_connector):
+    """By product category, `customer_records` reads `customers` (filtered, also in its
+    bridge) and revenue reads `orders` through `order_items`, which never joins `customers`."""
+    service = _service(graph, duckdb_connector)
+    request = QueryRequest(
+        metrics=["revenue", "customer_records"], dimensions=["products.category"]
+    )
+    ev = service.query(request, NORTHEAST)["evidence"]
+    assert ev["policies"]["row_filters_partially_applied"] == [
+        PARTIAL | {"metrics_not_restricted": ["revenue"], "models_not_restricted": ["orders"]}
+    ]
 
 
 # -- freshness (DEC-91) ----------------------------------------------------------------

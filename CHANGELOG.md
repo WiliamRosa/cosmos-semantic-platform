@@ -9,6 +9,15 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Row filters that reach only part of an answer are reported (DEC-100). In a request over
+  several facts, such as `smb_revenue` (whose filter joins `customers`) with `paid_value`, the
+  `customers.by_region` filter restricts the orders part and not the payments part. The
+  evidence now carries `policies.row_filters_partially_applied`: each row filter the query
+  applies to the facts of some requested metrics and not others, with `model`, `name`,
+  `user_fields` (as `policies.row_filters` already shows them), `metrics_not_restricted` and
+  `models_not_restricted`, and a `row_filter_partially_applied:` caveat. A derived metric over
+  two models is listed when the filter reaches only one. It is read from the planner's
+  per-CTE trace: numbers, SQL and `sql_hash` are unchanged. See `docs/architecture.md`.
 - Console: "Why this number?" on the query explorer (DEC-106). Under an answer, the evidence
   envelope the page already received is drawn as a chain: metric, measures, tables, business
   rules with the version used, the row filters that restricted it (the caller's own, with their
