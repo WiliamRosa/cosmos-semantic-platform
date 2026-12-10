@@ -627,7 +627,16 @@ export interface Evidence {
   timezone: string;
   data_source: { name: string | null; dialect: string };
   principal: { subject: string | null; channel: string; user_context: Record<string, unknown> };
-  metrics: { name: string; type: string; description: string | null; formula: string | null }[];
+  /** The request as the server read it. */
+  request?: Record<string, unknown>;
+  metrics: {
+    name: string;
+    type: string;
+    description: string | null;
+    formula: string | null;
+    /** The leaf measures the metric reads, with the model and table of each. */
+    measures?: { name: string; model: string; table: string; agg: string; expr?: string | null }[];
+  }[];
   rules: {
     name: string;
     kind: string;
@@ -635,14 +644,27 @@ export interface Evidence {
     owner: string | null;
     effective_from: string | null;
     current_version: boolean;
+    versions?: number;
     logic: string;
     tests: { status: string; passed: number; total: number };
   }[];
   policies: {
     row_filters: { model: string; name: string; filter: string; user_fields: Record<string, unknown> }[];
+    /** The caller's own row filters on models the answer does not read (DEC-83). */
+    row_filters_not_applied?: { model: string; name: string; user_fields: Record<string, unknown> }[];
     sensitive_data_blocked_for_agents: boolean;
   };
   sql: { text: string; hash: string };
+  /** Only when a model the answer reads declares `freshness` (DEC-64). */
+  freshness?: {
+    model: string;
+    time_dimension: string;
+    max_age: string;
+    data_through: string | null;
+    age_days: number | null;
+    stale: boolean | null;
+    error?: string;
+  }[];
   result: { row_count: number; columns: string[]; hash: string };
   caveats: string[];
   [key: string]: unknown;
@@ -671,6 +693,9 @@ export interface ChangeRequest {
   time_dimension?: string;
   filters?: (string | StructuredFilter)[];
   limit?: number;
+  /** ISO days; "today" and the rule versions of all four queries (default: today). */
+  as_of?: string;
+  rules_as_of?: string;
 }
 
 /** One value of a dimension's split, as the server ranked it (largest contribution first). */

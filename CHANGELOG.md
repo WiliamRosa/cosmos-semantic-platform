@@ -9,6 +9,19 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: "Why this number?" on the query explorer (DEC-106). Under an answer, the evidence
+  envelope the page already received is drawn as a chain: metric, measures, tables, business
+  rules with the version used, the row filters that restricted it (the caller's own, with their
+  claim values, and the caller's filters the answer does not read), the SQL fingerprint, and
+  freshness and caveats when present. "Compare with the previous period" opens "Why did this
+  change?" prefilled with the same metric, filters and split, the answer's period as `after` and
+  the period of equal length just before it as `before`, and the answer's `as_of` and
+  `rules_as_of`; the existing `POST /v1/explain-change` computes both when the analyst runs it.
+  The period is read only where it is exactly whole days: `>=` and `<` on the time dimension,
+  or any bound on its `__day` grain; other shapes and grains are refused with the reason. No
+  new endpoint, and the browser computes no number. When the caller's row filter reached the answer only through a
+  dimension, the card warns that the comparison's period values may not apply it. See
+  [Why this number?](docs/console.md#why-this-number).
 - Console: **Test the connection** and configuration files on Get started, Connect an agent
   (DEC-107). The button asks a sample question over MCP (the model's first verified question,
   else its first metric) and shows the answer with its evidence; the browser opens an MCP
