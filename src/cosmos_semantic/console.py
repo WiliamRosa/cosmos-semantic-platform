@@ -12,6 +12,10 @@ Who sees what: any authenticated user sees the model, the graph and the health. 
 records (who asked what) and usage per person are shown only to the subjects listed in
 ``COSMOS_CONSOLE_ADMINS``; everyone else sees only their own answers. A reconciliation's
 stored row diff (DEC-65) is shown only to a viewer who could run the case themselves.
+
+"Create my model" (DEC-108, ``cosmos_semantic.drafts``) is the one view that queries the data
+source without a governed request: admins only, the catalog and aggregate checks only, and
+the draft it returns is written nowhere.
 """
 
 from __future__ import annotations
@@ -770,6 +774,33 @@ class Console:
         if compiled.trace.row_filters or row_filter_conflicts(case, self.graph, dialect):
             return "row_filters"
         return None
+
+    # -- Create my model (DEC-108): drafts, admins only, never written -------------
+
+    def draft_catalog(
+        self, principal: Principal, *, data_source: str | None = None, schema: str | None = None
+    ) -> dict[str, Any]:
+        """The tables a draft can be made from (``cosmos_semantic.drafts.catalog``)."""
+        from cosmos_semantic import drafts
+
+        self._require_admin(principal)
+        return drafts.catalog(self.service, data_source=data_source, schema=schema)
+
+    def draft_model(
+        self,
+        principal: Principal,
+        *,
+        tables: list[str],
+        data_source: str | None = None,
+        schema: str | None = None,
+    ) -> dict[str, Any]:
+        """A draft model to download and publish through review (``cosmos_semantic.drafts``)."""
+        from cosmos_semantic import drafts
+
+        self._require_admin(principal)
+        return drafts.draft(
+            self.service, principal, tables=tables, data_source=data_source, schema=schema
+        )
 
 
 def _step(step_id: str, state: str, code: str, **params: Any) -> dict[str, Any]:
