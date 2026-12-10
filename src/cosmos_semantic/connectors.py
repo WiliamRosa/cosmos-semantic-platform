@@ -221,7 +221,8 @@ def _timeout_error(config: DataSourceConfig) -> ConnectorError:
 class DuckDBConnector(Connector):
     """DuckDB has no statement timeout setting: a timer interrupts the connection when a query
     runs longer than the source's timeout. The timer is cancelled when the query ends, and a
-    timer that fires after that does nothing, so it cannot stop a later query."""
+    timer that fires after that does nothing, so it cannot stop a later query. The interrupt
+    stops whatever the connection is running, so it assumes one query at a time per connection."""
 
     def __init__(self, config: DataSourceConfig) -> None:
         super().__init__(config)

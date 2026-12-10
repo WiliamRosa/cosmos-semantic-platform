@@ -21,10 +21,13 @@ from cosmos_semantic.errors import ConnectorError
 # Ten billion rows: minutes of work on any machine, so one second always runs out first.
 SLOW_DUCKDB = "SELECT sum(a.range * b.range) AS s FROM range(100000) a, range(100000) b"
 # A triple cross join of the system catalog: billions of rows, and a single SELECT (the
-# connectors refuse WAITFOR, which is not a query).
+# connectors refuse WAITFOR, which is not a query). The filter makes SQL Server visit every
+# row: a bare COUNT_BIG(*) of a cross join is answered from the row counts in a tenth of a
+# second, which is why an unfiltered version of this query never reached the timeout.
 SLOW_SQLSERVER = (
     "SELECT COUNT_BIG(*) AS n FROM sys.all_objects a "
-    "CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c"
+    "CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c "
+    "WHERE (a.object_id ^ b.object_id ^ c.object_id) % 7 = 3"
 )
 
 
