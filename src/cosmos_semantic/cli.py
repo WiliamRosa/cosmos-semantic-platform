@@ -1,5 +1,5 @@
 """Command line: ``cosmos validate``, ``query``, ``explain-change``, ``sql``, ``schema``, ``test``, ``import``,
-``demo-data``, ``reference``, ``serve`` and ``mcp``."""
+``demo-data``, ``reference``, ``verify``, ``serve`` and ``mcp``."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import typer
 
@@ -818,6 +818,97 @@ def replay(
             f"  {key:12} {'same' if same else 'differs'}  "
             f"{str(report['original'][key])[:16]} -> {str(report['replayed'][key])[:16]}"
         )
+
+
+@app.command()
+def verify(
+    answer: Annotated[
+        Path,
+        typer.Argument(
+            help="An answer (REST, MCP or `cosmos query --json`) or an evidence envelope (JSON)."
+        ),
+    ],
+    public_key: Annotated[
+        Path,
+        typer.Option("--public-key", "-k", help="The server's Ed25519 public key (PEM)."),
+    ],
+) -> None:
+    """Checks a signed answer offline (DEC-101): the evidence signature, and the result hash
+    recomputed from the rows when the file has them. Needs no data source.
+
+    Exit code 0: the signature is valid (and the rows match `result.hash` when present);
+    1: the evidence is unsigned, the signature is invalid or the rows do not match;
+    2: the file or the key cannot be read.
+
+    Example:
+
+        cosmos verify answer.json --public-key key.pub
+    """
+    from cosmos_semantic.evidence import (
+        SignatureError,
+        load_public_key,
+        rows_match_result_hash,
+        signature_valid,
+    )
+
+    def stop(message: str, code: int) -> NoReturn:
+        typer.secho(message, fg=typer.colors.RED, err=True)
+        raise typer.Exit(code)
+
+    try:
+        data = json.loads(answer.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        stop(f"error: cannot read {answer} as JSON", 2)
+    if isinstance(data, dict) and isinstance(data.get("evidence"), dict):
+        envelope, rows = data["evidence"], data.get("rows")
+    elif isinstance(data, dict) and isinstance(data.get("result"), dict):
+        envelope, rows = data, None  # the console's "Download evidence" file (DEC-94)
+    else:
+        stop(f"error: {answer} is neither an answer nor an evidence envelope", 2)
+    try:
+        pem = public_key.read_bytes()
+    except OSError:
+        stop(f"error: cannot read the public key {public_key}", 2)
+    try:
+        key = load_public_key(pem)
+    except SignatureError as exc:
+        stop(f"error: {exc}", 2)
+    try:
+        valid = signature_valid(envelope, key)
+    except SignatureError as exc:
+        stop(f"invalid: {exc}", 1)
+    signature = envelope["signature"]
+    if not valid:
+        stop(
+            f"invalid: the signature (key_id {signature.get('key_id')}) does not match: the "
+            "evidence was changed after it was signed, or it was signed with another key",
+            1,
+        )
+    result = envelope.get("result") or {}
+    typer.secho(
+        f"signature valid  key_id={signature.get('key_id')}  query_id={envelope.get('query_id')}",
+        fg=typer.colors.GREEN,
+    )
+    signed_hash = str(result.get("hash"))
+    if not isinstance(rows, list):
+        typer.echo(
+            f"result_hash {signed_hash[:16]} is signed, but not recomputed: the file has no "
+            "rows (an evidence file); verify the full answer to check the rows"
+        )
+        return
+    if data.get("truncated") or len(rows) != result.get("row_count"):
+        typer.echo(
+            f"result_hash {signed_hash[:16]} is signed, but not recomputed: the file has "
+            f"{len(rows)} of {result.get('row_count')} rows"
+        )
+        return
+    if not rows_match_result_hash(envelope, rows):
+        stop(
+            f"invalid: the {len(rows)} rows do not match the signed result_hash "
+            f"{signed_hash[:16]}: the rows were changed",
+            1,
+        )
+    typer.secho(f"result_hash matches the {len(rows)} rows", fg=typer.colors.GREEN)
 
 
 def _fmt(value) -> str:

@@ -9,6 +9,18 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Signed evidence (DEC-101, first slice). With `COSMOS_EVIDENCE_SIGNING_KEY` set to an Ed25519
+  private key in PEM, every `query` answer's evidence carries `signature` (`alg`, `key_id`,
+  `value`) over the canonical JSON of the envelope, `result.hash` included. `key_id` is
+  `COSMOS_EVIDENCE_KEY_ID`, or `ed25519:` and the first 16 hex digits of the SHA-256 of the raw
+  public key. New command `cosmos verify answer.json --public-key key.pub` checks the signature
+  offline and recomputes the result hash from the rows, with no data source; it reads an API,
+  MCP or `cosmos query --json` answer, or the console's evidence download (whose missing rows it
+  reports). Exit code 0 valid, 1 invalid or unsigned, 2 unreadable. The key comes from the
+  environment only and is never logged, returned or shown in an error; an unusable key stops
+  the server at startup. Without the variable, answers are unchanged. Signing uses
+  `cryptography`, which the `server` extra already installs. See
+  [Signed evidence](docs/architecture.md#signed-evidence).
 - Console: "Why this number?" on the query explorer (DEC-106). Under an answer, the evidence
   envelope the page already received is drawn as a chain: metric, measures, tables, business
   rules with the version used, the row filters that restricted it (the caller's own, with their

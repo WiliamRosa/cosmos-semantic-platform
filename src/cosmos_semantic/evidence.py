@@ -13,7 +13,10 @@ import decimal
 import hashlib
 import json
 import math
+import os
+import re
 import uuid
+from collections.abc import Mapping
 from fractions import Fraction
 from functools import cached_property
 from importlib.metadata import PackageNotFoundError, version
@@ -81,9 +84,14 @@ def _canonical(value: Any) -> Any:
 
 def result_hash(table: pa.Table) -> str:
     """Order-independent hash of a result, stable across drivers of the same database."""
-    rows = [[_canonical(row[name]) for name in table.column_names] for row in table.to_pylist()]
+    return _rows_hash(table.column_names, table.to_pylist())
+
+
+def _rows_hash(columns: list[str], records: list[dict[str, Any]]) -> str:
+    """The hash of rows given as dicts: also how `cosmos verify` recomputes it (DEC-101)."""
+    rows = [[_canonical(row[name]) for name in columns] for row in records]
     rows.sort(key=lambda r: json.dumps(r, default=str))
-    return _sha256(json.dumps({"columns": table.column_names, "rows": rows}, default=str))
+    return _sha256(json.dumps({"columns": columns, "rows": rows}, default=str))
 
 
 class EvidenceBuilder:
@@ -753,3 +761,223 @@ def _joined_by_own_filters(graph: SemanticGraph, base: str) -> set[str]:
 
 def new_query_id() -> str:
     return f"q_{uuid.uuid4().hex[:20]}"
+
+
+# -- signed evidence (DEC-101) -----------------------------------------------------------------
+#
+# With an Ed25519 private key in COSMOS_EVIDENCE_SIGNING_KEY, every `query` envelope carries
+# `signature: {alg, key_id, value}` over its canonical JSON (the envelope without `signature`),
+# so an exported answer can be checked offline with `cosmos verify`. The key is read from the
+# environment only and is never logged or returned; an unusable key fails at startup without
+# being shown. Without the variable, answers are unchanged byte for byte.
+
+SIGNING_KEY_ENV = "COSMOS_EVIDENCE_SIGNING_KEY"
+SIGNING_KEY_ID_ENV = "COSMOS_EVIDENCE_KEY_ID"
+SIGNATURE_ALG = "Ed25519"
+CRYPTOGRAPHY_MISSING = (
+    "signed evidence needs the `cryptography` package; install the `server` extra "
+    "(pip install 'cosmos-semantic[server]')"
+)
+# An ISO date or timestamp, as a JSON answer writes the dates and timestamps of its rows.
+_ISO_DATETIME_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)?"
+)
+# Integral floats below this size are written as integers in the canonical JSON, as JavaScript
+# writes them, so an envelope saved by the console verifies like the one the API returned.
+_MAX_EXACT_INTEGER = 2**53
+
+
+class SignatureError(Exception):
+    """The signature cannot be checked: no `cryptography`, an unusable public key, or no
+    signature in the envelope. Never carries key material."""
+
+
+def json_ready(value: Any) -> Any:
+    """``value`` as plain JSON types, as the API and MCP send it: dates as ISO text, decimals as
+    floats, non-finite floats as null, bytes as hex, anything else as text."""
+    if value is None or isinstance(value, bool | int | str):
+        return value
+    if isinstance(value, dict):
+        return {str(k): json_ready(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [json_ready(v) for v in value]
+    if isinstance(value, decimal.Decimal):
+        value = float(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dt.date | dt.time):
+        return value.isoformat()
+    if isinstance(value, bytes):
+        return value.hex()
+    return str(value)
+
+
+def _canonical_numbers(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _canonical_numbers(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canonical_numbers(v) for v in value]
+    if isinstance(value, float) and value.is_integer() and abs(value) < _MAX_EXACT_INTEGER:
+        return int(value)
+    return value
+
+
+def canonical_json(envelope: dict[str, Any]) -> bytes:
+    """The bytes an evidence signature covers: the envelope without its top-level `signature`,
+    as JSON with keys sorted, no whitespace, non-ASCII characters as UTF-8 (not escaped), and
+    integral floats below 2**53 written as integers (1.0 as 1)."""
+    body = {k: v for k, v in envelope.items() if k != "signature"}
+    text = json.dumps(
+        _canonical_numbers(json_ready(body)),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    return text.encode("utf-8")
+
+
+def _ed25519() -> Any:
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+    except ImportError:
+        raise SignatureError(CRYPTOGRAPHY_MISSING) from None
+    return ed25519
+
+
+def public_key_id(public_key: Any) -> str:
+    """The default `key_id`: `ed25519:` and the first 16 hex digits of the SHA-256 of the raw
+    32-byte public key."""
+    from cryptography.hazmat.primitives import serialization
+
+    raw = public_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return f"ed25519:{hashlib.sha256(raw).hexdigest()[:16]}"
+
+
+def _pem(text: str) -> bytes:
+    text = text.strip()
+    if "\\n" in text and "\n" not in text:
+        # A PEM written on one line of an environment file, with `\n` escapes.
+        text = text.replace("\\n", "\n")
+    return text.encode("utf-8")
+
+
+class EvidenceSigner:
+    """Signs evidence envelopes with an Ed25519 private key."""
+
+    def __init__(self, private_key: Any, key_id: str | None = None) -> None:
+        self._private_key = private_key
+        self.key_id = key_id or public_key_id(private_key.public_key())
+
+    def __repr__(self) -> str:
+        return f"EvidenceSigner(key_id={self.key_id!r})"
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> EvidenceSigner | None:
+        """The signer of ``COSMOS_EVIDENCE_SIGNING_KEY`` (an unencrypted Ed25519 private key in
+        PEM), with ``COSMOS_EVIDENCE_KEY_ID`` as its `key_id` when set; None without the key.
+        An unusable key is a ModelError that never shows the value."""
+        from cosmos_semantic.errors import ModelError
+
+        env = os.environ if environ is None else environ
+        raw = env.get(SIGNING_KEY_ENV) or ""
+        if not raw.strip():
+            return None
+        try:
+            ed25519 = _ed25519()
+        except SignatureError:
+            raise ModelError(f"{SIGNING_KEY_ENV} is set, but {CRYPTOGRAPHY_MISSING}") from None
+        from cryptography.hazmat.primitives import serialization
+
+        try:
+            key = serialization.load_pem_private_key(_pem(raw), password=None)
+        except Exception:  # noqa: BLE001 - a parse error is never shown, it may quote the key
+            key = None
+        if not isinstance(key, ed25519.Ed25519PrivateKey):
+            raise ModelError(
+                f"{SIGNING_KEY_ENV} is not an unencrypted Ed25519 private key in PEM "
+                "(BEGIN PRIVATE KEY); its value is not shown. Generate one with "
+                "`openssl genpkey -algorithm ed25519 -out key.pem`"
+            )
+        return cls(key, (env.get(SIGNING_KEY_ID_ENV) or "").strip() or None)
+
+    def sign(self, envelope: dict[str, Any]) -> dict[str, Any]:
+        """The envelope as plain JSON types, with its `signature`."""
+        import base64
+
+        signed = json_ready({k: v for k, v in envelope.items() if k != "signature"})
+        value = self._private_key.sign(canonical_json(signed))
+        signed["signature"] = {
+            "alg": SIGNATURE_ALG,
+            "key_id": self.key_id,
+            "value": base64.b64encode(value).decode("ascii"),
+        }
+        return signed
+
+
+def load_public_key(pem: bytes) -> Any:
+    """An Ed25519 public key from PEM (BEGIN PUBLIC KEY); SignatureError otherwise."""
+    ed25519 = _ed25519()
+    from cryptography.hazmat.primitives import serialization
+
+    try:
+        key = serialization.load_pem_public_key(pem)
+    except Exception:  # noqa: BLE001
+        key = None
+    if not isinstance(key, ed25519.Ed25519PublicKey):
+        raise SignatureError(
+            "the public key is not an Ed25519 public key in PEM (BEGIN PUBLIC KEY); derive it "
+            "from the private key with `openssl pkey -in key.pem -pubout -out key.pub`"
+        )
+    return key
+
+
+def signature_valid(envelope: dict[str, Any], public_key: Any) -> bool:
+    """Whether the envelope's `signature` was made with the private key of ``public_key`` over
+    its canonical JSON. SignatureError when the envelope carries no Ed25519 signature."""
+    import base64
+    import binascii
+
+    from cryptography.exceptions import InvalidSignature
+
+    signature = envelope.get("signature")
+    if not isinstance(signature, dict) or "value" not in signature:
+        raise SignatureError("the evidence is not signed (it has no `signature`)")
+    if signature.get("alg") != SIGNATURE_ALG:
+        raise SignatureError(f"unsupported signature algorithm {signature.get('alg')!r}")
+    try:
+        value = base64.b64decode(str(signature["value"]), validate=True)
+        public_key.verify(value, canonical_json(envelope))
+    except (InvalidSignature, binascii.Error, ValueError, TypeError):
+        return False
+    return True
+
+
+def _decode_cell(value: Any, parse_dates: bool) -> Any:
+    if parse_dates and isinstance(value, str) and _ISO_DATETIME_RE.fullmatch(value):
+        try:
+            return dt.datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    return value
+
+
+def rows_match_result_hash(evidence: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    """Whether the JSON ``rows`` of an answer hash to its evidence's `result.hash`, computed as
+    `result_hash` computes it. JSON writes dates and timestamps as text, so the rows are read
+    three ways: ISO text as timestamps in the columns of time dimensions, in every column, and
+    as it is; a match on any of them counts, each being a reading of the same rows."""
+    result = evidence.get("result") or {}
+    columns, expected = result.get("columns"), result.get("hash")
+    if not isinstance(columns, list) or not isinstance(expected, str):
+        return False
+    times = {d.get("column") for d in evidence.get("dimensions") or [] if d.get("type") == "time"}
+    readings = ({c for c in columns if c in times}, set(columns), set())
+    try:
+        for parsed in readings:
+            decoded = [{c: _decode_cell(row[c], c in parsed) for c in columns} for row in rows]
+            if _rows_hash(columns, decoded) == expected:
+                return True
+    except (KeyError, TypeError, AttributeError):
+        return False
+    return False

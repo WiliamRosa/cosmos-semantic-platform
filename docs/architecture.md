@@ -124,6 +124,7 @@ Every answer (REST, MCP and `cosmos query --evidence`) carries an `evidence` env
 | `sql`, `result` | Generated SQL and its hash; row count and an order-independent result hash |
 | `caveats` | What the evidence does not prove, such as untested rules or the reproducibility limit |
 | `freshness`, `warnings` | Only when a model the answer reads declares `freshness` (DEC-64): per such model, `data_through` and whether it is `stale`; a `stale_data` warning per stale model (below) |
+| `signature` | Only when the server has a signing key (DEC-101): an Ed25519 signature of the rest of the envelope, checked offline with `cosmos verify` ([below](#signed-evidence)) |
 
 **Data freshness (DEC-64).** A time dimension with `freshness: {max_age: 1 day}` makes every answer that reads its model run one more query: the latest local day with rows of that model (the `dimension_values` time range of the dimension, so in the model's time zone), under the model's own row filters for the caller (and those of models its own filters need). Row filters that reach the model only through joins from other models do not apply: a caller restricted by a `customers` row filter sees the latest order day across all customers, which `dimension_values` on `orders.ordered_at` already shows them. When the answer applies such a filter (revenue grouped by `customers.region`), the model's entry lists it in `row_filters_not_applied` (same shape as in `policies`) and a caveat says its `data_through` is checked under its own row filters only (DEC-91). It runs at the answer's `as_of` and `rules_as_of` (its "today" and its rule versions) and reads no day after `as_of`, so an answer at a past `as_of` is judged on the data it could read then. The request's `filters` do not apply to it: a question about a past period is not stale because it filters out recent days. Each `freshness` entry has `model`, `time_dimension`, `max_age`, `data_through` (ISO date), `age_days` (days from `data_through` to `as_of`), `stale` (`age_days` above `max_age`) and the `sql` that ran with its hash. When no row of the model passes those filters, `data_through`, `age_days` and `stale` are null. A stale model adds `{"code": "stale_data", "model", "data_through", "age_days", "max_age"}` to `warnings` and a `stale_data:` caveat; the numbers are returned as usual. When the freshness query fails, or its latest day cannot be read as a date, the answer is still returned, with the error in the entry and a caveat. Without `freshness` nothing changes: no extra query, the same SQL, `sql_hash`, envelope and model hash. `explain_change` lists the warnings of its four queries once.
 
@@ -145,6 +146,24 @@ The block adds fields only: the generated SQL, the numbers and the hashes are un
 With `COSMOS_AUDIT_LOG` pointing to a `.jsonl` file, every query is recorded with its hashes, and `cosmos replay <query_id>` (or `POST /v1/replay/{query_id}` and the MCP tool `replay`, only for the user who ran it) re-runs it with the same request, user context and `as_of`. The verdict is `identical`, `data_changed` (same model and SQL, different result), `model_changed` or `engine_changed`. Replaying only returns the same number if the source data has not changed; the envelope says so instead of promising more.
 
 The result hash is the same on DuckDB, Postgres and SQL Server for the same request, which the tests check.
+
+### Signed evidence
+
+With `COSMOS_EVIDENCE_SIGNING_KEY` set to an unencrypted Ed25519 private key in PEM (`openssl genpkey -algorithm ed25519 -out key.pem`; the whole file, or its lines joined with `\n` escapes), every `query` answer (REST, MCP, the console and `cosmos query`) carries `evidence.signature` (DEC-101), so an exported answer can be checked offline by anyone holding the public key:
+
+| Field | Contents |
+| --- | --- |
+| `alg` | `Ed25519` |
+| `key_id` | `COSMOS_EVIDENCE_KEY_ID` when set; otherwise derived from the public key: `ed25519:` and the first 16 hex digits of the SHA-256 of the raw 32-byte public key |
+| `value` | The signature, base64 (standard alphabet, padded) |
+
+The signature covers the canonical JSON of the envelope without its top-level `signature`: keys sorted, no whitespace (`,` and `:` separators), non-ASCII characters as UTF-8 rather than escaped, and floats that are whole numbers below 2^53 written as integers (`1.0` as `1`, as JavaScript writes them, so a file the console saved verifies too). The envelope includes `result.hash`, so the signature also binds the rows. Answers of `explain_change` carry the signed envelopes of their four queries under `queries`; the `explain_change` envelope itself, and those of `dimension_values` and `reconcile`, are not signed yet.
+
+The key is read from the environment only. It is never logged, returned or quoted in an error: an unreadable key, an encrypted one or one of another algorithm stops `cosmos serve` (and `cosmos mcp`, `cosmos query`) at startup with a message naming the variable, not its value. Signing needs the `cryptography` package, which the `server` extra installs. Without the variable nothing changes: no signature, and the same envelope byte for byte.
+
+`cosmos verify answer.json --public-key key.pub` (`openssl pkey -in key.pem -pubout -out key.pub` gives the public key) needs no data source. It accepts an answer (the JSON of `POST /v1/query`, of the MCP tool `query` or of `cosmos query --json`) or the envelope alone (the console's **Download evidence** file). It checks the signature, then recomputes `result_hash` from the rows the same way the server does, reading ISO dates and timestamps in the rows as timestamps. When the file has no rows (the envelope alone) or not all of them (an MCP answer cut at 200 rows), it says that the signed `result_hash` was not recomputed. Exit codes: `0` the signature is valid and the rows, when present, match; `1` the evidence is unsigned, the signature does not match (the envelope was changed, or another key signed it) or the rows do not match; `2` the file or the key cannot be read, or `cryptography` is not installed.
+
+A valid signature proves that this server produced the envelope and the rows unchanged; like the rest of the envelope, it does not prove that the number is right.
 
 ## Reconciliation
 
