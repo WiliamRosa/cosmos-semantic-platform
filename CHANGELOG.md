@@ -21,6 +21,16 @@ format or the API; such changes are listed under **Changed**.
   `active_customers_30d` (a facts CTE) are listed, while plain `revenue` is not. It is read
   from the planner's per-CTE trace and the compiled SQL; a metric whose CTEs cannot be
   identified is listed. Numbers, SQL and `sql_hash` are unchanged. See `docs/architecture.md`.
+- Console: **Create my model**, first slice (DEC-108, ADR 0018 phase 2). Admins choose
+  tables of a data source the server is already connected to; the server drafts a model with
+  `cosmos bootstrap`, checks it with `cosmos validate`, and the page shows the result (keys,
+  joins, personal data to review) and offers it as a versioned file to download. The draft is
+  written nowhere, so it is never live until it is published through review. New endpoints
+  `GET /v1/console/model-drafts/catalog` (table names and column counts only) and
+  `POST /v1/console/model-drafts`, admins only, one draft at a time, at most 30 tables; no
+  credential is typed or shown and no column value is returned. Publishing as a pull request,
+  the model map preview, the names and descriptions form and the Power BI, dbt and Databricks
+  imports come in later slices. See [Create my model](docs/console.md#create-my-model).
 - Signed evidence (DEC-101, first slice). With `COSMOS_EVIDENCE_SIGNING_KEY` set to an Ed25519
   private key in PEM, every `query` answer's evidence carries `signature` (`alg`, `key_id`,
   `value`) over the canonical JSON of the envelope, `result.hash` included. `key_id` is

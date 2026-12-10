@@ -7,6 +7,8 @@ A read-only web console for the people who decide whether to trust the numbers (
 - every audited answer;
 - a query explorer to ask a governed metric and see its evidence.
 
+Since [ADR 0018](decisions/0018-guided-onboarding.md), admins can also [draft a model](#create-my-model) from the connected database; the draft is downloaded and published through review, never written by the console.
+
 It is available in English and in Brazilian Portuguese.
 
 ## Run it
@@ -125,6 +127,7 @@ when the server does not serve MCP. With the console's dev server on another ori
 | Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope, drawn as a chain by "Why this number?". "Why did this change?" splits the change between two periods by dimension values |
 | Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
 | Usage and cost | Who asks what, and at what estimated cost? Admins only |
+| Create my model | What would a model of these tables look like? A draft from the database catalog, checked by `cosmos validate`, to download and publish through review. Admins only |
 
 ## Find your way
 
@@ -156,6 +159,25 @@ Status is `yes`, `no`, `warn` or `unknown`; reasons are codes with parameters, l
 The model map draws the semantic model the way a person new to it needs to see it first: each data model (`semantic_models` in the YAML) is a box and each join is a line from the "many" side to the "one" side, labelled with its cardinality (many orders belong to one customer). A box shows how many metrics, measures, dimensions and business rules the model holds, and icons mark personal or sensitive data and row filters. Its color is the worst health of what it feeds. Click a box to list, with their health, the metrics it feeds (those that read its measures, directly or through other metrics, so a metric that reads two models appears under both), its measures and the business rules bound to it. Each one links to its catalog page. A table under the drawing lists the same content, for screen readers and small screens.
 
 The page reads `GET /v1/console/model-map`, which needs the same credentials as the other console views. It returns metadata only, never a data value: per model the table, data source, owner, label from the glossary, dimension count, measures, metrics, rules and their health, `personal_data`, `sensitive_data` and `row_filters` as booleans. The row filter expressions (`row_filter_rules`) are shown to admins only. Joins carry `from`, `to`, `relationship` (`many_to_one`: the compiler infers a join from a foreign entity to a primary or unique key), the entity and the join keys.
+
+## Create my model
+
+**Create my model** (`/console/create/`, DEC-108) drafts a semantic model from tables of the database the server is already connected to. It is the first slice of [ADR 0018](decisions/0018-guided-onboarding.md) phase 2: the console drafts, and the model stays as code.
+
+1. **Data source.** The data sources of `connections.yml` (name and type only) and a schema, by default the one the live model reads. Nothing is typed about the connection: no URI, path, user or password, and the server never sends one back.
+2. **Choose tables.** The tables of that schema, with their number of columns and whether they declare a primary key. No column names, types or values. At most 30 tables per draft; a schema with more than 1,000 tables is cut, and the page says so.
+3. **Review the draft.** The server runs `cosmos bootstrap` on the chosen tables and `cosmos validate` on the result, and the page shows the validation, the keys, the joins (with rows that have no match), the columns whose names suggest personal or sensitive data, and what to review. **Download draft** saves the file as `cosmos-draft-<source>-<schema>-<UTC time>.yml`.
+
+The draft is never live. The server writes it nowhere (not the model directory, not a file, not memory); it exists only in the response and in the file you download. To publish it, review every inference, add names, descriptions and owners, copy it into the model directory on a branch, run `cosmos validate` and `cosmos test`, and open a pull request.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /v1/console/model-drafts/catalog?data_source=&schema=` | The configured data sources (name, type, default), the schemas to offer, and the tables of one schema with their column counts |
+| `POST /v1/console/model-drafts` | Body `{"tables": [...], "data_source", "schema"}`. Returns `yaml`, `file_name`, the bootstrap `report` (keys, relationships, suggested sensitivity, warnings), `validation` in the shape of `cosmos validate --json`, and `written: false` |
+
+Both are for console admins only (`COSMOS_CONSOLE_ADMINS`; everyone with `--allow-anonymous`), and refuse everyone else with 403. They use the server's own connection, one draft at a time (429 while one runs). Bootstrap reads the catalog and runs aggregate checks only (row counts, distinct counts, rows without a match), so no value of any column reaches the browser. The data source's errors are redacted as for any query. The server logs who made a draft, of which source, schema and how many tables.
+
+Later slices: publish as a pull request or a versioned draft in Azure storage, the draft on the model map, a form for names, descriptions and owners, and "Import from Power BI / dbt / Databricks".
 
 ## Open a reconciliation case
 
