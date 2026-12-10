@@ -9,6 +9,16 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: **Create my model**, first slice (DEC-108, ADR 0018 phase 2). Admins choose
+  tables of a data source the server is already connected to; the server drafts a model with
+  `cosmos bootstrap`, checks it with `cosmos validate`, and the page shows the result (keys,
+  joins, personal data to review) and offers it as a versioned file to download. The draft is
+  written nowhere, so it is never live until it is published through review. New endpoints
+  `GET /v1/console/model-drafts/catalog` (table names and column counts only) and
+  `POST /v1/console/model-drafts`, admins only, one draft at a time, at most 30 tables; no
+  credential is typed or shown and no column value is returned. Publishing as a pull request,
+  the model map preview, the names and descriptions form and the Power BI, dbt and Databricks
+  imports come in later slices. See [Create my model](docs/console.md#create-my-model).
 - Console: "Why this number?" on the query explorer (DEC-106). Under an answer, the evidence
   envelope the page already received is drawn as a chain: metric, measures, tables, business
   rules with the version used, the row filters that restricted it (the caller's own, with their

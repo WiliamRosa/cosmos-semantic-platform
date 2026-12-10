@@ -51,6 +51,16 @@ class ValuesRequest(BaseModel):
     filters: list[str | Filter] = Field([], description=FILTERS_DESCRIPTION)
 
 
+class DraftRequest(BaseModel):
+    """The body of `POST /v1/console/model-drafts` (DEC-108): tables of a configured source."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    data_source: str | None = Field(None, max_length=128)
+    schema_: str | None = Field(None, alias="schema", max_length=128)
+    tables: list[str] = Field(..., min_length=1, max_length=100)
+
+
 class MCPAuthGate:
     """ASGI wrapper for the MCP endpoint: rejects requests without a valid credential at the
     HTTP level (401 or 403), before any MCP message is processed. Tools still validate the
@@ -376,6 +386,24 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
     @app.get("/v1/console/usage", summary="Console: usage and estimated cost (admins)")
     def console_usage(user: User) -> dict[str, Any]:
         return console.usage(user)
+
+    @app.get(
+        "/v1/console/model-drafts/catalog",
+        summary="Console: the tables a model draft can be made from (admins)",
+    )
+    def console_draft_catalog(
+        user: User, data_source: str | None = None, schema: str | None = None
+    ) -> dict[str, Any]:
+        return console.draft_catalog(user, data_source=data_source, schema=schema)
+
+    @app.post(
+        "/v1/console/model-drafts",
+        summary="Console: a draft model of the chosen tables, validated, never written (admins)",
+    )
+    def console_draft_model(request: DraftRequest, user: User) -> dict[str, Any]:
+        return console.draft_model(
+            user, tables=request.tables, data_source=request.data_source, schema=request.schema_
+        )
 
     @app.get("/v1/console/runs", summary="Console: check runs (rule tests, reconciliations)")
     def console_runs(_user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
