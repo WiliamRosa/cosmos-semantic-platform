@@ -9,6 +9,7 @@ import { DEMO, endpoints } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { useLoad } from "@/lib/session";
 import { ChangeExplorer } from "./ChangeExplorer";
+import { type ChangePrefill, prefillFromParams } from "./why";
 
 export default function ExplorePage() {
   return (
@@ -25,6 +26,8 @@ function Explore() {
   const params = useSearchParams();
   const view: View = params.get("view") === "change" ? "change" : "query";
   const metric = params.get("metric") ?? undefined;
+  // A link from an answer's "Compare with the previous period" (DEC-106) carries the form.
+  const prefill = view === "change" ? prefillFromParams([...params.entries()]) : null;
   return (
     <>
       <PageHeader title={t("explore.title")} lead={t("explore.lead")} />
@@ -34,7 +37,7 @@ function Explore() {
           <Rich text={t("explore.demo")} />
         </Empty>
       ) : (
-        <Members view={view} metric={metric} />
+        <Members view={view} metric={metric} prefill={prefill} />
       )}
     </>
   );
@@ -72,13 +75,13 @@ function Views({ view, metric }: { view: View; metric?: string }) {
 }
 
 /** Loads what a request can ask for; `?metric=` preselects a metric. */
-function Members({ view, metric }: { view: View; metric?: string }) {
+function Members({ view, metric, prefill }: { view: View; metric?: string; prefill: ChangePrefill | null }) {
   const loaded = useLoad(endpoints.members, "explore:members");
   return (
     <Loader loaded={loaded}>
       {(members) =>
         view === "change" ? (
-          <ChangeExplorer members={members} initialMetric={metric} />
+          <ChangeExplorer members={members} initialMetric={metric} prefill={prefill} />
         ) : (
           <QueryExplorer members={members} initialMetric={metric} />
         )

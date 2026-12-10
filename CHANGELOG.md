@@ -9,6 +9,32 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Console: "Why this number?" on the query explorer (DEC-106). Under an answer, the evidence
+  envelope the page already received is drawn as a chain: metric, measures, tables, business
+  rules with the version used, the row filters that restricted it (the caller's own, with their
+  claim values, and the caller's filters the answer does not read), the SQL fingerprint, and
+  freshness and caveats when present. "Compare with the previous period" opens "Why did this
+  change?" prefilled with the same metric, filters and split, the answer's period as `after` and
+  the period of equal length just before it as `before`, and the answer's `as_of` and
+  `rules_as_of`; the existing `POST /v1/explain-change` computes both when the analyst runs it.
+  The period is read only where it is exactly whole days: `>=` and `<` on the time dimension,
+  or any bound on its `__day` grain; other shapes and grains are refused with the reason. No
+  new endpoint, and the browser computes no number. When the caller's row filter reached the answer only through a
+  dimension, the card warns that the comparison's period values may not apply it. See
+  [Why this number?](docs/console.md#why-this-number).
+- Console: **Test the connection** and configuration files on Get started, Connect an agent
+  (DEC-107). The button asks a sample question over MCP (the model's first verified question,
+  else its first metric) and shows the answer with its evidence; the browser opens an MCP
+  session on `/mcp/` with the signed-in user's own credential and calls only the read-only
+  tools `verified_questions`, `list_members` and `query`, so row filters, agent policies and
+  the audit (`mcp` channel) apply as for any agent, and no new endpoint is added. The page also
+  downloads `.mcp.json` (Claude Code), `.vscode/mcp.json` (VS Code) and `.cursor/mcp.json`
+  (Cursor) for this server's MCP address, with a `${COSMOS_API_KEY}` placeholder (or VS Code's
+  prompt) in place of any credential. With `COSMOS_CORS_ORIGINS` set, the server now also
+  allows the `Mcp-Session-Id` and `Mcp-Protocol-Version` headers and `DELETE`, and exposes
+  `Mcp-Session-Id`, so the console's dev server can run the test. See
+  [docs/console.md](docs/console.md#get-started) and
+  [Connect agents](docs/connect-agents.md#configuration-files).
 - Share-of-total metrics (DEC-79, first slice). A `ratio` metric may declare
   `denominator_over: all`: its denominator is computed without the request's grouping
   dimensions, so "each region's share of revenue" is one governed metric. The request's
@@ -191,6 +217,15 @@ format or the API; such changes are listed under **Changed**.
   dimension, the `contributions_sum_to_total` check and the four `query_id`s; `--evidence` adds
   each query's evidence, `--json` the full answer and `--csv` one row per value. A period that
   is not `START..END` with ISO dates is refused with a clear message. See `docs/quickstart.md`.
+
+- `metric_filters` on windows and offsets in the randomized cross-database test (DEC-68):
+  `tests/test_cross_db.py` now also draws 16 requests with a running total (to date), a
+  rolling window in days or in months, or an offset and a condition on its value, each kind
+  without and with a filter on its time dimension (DEC-34, DEC-48, DEC-54, DEC-59), beside a
+  plain metric or none, another dimension and another filter or none, planned on every dialect
+  before they are kept (DEC-58). Every configured database must keep the same rows with the
+  same numbers. A coverage test fails if a later change stops drawing a kind, with or without
+  the date filter. The eight plain metric-filter draws are unchanged. Test-only change.
 
 - Distinct windows in the example and the randomized cross-database test (DEC-61): the
   e-commerce example (and the `retail` pack seeded from it) gains `active_customers_30d`, the

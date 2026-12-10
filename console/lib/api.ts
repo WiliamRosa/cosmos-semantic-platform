@@ -403,7 +403,8 @@ export class ApiError extends Error {
   }
 }
 
-async function headers(): Promise<Record<string, string>> {
+/** The signed-in user's credential as request headers; the MCP connection test sends the same. */
+export async function authHeaders(): Promise<Record<string, string>> {
   // Signed in through the identity provider (DEC-99): its access token, refreshed when needed.
   const token = await accessToken();
   if (token) return { Authorization: `Bearer ${token}` };
@@ -416,6 +417,12 @@ async function headers(): Promise<Record<string, string>> {
 }
 
 const BASE = process.env.NEXT_PUBLIC_COSMOS_API ?? "";
+
+/**
+ * The MCP endpoint of the server this console talks to. The connection test sends the user's
+ * credential here only, never to an address taken from a response.
+ */
+export const MCP_ENDPOINT = `${BASE}/mcp/`;
 
 /** The public demo has no server: it reads JSON snapshots made by console/demo/snapshot.py. */
 export const DEMO = process.env.NEXT_PUBLIC_COSMOS_DEMO === "1";
@@ -455,7 +462,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const response = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: { ...(await headers()), ...(init?.headers ?? {}) },
+    headers: { ...(await authHeaders()), ...(init?.headers ?? {}) },
   });
   if (!response.ok) {
     let detail = response.statusText;
@@ -620,7 +627,16 @@ export interface Evidence {
   timezone: string;
   data_source: { name: string | null; dialect: string };
   principal: { subject: string | null; channel: string; user_context: Record<string, unknown> };
-  metrics: { name: string; type: string; description: string | null; formula: string | null }[];
+  /** The request as the server read it. */
+  request?: Record<string, unknown>;
+  metrics: {
+    name: string;
+    type: string;
+    description: string | null;
+    formula: string | null;
+    /** The leaf measures the metric reads, with the model and table of each. */
+    measures?: { name: string; model: string; table: string; agg: string; expr?: string | null }[];
+  }[];
   rules: {
     name: string;
     kind: string;
@@ -628,14 +644,27 @@ export interface Evidence {
     owner: string | null;
     effective_from: string | null;
     current_version: boolean;
+    versions?: number;
     logic: string;
     tests: { status: string; passed: number; total: number };
   }[];
   policies: {
     row_filters: { model: string; name: string; filter: string; user_fields: Record<string, unknown> }[];
+    /** The caller's own row filters on models the answer does not read (DEC-83). */
+    row_filters_not_applied?: { model: string; name: string; user_fields: Record<string, unknown> }[];
     sensitive_data_blocked_for_agents: boolean;
   };
   sql: { text: string; hash: string };
+  /** Only when a model the answer reads declares `freshness` (DEC-64). */
+  freshness?: {
+    model: string;
+    time_dimension: string;
+    max_age: string;
+    data_through: string | null;
+    age_days: number | null;
+    stale: boolean | null;
+    error?: string;
+  }[];
   result: { row_count: number; columns: string[]; hash: string };
   caveats: string[];
   [key: string]: unknown;
@@ -664,6 +693,9 @@ export interface ChangeRequest {
   time_dimension?: string;
   filters?: (string | StructuredFilter)[];
   limit?: number;
+  /** ISO days; "today" and the rule versions of all four queries (default: today). */
+  as_of?: string;
+  rules_as_of?: string;
 }
 
 /** One value of a dimension's split, as the server ranked it (largest contribution first). */
