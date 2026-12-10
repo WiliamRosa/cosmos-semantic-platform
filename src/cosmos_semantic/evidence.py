@@ -20,6 +20,9 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 import pyarrow as pa
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import ParseError, TokenError
 
 from cosmos_semantic.compiler import Issue, SemanticGraph
 from cosmos_semantic.errors import QueryError
@@ -248,6 +251,8 @@ class EvidenceBuilder:
                     g,
                     {name: self._leaf_measures(name) for name in request.metrics},
                     trace.row_filters,
+                    compiled.sql,
+                    compiled.dialect,
                 ),
                 "sensitive_data_blocked_for_agents": principal.is_agent,
             },
@@ -276,10 +281,11 @@ class EvidenceBuilder:
             models = ", ".join(f"`{m}`" for m in item["models_not_restricted"])
             caveats.append(
                 f"row_filter_partially_applied: the row filter `{item['model']}.{item['name']}` "
-                f"restricts only part of this answer: it does not restrict {metrics}, because "
-                f"the facts of {models} do not join `{item['model']}` in this query (a row "
-                "filter applies only where its model takes part). Declare the filter on "
-                f"{models} too to restrict them."
+                f"restricts only part of this answer: it does not restrict {metrics}, whose "
+                f"facts of {models} are aggregated in this query without joining "
+                f"`{item['model']}` (a row filter applies only where its model takes part, in "
+                "each part of the query). A row filter declared on the fact model itself "
+                "applies to every part of it."
             )
         if freshness:
             # Only when a model the answer reads declares `freshness` (DEC-64), so the other
@@ -715,44 +721,110 @@ def row_filters_not_applied(
 
 
 def row_filters_partially_applied(
-    graph: SemanticGraph, leaves: dict[str, set[str]], applied: list[dict[str, Any]]
+    graph: SemanticGraph,
+    leaves: dict[str, set[str]],
+    applied: list[dict[str, Any]],
+    sql: str,
+    dialect: str,
 ) -> list[dict[str, Any]]:
     """The row filters a query applies to the facts of some requested metrics and not to
-    others (DEC-100), read from the planner's per-CTE trace: ``{"model", "name",
-    "user_fields", "metrics_not_restricted", "models_not_restricted"}``, in the order of
-    ``policies.row_filters``. ``leaves`` maps each requested metric to its measures. A metric
-    is not restricted when the facts of at least one of its measures were aggregated without
-    the filter, so a derived metric over two models is listed when the filter reaches only one
-    of them. ``user_fields`` are the values ``policies.row_filters`` already shows the caller;
+    others (DEC-100): ``{"model", "name", "user_fields", "metrics_not_restricted",
+    "models_not_restricted"}``, in the order of ``policies.row_filters``.
+
+    Reach is decided per aggregation CTE, not per model: the planner builds several CTEs of
+    one model (the aggregate, earlier periods, look-backs, period starts, the facts of a
+    distinct window), each with its own joins, and the trace's ``applied_in`` names the CTEs
+    a filter restricted. A metric is not restricted when any aggregation CTE it reads, read
+    from the compiled SQL, was built without the filter, so a derived metric over two models
+    is listed when the filter reaches only one of them. A filter applied only in a bridge
+    does not count as reaching its CTE, as the bridge is left-joined to the facts: the
+    metrics reading that CTE are listed. When the CTEs of a metric
+    cannot be identified, every aggregation CTE of its models counts, and when the SQL cannot
+    be read at all the metric is listed: the answer never claims a restriction it cannot
+    show. ``user_fields`` are the values ``policies.row_filters`` already shows the caller;
     nothing else is named."""
     owners = {name: {graph.measure_owner[m] for m in measures} for name, measures in leaves.items()}
-    used: set[str] = set().union(*owners.values())
+    sources = _metric_sources(graph, owners, sql, dialect)
+    used: set[str] = set().union(*(s for s in sources.values() if s is not None))
+    # Unreadable SQL: the CTEs the trace names for the metrics' models stand for the answer.
+    unknown = set().union(*(owners[n] for n, s in sources.items() if s is None))
+    used |= {
+        cte
+        for item in applied
+        if _cte_model(graph, cte := item["applied_in"].lower().split(" bridge via ")[0]) in unknown
+    }
     out = []
     for item in merge_row_filters(applied):
-        reached = {_cte_model(graph, label) for label in item["applied_in"]} & used
-        if not reached:
+        labels = {label.lower() for label in item["applied_in"]}
+        reached = {label for label in labels if " bridge via " not in label} & used
+        bridged = {label.split(" bridge via ")[0] for label in labels} & used
+        if not reached and not bridged:
             continue
-        missed = [name for name, models in owners.items() if models - reached]
+        missed = [name for name, ctes in sources.items() if ctes is None or not ctes <= reached]
         if not missed:
             continue
+        models: set[str] = set()
+        for name in missed:
+            ctes = sources[name]
+            if ctes is None:
+                models |= owners[name]
+            else:
+                models |= {m for c in ctes - reached if (m := _cte_model(graph, c)) is not None}
         out.append(
             {
                 "model": item["model"],
                 "name": item["name"],
                 "user_fields": item["user_fields"],
                 "metrics_not_restricted": missed,
-                "models_not_restricted": sorted(used - reached),
+                "models_not_restricted": sorted(models),
             }
         )
     return out
 
 
+def _metric_sources(
+    graph: SemanticGraph, owners: dict[str, set[str]], sql: str, dialect: str
+) -> dict[str, set[str] | None]:
+    """The aggregation CTEs (lower-cased) each requested metric reads in the compiled SQL
+    (DEC-100), following the window and running-total CTEs down to the aggregates they read;
+    None for every metric when the SQL cannot be parsed."""
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect)
+    except (ParseError, TokenError):
+        return dict.fromkeys(owners)
+    ctes = {cte.alias_or_name.lower(): cte.this for cte in tree.find_all(exp.CTE)}
+    aggregates = {name for name in ctes if _cte_model(graph, name) is not None}
+
+    def reads(name: str, seen: frozenset[str]) -> set[str]:
+        if name in aggregates:
+            return {name}
+        out: set[str] = set()
+        for table in ctes[name].find_all(exp.Table):
+            ref = table.name.lower()
+            if not table.db and ref in ctes and ref not in seen:
+                out |= reads(ref, seen | {ref})
+        return out
+
+    projections = {
+        p.alias_or_name.lower(): p for p in (tree.selects if isinstance(tree, exp.Select) else [])
+    }
+    sources: dict[str, set[str] | None] = {}
+    for name, models in owners.items():
+        projection = projections.get(name.lower())
+        tables = {c.table.lower() for c in projection.find_all(exp.Column)} if projection else set()
+        if tables and tables <= set(ctes):
+            sources[name] = set().union(*(reads(t, frozenset({t})) for t in tables))
+        else:
+            # Not identified: every aggregation CTE of the metric's models.
+            sources[name] = {c for c in aggregates if _cte_model(graph, c) in models}
+    return sources
+
+
 def _cte_model(graph: SemanticGraph, label: str) -> str | None:
-    """The model whose facts a planner CTE aggregates, from its trace label (DEC-100): an
-    aggregate ``<model>_agg[_...]``, the facts of a measure ``<measure>_facts[_...]``, or a
-    bridge ``<cte> bridge via <model>`` of either; None for the queries outside the answer's
-    aggregates (dimension values, time ranges)."""
-    cte = label.split(" bridge via ")[0]
+    """The model whose facts a planner CTE aggregates, from its name (DEC-100): an aggregate
+    ``<model>_agg[_...]`` or the facts of a measure ``<measure>_facts[_...]``; None for the
+    other CTEs (windows, running totals, dimensions)."""
+    cte = label.lower()
     for model in sorted(graph.models, key=len, reverse=True):
         if cte == f"{model}_agg" or cte.startswith(f"{model}_agg_"):
             return model

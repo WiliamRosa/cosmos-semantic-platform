@@ -279,6 +279,112 @@ def test_a_filter_applied_through_a_bridge_counts_for_its_base(graph, duckdb_con
     ]
 
 
+DAY = ["orders.ordered_at__day"]
+SINCE = ["{orders.ordered_at__day} >= '2026-01-01'"]
+
+
+@pytest.mark.parametrize(
+    ("metric", "dimensions", "filters", "missed"),
+    [
+        # Reach is per CTE, not per model: the earlier month is aggregated in its own CTE,
+        # without the join `smb_revenue` adds to `orders_agg`.
+        ("revenue_prev_month", ["orders.ordered_at__month"], [], ["orders"]),
+        # A distinct-count window reads the buyers of each day from a facts CTE of its own.
+        ("active_customers_30d", DAY, [], ["orders"]),
+        ("active_customers_30d", DAY, SINCE, ["orders"]),
+        # With a filter on the day, the window and the year to date read look-back and
+        # period-start CTEs of their own.
+        ("revenue_rolling_7_days", DAY, SINCE, ["orders"]),
+        ("revenue_year_to_date", DAY, SINCE, ["orders"]),
+        ("item_revenue", [], [], ["order_items"]),
+        ("collection_gap", [], [], ["payments"]),
+        # Read from the restricted `orders_agg` itself: nothing is partial.
+        ("revenue", [], [], None),
+        ("revenue_rolling_7_days", DAY, [], None),
+        ("revenue_year_to_date", DAY, [], None),
+    ],
+)
+def test_reach_is_decided_per_cte(duckdb_connector, metric, dimensions, filters, missed):
+    service = _service(compile_project(_partial_project()), duckdb_connector)
+    request = QueryRequest(metrics=["smb_revenue", metric], dimensions=dimensions, filters=filters)
+    ev = service.query(request, NORTHEAST)["evidence"]
+    partial = ev["policies"]["row_filters_partially_applied"]
+    if missed is None:
+        assert partial == []
+        return
+    assert partial == [
+        PARTIAL | {"metrics_not_restricted": [metric], "models_not_restricted": missed}
+    ]
+    [caveat] = [c for c in ev["caveats"] if c.startswith("row_filter_partially_applied")]
+    assert f"does not restrict `{metric}`" in caveat and f"`{missed[0]}`" in caveat
+    assert "Declare the filter on" not in caveat
+
+
+@pytest.mark.parametrize(
+    "dialect",
+    [
+        "duckdb",
+        "postgres",
+        "sqlserver",
+        "mysql",
+        "mariadb",
+        "oracle",
+        "databricks",
+        "snowflake",
+        "bigquery",
+        "trino",
+    ],
+)
+def test_the_ctes_are_read_from_every_dialects_sql(dialect):
+    graph = compile_project(_partial_project())
+    engine = Engine(graph, ConnectionsFile(data_sources={"src": {"type": dialect}}))
+    request = QueryRequest(
+        metrics=["smb_revenue", "revenue_prev_month"], dimensions=["orders.ordered_at__month"]
+    )
+    compiled = engine.compile(request, NORTHEAST)
+    leaves = {"smb_revenue": {"revenue"}, "revenue_prev_month": {"revenue"}}
+    assert evidence.row_filters_partially_applied(
+        graph, leaves, compiled.trace.row_filters, compiled.sql, compiled.dialect
+    ) == [
+        PARTIAL
+        | {"metrics_not_restricted": ["revenue_prev_month"], "models_not_restricted": ["orders"]}
+    ]
+
+
+def test_unknown_ctes_and_bridges_count_as_not_restricted(graph):
+    applied = [
+        {
+            "model": "customers",
+            "name": "by_region",
+            "filter": "f",
+            "user_fields": {"region": "Northeast"},
+            "applied_in": "orders_agg",
+        },
+    ]
+    leaves = {"revenue": {"revenue"}, "paid_value": {"paid_value"}}
+    # SQL that cannot be read: every metric is listed, never an empty list.
+    [entry] = evidence.row_filters_partially_applied(graph, leaves, applied, "SELECT (", "duckdb")
+    assert entry["metrics_not_restricted"] == ["revenue", "paid_value"]
+    # A metric whose projection is not found counts every aggregate CTE of its models.
+    sql = (
+        "WITH orders_agg AS (SELECT 1 AS revenue), orders_agg_offset_1_month AS "
+        "(SELECT 1 AS revenue) SELECT orders_agg.revenue AS revenue, 2 AS other"
+    )
+    [entry] = evidence.row_filters_partially_applied(
+        graph, {"revenue": {"revenue"}, "x": {"revenue"}}, applied, sql, "duckdb"
+    )
+    assert entry["metrics_not_restricted"] == ["x"]
+    # A filter applied only in a bridge, which is left-joined to the facts, does not count
+    # as restricting them: the metrics reading that CTE are listed.
+    bridged = [applied[0] | {"applied_in": "orders_agg bridge via order_items"}]
+    sql = "WITH orders_agg AS (SELECT 1 AS revenue) SELECT orders_agg.revenue AS revenue"
+    [entry] = evidence.row_filters_partially_applied(
+        graph, {"revenue": {"revenue"}}, bridged, sql, "duckdb"
+    )
+    assert entry["metrics_not_restricted"] == ["revenue"]
+    assert entry["models_not_restricted"] == ["orders"]
+
+
 # -- freshness (DEC-91) ----------------------------------------------------------------
 
 
