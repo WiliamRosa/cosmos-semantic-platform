@@ -246,6 +246,48 @@ def test_dbt_export_refuses_a_rule_that_reads_a_bare_column(graph):
     assert "big_completed_orders" not in exported
 
 
+@pytest.mark.parametrize("logic", ["{s} = 'completed' AND __in_zzz > 1", "\"__in_s\" = 'x'"])
+def test_dbt_export_refuses_a_column_that_looks_like_an_input(graph, logic):
+    """A real column named like the export's input marker, bare or quoted, cannot pass for an
+    input: logic that already contains `__in_` is refused."""
+    data = _project(graph.project).model_dump(mode="json")
+    data["business_rules"].append(
+        {
+            "name": "marked",
+            "kind": "predicate",
+            "owner": "sales-leadership",
+            "effective_from": "2026-01-01",
+            "inputs": {"s": "categorical"},
+            "logic": logic,
+            "applies_to": [{"model": "orders", "bind": {"s": "status"}}],
+        }
+    )
+    data["metrics"].append(
+        {
+            "name": "marked_orders",
+            "type": "simple",
+            "measure": "order_count",
+            "filter": "{rule.marked}",
+        }
+    )
+    result = export_dbt(Project.model_validate(data), allow_metric_loss=True)
+    assert (
+        "metrics.marked_orders: its filter uses the business rule `rule.marked`, whose logic "
+        "contains `__in_`, the prefix the export uses to tell its inputs from columns; it is not "
+        "exported to dbt"
+    ) in result.warnings
+    assert "marked_orders" not in {m["name"] for m in yaml.safe_load(result.text)["metrics"]}
+
+
+def test_dbt_bare_columns_keeps_only_declared_unquoted_markers():
+    from cosmos_semantic.interchange.dbt import _bare_columns
+
+    assert _bare_columns("{s} = 'a'", {"s"}) == []
+    assert _bare_columns("\"__in_s\" = 'a'", {"s"}) == ['"__in_s"']
+    assert _bare_columns("__in_zzz > 1 AND {s} = 'a'", {"s"}) == ["__in_zzz"]
+    assert _bare_columns("t.__in_s = 1", {"s"}) == ["t.__in_s"]
+
+
 def test_export_warns_when_the_current_version_starts_after_today(graph):
     """A current version that takes effect after today: Cosmos answers today with the earlier
     version, the export writes the future one, and the warning says so."""

@@ -1194,7 +1194,12 @@ class _DbtWriter:
             raise _NotExported(
                 f"its filter uses the business rule `{text}`, whose SQL has Jinja delimiters"
             )
-        bare = _bare_columns(logic)
+        if "__in_" in logic.lower():
+            raise _NotExported(
+                f"its filter uses the business rule `{text}`, whose logic contains `__in_`, "
+                "the prefix the export uses to tell its inputs from columns"
+            )
+        bare = _bare_columns(logic, set(rule.inputs))
         if bare is None or bare:
             what = "does not parse" if bare is None else f"reads the column `{bare[0]}` directly"
             raise _NotExported(
@@ -1234,9 +1239,11 @@ class _DbtWriter:
         return f"({bind_rule(logic, exprs)})"
 
 
-def _bare_columns(logic: str) -> list[str] | None:
+def _bare_columns(logic: str, inputs: set[str]) -> list[str] | None:
     """The columns a rule's logic reads other than its ``{input}`` placeholders, or None when
-    it does not parse."""
+    it does not parse. A column counts as a placeholder only when it is unqualified, unquoted
+    and names a declared input after the ``__in_`` marker; the caller refuses logic that
+    already contains ``__in_``, so no real column can pass for one."""
     text = _RULE_INPUT.sub(lambda m: f"__in_{m.group(1)}", logic)
     try:
         tree = sqlglot.parse_one(text, read=RULE_DIALECT)
@@ -1246,7 +1253,13 @@ def _bare_columns(logic: str) -> list[str] | None:
         {
             c.sql(dialect=RULE_DIALECT)
             for c in tree.find_all(exp.Column)
-            if c.table or not c.name.startswith("__in_")
+            if not (
+                not c.table
+                and isinstance(c.this, exp.Identifier)
+                and not c.this.quoted
+                and c.name.startswith("__in_")
+                and c.name[5:] in inputs
+            )
         }
     )
 
