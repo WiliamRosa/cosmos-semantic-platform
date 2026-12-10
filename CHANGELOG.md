@@ -19,6 +19,21 @@ format or the API; such changes are listed under **Changed**.
   credential is typed or shown and no column value is returned. Publishing as a pull request,
   the model map preview, the names and descriptions form and the Power BI, dbt and Databricks
   imports come in later slices. See [Create my model](docs/console.md#create-my-model).
+- Signed evidence (DEC-101, first slice). With `COSMOS_EVIDENCE_SIGNING_KEY` set to an Ed25519
+  private key in PEM, every `query` answer's evidence carries `signature` (`alg`, `key_id`,
+  `value`) over the canonical JSON of the envelope, `result.hash` included. `key_id` is
+  `COSMOS_EVIDENCE_KEY_ID`, or `ed25519:` and the first 16 hex digits of the SHA-256 of the raw
+  public key. New command `cosmos verify answer.json --public-key key.pub` checks the signature
+  offline and recomputes the result hash from the rows, with no data source; it reads an API,
+  MCP or `cosmos query --json` answer, or the console's evidence download (whose missing rows it
+  reports). Exit code 0 valid, 1 invalid or unsigned, 2 unreadable, 3 signature valid but
+  rows NOT verified (none, or not all of them, in the file; or a mismatch on rows with nulls,
+  which may stand for a NaN or infinity JSON cannot carry). The public key must be obtained
+  out of band: `verify` does not compare it with `key_id`. The key comes from the
+  environment only and is never logged, returned or shown in an error; an unusable key stops
+  the server at startup. Without the variable, answers are unchanged. Signing uses
+  `cryptography`, which the `server` extra already installs. See
+  [Signed evidence](docs/architecture.md#signed-evidence).
 - Console: "Why this number?" on the query explorer (DEC-106). Under an answer, the evidence
   envelope the page already received is drawn as a chain: metric, measures, tables, business
   rules with the version used, the row filters that restricted it (the caller's own, with their
