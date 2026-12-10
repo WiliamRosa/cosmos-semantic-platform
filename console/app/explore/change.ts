@@ -33,6 +33,9 @@ export interface ChangeForm {
   dimensions: string[];
   limit: number;
   filters?: (string | StructuredFilter)[];
+  /** The reference dates of an answer the form was opened from (DEC-106), sent as they are. */
+  asOf?: string;
+  rulesAsOf?: string;
 }
 
 /** Why the form cannot be sent yet; each code is worded in lib/i18n.tsx (`change.problem.*`). */
@@ -70,6 +73,8 @@ export function changeRequest(form: ChangeForm): { request: ChangeRequest } | { 
   };
   if (form.timeDimension) request.time_dimension = form.timeDimension;
   if (form.filters && form.filters.length) request.filters = form.filters;
+  if (form.asOf) request.as_of = form.asOf;
+  if (form.rulesAsOf) request.rules_as_of = form.rulesAsOf;
   return { request };
 }
 

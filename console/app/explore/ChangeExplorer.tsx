@@ -6,12 +6,13 @@
 // for any API client, and the four queries the answer is made of are audited. It shows the
 // endpoint's numbers as they are (see ./change.ts): the ranked contributions, their share of the
 // change, `other`, the `contributions_sum_to_total` check, and a link to each query's audited
-// answer, where it can be reproduced.
+// answer, where it can be reproduced. "Compare with the previous period" on an answer (DEC-106)
+// opens this view prefilled (see ./why.ts); the analyst still presses Explain the change.
 
 import { CheckCircle2, Play, TriangleAlert, X } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { Card, Empty, Rich } from "@/components/ui";
+import { Card, Code, Empty, Rich } from "@/components/ui";
 import { ApiError, type ChangeBreakdown, type ChangeResult, endpoints, type Members } from "@/lib/api";
 import { type Key, useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
@@ -26,6 +27,7 @@ import {
   queryLinks,
   sharePercent,
 } from "./change";
+import type { ChangePrefill } from "./why";
 
 type Outcome = { kind: "result"; result: ChangeResult } | { kind: "error"; message: string };
 
@@ -35,7 +37,15 @@ function today(): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
-export function ChangeExplorer({ members, initialMetric }: { members: Members; initialMetric?: string }) {
+export function ChangeExplorer({
+  members,
+  initialMetric,
+  prefill,
+}: {
+  members: Members;
+  initialMetric?: string;
+  prefill?: ChangePrefill | null;
+}) {
   const { t } = useI18n();
   const { requireAuth } = useSession();
 
@@ -46,13 +56,28 @@ export function ChangeExplorer({ members, initialMetric }: { members: Members; i
   const timeDimensions = members.dimensions.filter((d) => d.type === "time");
   const splitDimensions = members.dimensions.filter((d) => d.type !== "time");
 
-  const [form, setForm] = useState<ChangeForm>(() => ({
-    metric: metrics.some((m) => m.name === initialMetric) ? initialMetric! : (metrics[0]?.name ?? ""),
-    timeDimension: "",
-    ...previousMonths(today()),
-    dimensions: [],
-    limit: DEFAULT_CHANGE_VALUES,
-  }));
+  const [form, setForm] = useState<ChangeForm>(() => {
+    const wanted = prefill?.metric || initialMetric;
+    const metric = metrics.some((m) => m.name === wanted) ? wanted! : (metrics[0]?.name ?? "");
+    if (!prefill) {
+      return { metric, timeDimension: "", ...previousMonths(today()), dimensions: [], limit: DEFAULT_CHANGE_VALUES };
+    }
+    // From an answer's "Compare with the previous period" (DEC-106): only members this caller
+    // can ask for are kept; the server checks the request again when it is sent.
+    return {
+      metric,
+      timeDimension: timeDimensions.some((d) => d.name === prefill.timeDimension) ? prefill.timeDimension : "",
+      beforeStart: prefill.beforeStart,
+      beforeEnd: prefill.beforeEnd,
+      afterStart: prefill.afterStart,
+      afterEnd: prefill.afterEnd,
+      dimensions: prefill.dimensions.filter((d) => splitDimensions.some((x) => x.name === d)),
+      limit: DEFAULT_CHANGE_VALUES,
+      filters: prefill.filters,
+      asOf: prefill.asOf,
+      rulesAsOf: prefill.rulesAsOf,
+    };
+  });
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
 
@@ -83,6 +108,17 @@ export function ChangeExplorer({ members, initialMetric }: { members: Members; i
         <p className="mb-4 text-sm text-slate-600 dark:text-slate-400">
           <Rich text={t("change.lead")} />
         </p>
+        {prefill && <p className="mb-4 text-sm text-sky-800 dark:text-sky-300">{t("change.prefilled")}</p>}
+        {(form.asOf || form.rulesAsOf) && (
+          <p className="mb-4 text-xs text-slate-500">
+            {[
+              form.asOf ? `as_of ${form.asOf}` : null,
+              form.rulesAsOf ? `rules_as_of ${form.rulesAsOf}` : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        )}
         <div className="grid gap-4 md:grid-cols-2">
           <div>
             <label htmlFor="change-metric" className={label}>
@@ -199,6 +235,30 @@ export function ChangeExplorer({ members, initialMetric }: { members: Members; i
             )}
           </div>
         </div>
+
+        {form.filters && form.filters.length > 0 && (
+          <div className="mt-5">
+            <span className={label}>{t("change.carried")}</span>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              {form.filters.map((f, i) => (
+                <Code key={i}>
+                  {typeof f === "string"
+                    ? f
+                    : `${f.dimension} ${f.op}${f.value === undefined ? "" : ` ${JSON.stringify(f.value)}`}`}
+                </Code>
+              ))}
+              <button
+                type="button"
+                onClick={() => update({ filters: [] })}
+                aria-label={t("change.clearCarried")}
+                title={t("change.clearCarried")}
+                className="text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="mt-5 flex flex-wrap items-end gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
           <div>
