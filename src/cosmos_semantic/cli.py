@@ -896,6 +896,12 @@ def verify(
 
     if evidence is None and answer.suffix.lower() == ".csv":
         stop(f"error: {answer} is a CSV; give its evidence with --evidence", 2)
+    if evidence is not None and answer.suffix.lower() == ".json":
+        stop(
+            f"error: with --evidence, {answer} must be the answer CSV; verify a JSON answer "
+            "without --evidence",
+            2,
+        )
     table: tuple[list[str], list[list[str]]] | None = None
     if evidence is not None:
         envelope, _, data = load(evidence)

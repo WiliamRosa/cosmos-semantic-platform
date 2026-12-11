@@ -19,7 +19,7 @@ import math
 import os
 import re
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cached_property
@@ -1143,12 +1143,21 @@ def rows_match_result_hash(evidence: dict[str, Any], rows: list[dict[str, Any]])
 CSV_BOM = "﻿"
 # `neutralizeFormula` in console/lib/download.ts: a text it prefixes with a single quote.
 _FORMULA_START = re.compile(r"[=+\-@\t\r\n]")
-_PLAIN_NUMBER = re.compile(r"-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
-_INT_TEXT = re.compile(r"[+-]?\d+")
-_FLOAT_TEXT = re.compile(r"[+-]?((\d+\.?\d*|\.\d+)([eE][+-]?\d+)?|nan|inf|infinity)", re.IGNORECASE)
+# Written without nested quantifiers that can match the same digits two ways, so a long cell
+# cannot make the match quadratic (the same language as the console's `PLAIN_NUMBER`).
+_PLAIN_NUMBER = re.compile(r"-?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?", re.ASCII)
+# Numbers and booleans exactly as JavaScript's `String()` writes them, as the console does
+# (and the server's CSV, DEC-113): `-12`, `0.5`, `1e-7`, `1.5e+21`, `true`, `false`.
+_INT_TEXT = re.compile(r"-?(0|[1-9]\d*)", re.ASCII)
+_FLOAT_TEXT = re.compile(r"-?(0|[1-9]\d*)(\.\d+)?(e[+-][1-9]\d*)?", re.ASCII)
 _BOOL_TEXT = {"true": 1, "false": 0}  # `_canonical` hashes a boolean as 1 or 0
-# The most combinations of column readings tried before the rows are reported as not verified.
+# A cell longer than this is read as text only: no number, date or boolean is that long, and
+# parsing a huge cell as a number would cost time (or fail, past Python's int digit limit).
+MAX_TYPED_CELL = 64
+# The most combinations of column readings tried, and the most cells hashed over all of them,
+# before the rows are reported as not verified (exit 3): a bound on the time `verify` takes.
 MAX_CSV_READINGS = 1024
+MAX_CSV_CELL_WORK = 20_000_000
 
 
 def formula_guarded(text: str) -> bool:
@@ -1210,18 +1219,30 @@ def _parsed(cells: list[str], parse: Callable[[str], Any]) -> list[Any] | None:
 
 
 def _int(cell: str) -> int | None:
-    return int(cell) if _INT_TEXT.fullmatch(cell) else None
+    if len(cell) > MAX_TYPED_CELL or not _INT_TEXT.fullmatch(cell):
+        return None
+    return int(cell)
 
 
 def _float(cell: str) -> float | None:
-    return float(cell) if _FLOAT_TEXT.fullmatch(cell) else None
+    if len(cell) > MAX_TYPED_CELL or not _FLOAT_TEXT.fullmatch(cell):
+        return None
+    return float(cell)
+
+
+def _negative_zero(cell: str) -> float | None:
+    """A float with `0` read as -0.0: JavaScript writes -0 as `0`, while the hash keeps it."""
+    value = _float(cell)
+    return -0.0 if value == 0 else value
 
 
 def _bool(cell: str) -> int | None:
-    return _BOOL_TEXT.get(cell.lower())
+    return _BOOL_TEXT.get(cell)
 
 
 def _time(cell: str) -> dt.datetime | None:
+    if len(cell) > MAX_TYPED_CELL or not cell.isascii():
+        return None
     value = _decode_cell(cell, True)
     return value if isinstance(value, dt.datetime) else None
 
@@ -1230,6 +1251,8 @@ def _csv_readings(kind: str, cells: list[str]) -> list[list[Any]]:
     """The ways one column's cells can be read back to the values the server hashed, the most
     likely first for the column's declared ``kind`` (a dimension type, or ``metric``)."""
     numbers = [_parsed(cells, _int), _parsed(cells, _float)]
+    if "0" in cells:
+        numbers.append(_parsed(cells, _negative_zero))
     texts: list[list[Any]] = []
     if kind != "metric":  # a metric is always a number
         guards = (True, False) if any(unguard_formula(c) != c for c in cells) else (True,)
@@ -1250,6 +1273,29 @@ def _hash_columns(columns: list[str], values: tuple[list[Any], ...]) -> str:
     rows = [list(row) for row in zip(*values, strict=True)] if values else []
     rows.sort(key=lambda r: json.dumps(r, default=str))
     return _sha256(json.dumps({"columns": columns, "rows": rows}, default=str))
+
+
+def _ranked(sizes: list[int]) -> Iterator[tuple[int, ...]]:
+    """Every combination of one reading index per column, by the sum of the indexes: the
+    combinations of the most likely readings (index 0 is the declared type's) first."""
+
+    if 0 in sizes:  # a column no reading fits: no combination
+        return
+    # The most the columns from i on can add, so a branch that cannot reach the sum stops.
+    room = [sum(size - 1 for size in sizes[i:]) for i in range(len(sizes) + 1)]
+
+    def spread(i: int, left: int) -> Iterator[tuple[int, ...]]:
+        if left > room[i]:
+            return
+        if i == len(sizes):
+            yield ()
+            return
+        for k in range(min(left, sizes[i] - 1) + 1):
+            for rest in spread(i + 1, left - k):
+                yield (k, *rest)
+
+    for total in range(room[0] + 1):
+        yield from spread(0, total)
 
 
 def csv_rows_match_result_hash(
@@ -1304,16 +1350,22 @@ def csv_rows_match_result_hash(
     cells = {name: [row[i] for row in rows] for i, name in enumerate(named)}
     readings = {name: _csv_readings(kinds.get(name, "metric"), cells[name]) for name in columns}
     canonical = {name: [[_canonical(v) for v in r] for r in readings[name]] for name in columns}
-    combinations = itertools.product(*(canonical[name] for name in columns))
+    budget = MAX_CSV_CELL_WORK // max(1, len(rows) * len(columns))
+    limit = max(1, min(MAX_CSV_READINGS, budget))
+    sizes = [len(canonical[name]) for name in columns]
     tried = 0
-    for values in itertools.islice(combinations, MAX_CSV_READINGS):
+    for indexes in itertools.islice(_ranked(sizes), limit):
         tried += 1
+        values = tuple(canonical[name][k] for name, k in zip(columns, indexes, strict=True))
         if _hash_columns(columns, values) == expected:
             return CsvCheck("match", f"result_hash matches the {len(rows)} rows", len(rows))
     reasons = _csv_losses(columns, kinds, cells)
-    total = math.prod(len(readings[name]) for name in columns)
+    total = math.prod(sizes)
     if total > tried:
-        reasons.append(f"only {tried} of its {total} possible readings were tried")
+        reasons.append(
+            f"only {tried} of its {total} possible readings were tried (the limit for "
+            f"{len(rows)} rows of {len(columns)} columns)"
+        )
     if reasons:
         return CsvCheck("unverifiable", "; ".join(reasons), len(rows))
     return CsvCheck("changed", "a value was changed", len(rows))
@@ -1346,6 +1398,11 @@ def _csv_losses(
             reasons.append(
                 f"`{name}` has cells that start with a quote and `=`, `+`, `-` or `@`, and each "
                 "may or may not carry the formula guard"
+            )
+        if numeric and column.count("0") > 1 and _parsed(column, _float) is not None:
+            reasons.append(
+                f"`{name}` has several cells `0`, and each may be a -0.0 the server hashed "
+                "(JavaScript writes -0 as 0)"
             )
         if numeric and any(
             (value := _float(c)) is not None and math.isfinite(value) and abs(value) >= 2**53

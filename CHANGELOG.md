@@ -19,7 +19,11 @@ format or the API; such changes are listed under **Changed**.
   mismatch the CSV cannot settle, with the column and the reason named: empty cells that may be
   a NaN or an infinity (which the server hashes, as the docs now state for JSON too), empty
   cells that may be null or empty text, quoted text that may or may not carry the guard, and
-  integers of 2^53 or more that the browser rounds.
+  integers of 2^53 or more that the browser rounds, and a `0` that may be a -0.0. Only the
+  spellings the console (and the server's CSV, DEC-113) writes are read as numbers and booleans;
+  a cell over 64 characters is read as text only, and the combinations tried are bounded (most
+  likely first, at most 1,024 and 20 million cells hashed), the rest making a mismatch exit 3.
+  The docs state that exit 3 can hide an edit, and what a match does not prove.
 
 - `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`
   business rule (DEC-93, first slice); until now they were refused as "not exported yet". The

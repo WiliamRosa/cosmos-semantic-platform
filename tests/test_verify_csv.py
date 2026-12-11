@@ -98,10 +98,28 @@ def service(graph, duckdb_connector, tmp_path, monkeypatch, keys):
 
 
 def _js_number(value: float | int) -> str:
-    """`String(number)` for the values that matter here: a whole float has no `.0`."""
-    if isinstance(value, float) and value.is_integer() and abs(value) < 1e21:
-        return str(int(value))
-    return repr(value)
+    """`String(number)` (ECMAScript Number::toString): the shortest round-trip digits,
+    positional between 1e-7 and 1e21, so 1.0 is `1` and 1e-7 is `1e-7`."""
+    if isinstance(value, int):
+        return str(value)
+    if value == 0:
+        return "0"
+    sign = "-" if value < 0 else ""
+    digits_tuple, exponent = decimal.Decimal(repr(abs(value))).normalize().as_tuple()[1:]
+    digits = "".join(map(str, digits_tuple))
+    k = len(digits)
+    n = int(exponent) + k
+    if k <= n <= 21:
+        text = digits + "0" * (n - k)
+    elif 0 < n <= 21:
+        text = f"{digits[:n]}.{digits[n:]}"
+    elif -6 < n <= 0:
+        text = "0." + "0" * -n + digits
+    else:
+        e = n - 1
+        mantissa = digits if k == 1 else f"{digits[0]}.{digits[1:]}"
+        text = f"{mantissa}e{'+' if e >= 0 else '-'}{abs(e)}"
+    return sign + text
 
 
 def _cell(value) -> str:
@@ -395,3 +413,110 @@ def test_integers_rounded_by_javascript_are_not_verified(keys, tmp_path):
     out = _verify(tmp_path, console_csv(answer), evidence, keys[1])
     assert out.exit_code == 3, out.output
     assert "2^53" in out.output
+
+
+# -- review fixes: strict spellings, bounded work, -0.0 --------------------------------------
+
+
+def test_negative_zero_written_as_zero_verifies(keys, tmp_path):
+    """JavaScript writes -0 as `0`; the server hashed -0.0, so an untouched CSV must not fail."""
+    answer, evidence = _signed(keys, pa.table({"v": [-0.0, 1.5, 2.5]}))
+    text = console_csv(answer)
+    assert "\r\n0\r\n" in text
+    out = _verify(tmp_path, text, evidence, keys[1])
+    assert out.exit_code == 0, out.output
+
+
+def test_zero_and_negative_zero_mixed_are_not_verified(keys, tmp_path):
+    answer, evidence = _signed(keys, pa.table({"v": [-0.0, 0.0, 2.5]}))
+    out = _verify(tmp_path, console_csv(answer), evidence, keys[1])
+    assert out.exit_code == 3, out.output
+    assert "-0.0" in out.output
+
+
+def test_text_nan_does_not_verify_as_a_number(keys, tmp_path):
+    """The console never writes `nan`/`inf`: such a cell is not read as a float."""
+    answer, evidence = _signed(keys, pa.table({"v": [math.nan, 1.5]}))
+    text = console_csv(answer).replace("\r\n\r\n", "\r\nnan\r\n", 1)
+    assert "nan" in text
+    out = _verify(tmp_path, text, evidence, keys[1])
+    assert out.exit_code == 1, out.output
+
+
+@pytest.mark.parametrize(
+    ("column", "spelling"),
+    [("n", "+3"), ("n", "03"), ("n", "3.0e0"), ("n", "1E3"), ("flag", "True"), ("flag", "TRUE")],
+)
+def test_only_the_spellings_the_console_writes_are_read(keys, tmp_path, column, spelling):
+    table = pa.table({"n": [3, 7], "flag": [True, False]})
+    answer, evidence = _signed(keys, table, {"flag": "boolean"})
+    assert _verify(tmp_path, console_csv(answer), evidence, keys[1]).exit_code == 0
+    answer["rows"][0][column] = spelling  # written as text, unchanged by the guard
+    out = _verify(tmp_path, console_csv(answer), evidence, keys[1])
+    assert out.exit_code == 1, out.output
+
+
+def test_the_server_csv_writes_what_verify_reads(keys, tmp_path):
+    """DEC-113's server CSV writes numbers and booleans as the console does."""
+    table = pa.table({"flag": [True, False], "f": [1.0, 1e-7], "i": [2**60, -5]})
+    answer, evidence = _signed(keys, table, {"flag": "boolean"})
+    text = console_csv(answer)
+    assert "true,1,1152921504606846976\r\n" in text
+    assert _verify(tmp_path, text, evidence, keys[1]).exit_code == 0
+
+
+@pytest.mark.parametrize("cell", ["1" * 30_000 + "x", "9" * 5_000, "." + "1" * 30_000 + "e"])
+def test_huge_cells_are_read_as_text_quickly_without_a_traceback(keys, tmp_path, cell):
+    import time
+
+    answer, evidence = _signed(keys, pa.table({"v": [1.5, 2.5]}))
+    answer["rows"][0]["v"] = cell
+    started = time.perf_counter()
+    out = _verify(tmp_path, console_csv(answer), evidence, keys[1])
+    assert time.perf_counter() - started < 5
+    assert out.exception is None or isinstance(out.exception, SystemExit), out.exception
+    assert out.exit_code == 1, out.output
+
+
+def test_formula_guard_check_is_linear_on_long_cells():
+    import time
+
+    started = time.perf_counter()
+    for text in ["-" + "1" * 50_000 + "x", "-" + "1" * 50_000 + ".", "-." + "1" * 50_000 + "e"]:
+        formula_guarded(text)
+        unguard_formula("'" + text)
+    assert time.perf_counter() - started < 1
+
+
+def test_the_most_likely_readings_come_first():
+    from cosmos_semantic.evidence import _ranked
+
+    order = list(_ranked([3, 3, 3]))
+    assert order[0] == (0, 0, 0)
+    assert set(order[1:4]) == {(1, 0, 0), (0, 1, 0), (0, 0, 1)}
+    assert sorted(order) == sorted(set(order)) and len(order) == 27
+    assert list(_ranked([2, 0])) == []
+
+
+def test_the_work_is_bounded(keys, tmp_path, monkeypatch):
+    """Past the budget of cells hashed, the readings left are not tried: exit 3, named."""
+    import cosmos_semantic.evidence as evidence_module
+
+    table = pa.table({"a": [1, 2, 3], "b": [4, 5, 6]})
+    answer, evidence = _signed(keys, table)
+    answer["rows"][0]["a"] = 9  # a change: no reading matches
+    monkeypatch.setattr(evidence_module, "MAX_CSV_CELL_WORK", 6)
+    out = _verify(tmp_path, console_csv(answer), evidence, keys[1])
+    assert out.exit_code == 3, out.output
+    assert "only 1 of its 4 possible readings were tried" in out.output
+
+
+def test_a_json_answer_with_evidence_exits_2(service, keys, tmp_path):
+    answer = _answer(service)
+    path = tmp_path / "answer.json"
+    path.write_text(json.dumps(answer), encoding="utf-8")
+    ev = tmp_path / "answer-evidence.json"
+    ev.write_text(json.dumps(answer["evidence"]), encoding="utf-8")
+    args = ["verify", str(path), "--evidence", str(ev), "--public-key", str(keys[1])]
+    out = runner.invoke(app, args)
+    assert out.exit_code == 2 and "must be the answer CSV" in out.output
