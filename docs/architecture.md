@@ -105,6 +105,21 @@ The default run excludes it through `addopts = ["-m", "not perf"]` in `pyproject
 
 The data comes from `CALL dbgen(sf=...)` in DuckDB's `tpch` extension, which DuckDB downloads once; without network access the TPC-H tests are skipped. Set `COSMOS_REQUIRE_TPCH=1` to make them fail instead, in a run that must not lose them silently. The reference cases also run on Postgres, SQL Server, MySQL, MariaDB and Oracle when their variables are set (as in CI): the same scale-factor-0.01 data is copied from DuckDB into each one (the six tables of the model without their comment columns, about 79,000 rows, with DECIMAL(15,2) and DATE kept), and each case must equal the hand-written SQL there and the engine's result on DuckDB. The copy lives apart from the e-commerce demo, whose `orders` would collide: in the schema `tpch` on Postgres (put first on the search path) and Oracle (the session's current schema; `deploy/oracle-setup.sql` creates the user), and in a database `tpch` on SQL Server, MySQL and MariaDB. T-SQL spells three cases its own way (`sql_by_dialect`: `DATETRUNC`, `DATEADD`, no `GROUP BY` position). Databricks, Snowflake, BigQuery and Trino do not run them yet; the timed baseline stays on DuckDB.
 
+## REST API
+
+`cosmos serve` answers at `/v1` (interactive docs at `/docs`); every route takes a bearer token or, in development, an `X-API-Key`. Answers are JSON, and errors are JSON with the status of their kind: 400 for a bad request, 401 and 403 for identity and policy, 404, 429, 502 for the data source.
+
+**CSV answers (DEC-113).** `POST /v1/query` with `Accept: text/csv` returns the answer as CSV, for Excel, Power Query and other tools that read a table over HTTP. JSON stays the default: no `Accept`, `*/*`, `text/*` or `application/json` answer in JSON, and so does an `Accept` that names `application/json` with a higher quality than `text/csv`. The CSV is written from the same `service.query` call as the JSON answer, so the row filters, the personal-data rules and the audit record are the same; only the format changes. The rules are those of the console's **Download CSV** (DEC-94), kept in `src/cosmos_semantic/csv_export.py` on the server and `console/lib/download.ts` in the browser:
+
+- UTF-8 with a byte order mark; a header row of member names (`orders.status`, `revenue`); one line per row, CRLF-terminated;
+- RFC 4180: a field holding a comma, a quote, CR or LF is quoted, its quotes doubled;
+- the formula guard: a text cell, the header included, that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, unless it is a plain number such as `-12.5`;
+- numbers as JavaScript writes them (`1234`, not `1234.0`), `true`/`false`, null as an empty field, lists and objects as compact JSON.
+
+`tests/test_csv_export.py` runs both implementations on the same rows (when Node 22.6 or later is installed) and fails if they differ; the only deliberate difference is that the server writes an integer exactly, where the browser holds it as a double.
+
+A CSV body cannot carry the evidence envelope, so its key fields move to response headers: `X-Cosmos-Query-Id` (the audited query, for `cosmos replay` and the console's answers), `X-Cosmos-Sql-Hash` and `X-Cosmos-Result-Hash` (the same hashes as `evidence.sql.hash` and `evidence.result.hash` of the JSON answer), and `X-Cosmos-Truncated: true` when the row limit cut the answer (absent otherwise). With `COSMOS_CORS_ORIGINS` set, these headers are exposed to browser clients. Errors stay JSON, whatever the `Accept`. The full envelope, and a signature, are only in the JSON answer: ask for JSON when the answer must be verified with `cosmos verify`.
+
 ## Evidence envelope
 
 Every answer (REST, MCP and `cosmos query --evidence`) carries an `evidence` envelope ([ADR 0008](decisions/0008-verifiable-numbers-as-phase-2-differentiator.md)):

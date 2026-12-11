@@ -168,6 +168,41 @@ Ask it "how many active buyers do we have?": it finds the rule through the synon
 For a shared server, `cosmos serve` runs the REST API (`/v1`) and MCP over HTTP (`/mcp`) with an
 OIDC provider instead of development keys.
 
+### Excel and Power Query
+
+The REST API returns an answer as CSV when asked with `Accept: text/csv` (DEC-113): UTF-8 with a byte order mark, so accents survive, and text cells that would start a formula are prefixed with `'`. The evidence comes in the headers `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and `X-Cosmos-Result-Hash`.
+
+```bash
+curl -X POST localhost:8080/v1/query -H "Authorization: Bearer <token>" \
+  -H "Accept: text/csv" -H "content-type: application/json" \
+  -d '{"metrics": ["revenue"], "dimensions": ["customers.segment"]}' -o revenue.csv
+```
+
+In Excel or Power BI, **Get Data > Blank Query**, then in the **Advanced Editor** (the Web connector, with the token in the `Authorization` header; choose **Anonymous** when Power Query asks how to connect, since the header carries the credential):
+
+```powerquery
+let
+    Token = "<token>",
+    Body = Json.FromValue([
+        metrics = {"revenue", "order_count"},
+        dimensions = {"customers.segment"}
+    ]),
+    Response = Web.Contents("https://cosmos.example.com/v1/query", [
+        Headers = [
+            Authorization = "Bearer " & Token,
+            Accept = "text/csv",
+            #"Content-Type" = "application/json"
+        ],
+        Content = Body
+    ]),
+    Csv = Csv.Document(Response, [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),
+    Table = Table.PromoteHeaders(Csv, [PromoteAllScalars = true])
+in
+    Table
+```
+
+`Content` makes the request a `POST`. A token expires, so for a scheduled refresh keep it out of the query: use a parameter, or a development key in `X-API-Key` on a local server only. The row filters of the token's user apply, as in any other answer.
+
 ## Next
 
 - Point `connections.yml` at Postgres, SQL Server, MySQL, MariaDB, Oracle, Databricks,
