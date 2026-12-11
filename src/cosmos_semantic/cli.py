@@ -825,33 +825,55 @@ def verify(
     answer: Annotated[
         Path,
         typer.Argument(
-            help="An answer (REST, MCP or `cosmos query --json`) or an evidence envelope (JSON)."
+            help=(
+                "An answer (REST, MCP or `cosmos query --json`), an evidence envelope (JSON), "
+                "or an answer CSV (the console's download) with --evidence."
+            )
         ),
     ],
     public_key: Annotated[
         Path,
         typer.Option("--public-key", "-k", help="The server's Ed25519 public key (PEM)."),
     ],
+    evidence: Annotated[
+        Path | None,
+        typer.Option(
+            "--evidence",
+            "-e",
+            help=(
+                "The evidence of an answer CSV: the console's evidence download, or the "
+                "answer as JSON. With it, ANSWER is read as CSV."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Checks a signed answer offline (DEC-101): the evidence signature, and the result hash
     recomputed from the rows when the file has them. Needs no data source.
+
+    A CSV answer (DEC-115), such as the console's "Download CSV", is checked with its evidence
+    file: `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub`.
 
     The public key must come from the server's operator through a channel you trust: the
     command does not compare it with the envelope's `key_id`, which is only a label.
 
     Exit codes: 0 the signature is valid and the rows match the signed `result.hash`;
-    1 the evidence is unsigned, the signature is invalid or the rows do not match;
-    2 the file or the key cannot be read; 3 the signature is valid but the rows are NOT
-    verified (the file has no rows, or not all of them, or they do not match while holding
-    nulls, which may be a NaN or infinity the server hashed: JSON cannot carry those).
+    1 the evidence is unsigned, the signature is invalid or the rows do not match (a CSV
+    whose header, a row or a value was changed); 2 a file or the key cannot be read; 3 the
+    signature is valid but the rows are NOT verified (the file has no rows, or not all of
+    them, such as a CSV cut at the row limit, or they do not match while holding values the
+    file cannot carry exactly: nulls that may be a NaN or infinity the server hashed, which
+    JSON and CSV cannot carry, and, in a CSV, empty cells that may be null or empty text).
 
     Example:
 
         cosmos verify answer.json --public-key key.pub
+        cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub
     """
     from cosmos_semantic.evidence import (
         SignatureError,
+        csv_rows_match_result_hash,
         load_public_key,
+        read_csv_answer,
         rows_match_result_hash,
         signature_valid,
     )
@@ -860,16 +882,32 @@ def verify(
         typer.secho(message, fg=typer.colors.RED, err=True)
         raise typer.Exit(code)
 
-    try:
-        data = json.loads(answer.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
-        stop(f"error: cannot read {answer} as JSON", 2)
-    if isinstance(data, dict) and isinstance(data.get("evidence"), dict):
-        envelope, rows = data["evidence"], data.get("rows")
-    elif isinstance(data, dict) and isinstance(data.get("result"), dict):
-        envelope, rows = data, None  # the console's "Download evidence" file (DEC-94)
+    def load(path: Path) -> tuple[dict, object, dict]:
+        """The envelope, the rows (None when absent) and the whole JSON document."""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            stop(f"error: cannot read {path} as JSON", 2)
+        if isinstance(data, dict) and isinstance(data.get("evidence"), dict):
+            return data["evidence"], data.get("rows"), data
+        if isinstance(data, dict) and isinstance(data.get("result"), dict):
+            return data, None, data  # the console's "Download evidence" file (DEC-94)
+        stop(f"error: {path} is neither an answer nor an evidence envelope", 2)
+
+    if evidence is None and answer.suffix.lower() == ".csv":
+        stop(f"error: {answer} is a CSV; give its evidence with --evidence", 2)
+    table: tuple[list[str], list[list[str]]] | None = None
+    if evidence is not None:
+        envelope, _, data = load(evidence)
+        rows = None
+        try:
+            table = read_csv_answer(answer.read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError):
+            stop(f"error: cannot read {answer} as UTF-8 text", 2)
+        except ValueError as exc:
+            stop(f"error: cannot read {answer} as CSV: {exc}", 2)
     else:
-        stop(f"error: {answer} is neither an answer nor an evidence envelope", 2)
+        envelope, rows, data = load(answer)
     try:
         pem = public_key.read_bytes()
     except OSError:
@@ -896,6 +934,27 @@ def verify(
         fg=typer.colors.GREEN,
     )
     signed_hash = _printable(result.get("hash"))[:16]
+    if table is not None:
+        check = csv_rows_match_result_hash(envelope, *table)
+        detail = _printable(check.detail, limit=1000)
+        if check.status == "truncated":
+            stop(
+                f"rows NOT verified: {detail}, so result_hash {signed_hash} was not recomputed",
+                3,
+            )
+        if check.status == "unverifiable":
+            stop(
+                f"rows NOT verified: the CSV does not match the signed result_hash "
+                f"{signed_hash}, and it may have lost what the server hashed: {detail}; a "
+                "change cannot be told apart",
+                3,
+            )
+        if check.status != "match":
+            stop(
+                f"invalid: the CSV does not match the signed result_hash {signed_hash}: {detail}", 1
+            )
+        typer.secho(f"result_hash matches the {check.rows} rows of the CSV", fg=typer.colors.GREEN)
+        return
     if not isinstance(rows, list):
         stop(
             f"rows NOT verified: the file has no rows (an evidence file), so result_hash "

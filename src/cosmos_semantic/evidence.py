@@ -8,15 +8,19 @@ envelope reports rule test results and caveats instead of claiming more than it 
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import decimal
 import hashlib
+import io
+import itertools
 import json
 import math
 import os
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from fractions import Fraction
 from functools import cached_property
 from importlib.metadata import PackageNotFoundError, version
@@ -1123,3 +1127,232 @@ def rows_match_result_hash(evidence: dict[str, Any], rows: list[dict[str, Any]])
     except (KeyError, TypeError, AttributeError):
         return False
     return False
+
+
+# -- CSV answers (DEC-115) -----------------------------------------------------------------
+# `cosmos verify answer.csv --evidence answer-evidence.json` recomputes `result.hash` from the
+# CSV the console's "Download CSV" writes (DEC-94, `console/lib/download.ts`): UTF-8 with a
+# byte order mark, RFC 4180 fields, a header of the column labels (the requested member, such
+# as `orders.status`), null as an empty cell, and a single quote before any text that starts
+# with `=`, `+`, `-`, `@`, a tab, CR or LF and is not a plain number (the formula guard). The
+# rows went through JSON first, so a CSV cell is the text of a JSON value. A cell's type is not
+# in the file, and the evidence records only the type of each dimension (a metric is a
+# number), so each column is read in the ways its cells allow, the declared type first, and a
+# match on any combination counts, as `rows_match_result_hash` does for JSON.
+
+CSV_BOM = "﻿"
+# `neutralizeFormula` in console/lib/download.ts: a text it prefixes with a single quote.
+_FORMULA_START = re.compile(r"[=+\-@\t\r\n]")
+_PLAIN_NUMBER = re.compile(r"-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
+_INT_TEXT = re.compile(r"[+-]?\d+")
+_FLOAT_TEXT = re.compile(r"[+-]?((\d+\.?\d*|\.\d+)([eE][+-]?\d+)?|nan|inf|infinity)", re.IGNORECASE)
+_BOOL_TEXT = {"true": 1, "false": 0}  # `_canonical` hashes a boolean as 1 or 0
+# The most combinations of column readings tried before the rows are reported as not verified.
+MAX_CSV_READINGS = 1024
+
+
+def formula_guarded(text: str) -> bool:
+    """Whether the console's CSV writes ``text`` with a leading single quote: it starts with a
+    character a spreadsheet would run as a formula and is not a plain number."""
+    return bool(_FORMULA_START.match(text)) and not _PLAIN_NUMBER.fullmatch(text)
+
+
+def unguard_formula(cell: str) -> str:
+    """A CSV text cell with the formula guard taken off: the leading quote of a guarded text."""
+    if cell.startswith("'") and formula_guarded(cell[1:]):
+        return cell[1:]
+    return cell
+
+
+def read_csv_answer(text: str) -> tuple[list[str], list[list[str]]]:
+    """The header and the rows of an answer CSV (RFC 4180, an optional byte order mark).
+    ValueError when the text is not a CSV with a header."""
+    if text.startswith(CSV_BOM):
+        text = text[len(CSV_BOM) :]
+    try:
+        records = list(csv.reader(io.StringIO(text, newline=""), strict=True))
+    except csv.Error as exc:
+        raise ValueError(f"not a valid CSV: {exc}") from None
+    if not records or not records[0]:
+        raise ValueError("the CSV has no header")
+    return records[0], records[1:]
+
+
+@dataclass(frozen=True)
+class CsvCheck:
+    """The outcome of checking CSV rows against a signed `result.hash`.
+
+    ``status`` is ``match``; ``changed`` (the header, a row or a value differs, exit 1);
+    ``truncated`` (fewer rows than the signed `row_count`, exit 3); or ``unverifiable`` (no
+    reading matches, but the CSV lost information the server hashed, so a change cannot be
+    told apart, exit 3). ``detail`` says why, in a sentence fragment."""
+
+    status: str
+    detail: str
+    rows: int
+
+
+def _texts(cells: list[str], guard: bool, empty: Any) -> list[Any]:
+    return [empty if c == "" else unguard_formula(c) if guard else c for c in cells]
+
+
+def _parsed(cells: list[str], parse: Callable[[str], Any]) -> list[Any] | None:
+    out = []
+    for cell in cells:
+        if cell == "":
+            out.append(None)
+            continue
+        value = parse(cell)
+        if value is None:
+            return None
+        out.append(value)
+    return out
+
+
+def _int(cell: str) -> int | None:
+    return int(cell) if _INT_TEXT.fullmatch(cell) else None
+
+
+def _float(cell: str) -> float | None:
+    return float(cell) if _FLOAT_TEXT.fullmatch(cell) else None
+
+
+def _bool(cell: str) -> int | None:
+    return _BOOL_TEXT.get(cell.lower())
+
+
+def _time(cell: str) -> dt.datetime | None:
+    value = _decode_cell(cell, True)
+    return value if isinstance(value, dt.datetime) else None
+
+
+def _csv_readings(kind: str, cells: list[str]) -> list[list[Any]]:
+    """The ways one column's cells can be read back to the values the server hashed, the most
+    likely first for the column's declared ``kind`` (a dimension type, or ``metric``)."""
+    numbers = [_parsed(cells, _int), _parsed(cells, _float)]
+    texts: list[list[Any]] = []
+    if kind != "metric":  # a metric is always a number
+        guards = (True, False) if any(unguard_formula(c) != c for c in cells) else (True,)
+        empties = (None, "") if "" in cells else (None,)
+        texts = [_texts(cells, g, e) for g in guards for e in empties]
+    times, bools = [_parsed(cells, _time)], [_parsed(cells, _bool)]
+    order = {
+        "metric": numbers,
+        "number": numbers + texts,
+        "time": times + texts + numbers,
+        "boolean": bools + numbers + texts,
+    }.get(kind, texts + numbers + times + bools)
+    return [reading for reading in order if reading is not None]
+
+
+def _hash_columns(columns: list[str], values: tuple[list[Any], ...]) -> str:
+    """`_rows_hash` of rows given column by column, already canonical."""
+    rows = [list(row) for row in zip(*values, strict=True)] if values else []
+    rows.sort(key=lambda r: json.dumps(r, default=str))
+    return _sha256(json.dumps({"columns": columns, "rows": rows}, default=str))
+
+
+def csv_rows_match_result_hash(
+    evidence: dict[str, Any], header: list[str], rows: list[list[str]]
+) -> CsvCheck:
+    """Whether the rows of an answer CSV hash to the evidence's `result.hash`, as
+    `result_hash` computes it (see the comment above `CSV_BOM`)."""
+    result = evidence.get("result") or {}
+    columns, expected = result.get("columns"), result.get("hash")
+    row_count = result.get("row_count")
+    if (
+        not isinstance(columns, list)
+        or not all(isinstance(c, str) for c in columns)
+        or not isinstance(expected, str)
+    ):
+        return CsvCheck("changed", "the evidence has no signed result columns and hash", 0)
+    dimensions = [d for d in evidence.get("dimensions") or [] if isinstance(d, dict)]
+    labels = {c: c for c in columns}
+    for dim in dimensions:
+        if dim.get("column") in labels and isinstance(dim.get("member"), str):
+            labels.setdefault(dim["member"], dim["column"])
+    named = [labels.get(unguard_formula(h)) for h in header]
+    if None in named or sorted(named) != sorted(columns):  # type: ignore[type-var]
+        return CsvCheck(
+            "changed",
+            f"the header names {len(header)} columns that are not the signed "
+            f"{len(columns)} result columns ({', '.join(columns)})",
+            len(rows),
+        )
+    width = len(header)
+    for number, row in enumerate(rows, start=2):
+        if not row and width == 1:
+            row.append("")  # a lone null cell is an empty line
+        if len(row) != width:
+            return CsvCheck(
+                "changed", f"line {number} has {len(row)} fields, the header {width}", len(rows)
+            )
+    if isinstance(row_count, int) and len(rows) < row_count:
+        return CsvCheck(
+            "truncated",
+            f"the CSV has {len(rows)} of the {row_count} signed rows (an answer cut at its "
+            "row limit, or rows removed)",
+            len(rows),
+        )
+    if len(rows) != row_count:
+        return CsvCheck(
+            "changed",
+            f"the CSV has {len(rows)} rows, the evidence signs {row_count}",
+            len(rows),
+        )
+    kinds = {d.get("column"): d.get("type") for d in dimensions}
+    cells = {name: [row[i] for row in rows] for i, name in enumerate(named)}
+    readings = {name: _csv_readings(kinds.get(name, "metric"), cells[name]) for name in columns}
+    canonical = {name: [[_canonical(v) for v in r] for r in readings[name]] for name in columns}
+    combinations = itertools.product(*(canonical[name] for name in columns))
+    tried = 0
+    for values in itertools.islice(combinations, MAX_CSV_READINGS):
+        tried += 1
+        if _hash_columns(columns, values) == expected:
+            return CsvCheck("match", f"result_hash matches the {len(rows)} rows", len(rows))
+    reasons = _csv_losses(columns, kinds, cells)
+    total = math.prod(len(readings[name]) for name in columns)
+    if total > tried:
+        reasons.append(f"only {tried} of its {total} possible readings were tried")
+    if reasons:
+        return CsvCheck("unverifiable", "; ".join(reasons), len(rows))
+    return CsvCheck("changed", "a value was changed", len(rows))
+
+
+def _csv_losses(
+    columns: list[str],
+    kinds: dict[Any, Any],
+    cells: dict[str, list[str]],
+) -> list[str]:
+    """What the CSV may have lost of the rows the server hashed, column by column: why a
+    mismatch may not be a change."""
+    reasons = []
+    for name in columns:
+        column = cells[name]
+        empty = column.count("")
+        kind = kinds.get(name, "metric")
+        # A NaN or an infinity is a float: of a metric, a number or a numeric text column.
+        numeric = kind in ("metric", "number") or (
+            kind == "categorical" and _parsed(column, _float) is not None and empty < len(column)
+        )
+        if empty and numeric:
+            reasons.append(
+                f"`{name}` has empty cells, and a NaN or infinity the server hashed is written "
+                "as an empty cell (non-finite values are not representable in JSON)"
+            )
+        elif empty > 1 and kind != "metric":
+            reasons.append(f"`{name}` has {empty} empty cells, and each may be null or empty text")
+        if sum(unguard_formula(c) != c for c in column) > 1:
+            reasons.append(
+                f"`{name}` has cells that start with a quote and `=`, `+`, `-` or `@`, and each "
+                "may or may not carry the formula guard"
+            )
+        if numeric and any(
+            (value := _float(c)) is not None and math.isfinite(value) and abs(value) >= 2**53
+            for c in column
+        ):
+            reasons.append(
+                f"`{name}` has numbers of 2^53 or more, whose last digits a JSON reader such as "
+                "the console's may have rounded"
+            )
+    return reasons

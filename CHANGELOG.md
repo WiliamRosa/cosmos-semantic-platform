@@ -9,6 +9,18 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub` checks a CSV
+  answer, such as the console's **Download CSV**, against its signed evidence (DEC-115, after
+  DEC-101): it checks the signature, reads the CSV back to the values the server hashed (byte
+  order mark, RFC 4180, member or column names in the header, the formula guard taken off, each
+  column read as the types its cells allow, its declared type first) and recomputes
+  `result_hash`. An edited cell, another header or an extra row fails (exit 1); a CSV with fewer
+  rows than signed, such as one cut at the row limit, is not verified (exit 3); and so is a
+  mismatch the CSV cannot settle, with the column and the reason named: empty cells that may be
+  a NaN or an infinity (which the server hashes, as the docs now state for JSON too), empty
+  cells that may be null or empty text, quoted text that may or may not carry the guard, and
+  integers of 2^53 or more that the browser rounds.
+
 - `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`
   business rule (DEC-93, first slice); until now they were refused as "not exported yet". The
   filter carries the rule's **current version**, expanded through its `applies_to` binding, with
