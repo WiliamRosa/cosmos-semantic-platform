@@ -27,6 +27,10 @@ A reconciliation passes or fails within the tolerance its metric declares (DEC-3
 tolerance is the metric's own, the ``reconciled`` and ``reconciliation_failed`` reasons carry
 it (``tolerance: {abs_tolerance, rel_tolerance, source: "metric"}``); under the default
 tolerance they are unchanged.
+
+A run of ``cosmos check`` with a data source also checks each declared model's freshness
+(DEC-90); ``latest_freshness`` reads the latest measured one per model for the console.
+Freshness does not change a member's health state.
 """
 
 from __future__ import annotations
@@ -83,6 +87,31 @@ def _latest_cases(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not run.get("partial"):
             break
     return list(seen.values())
+
+
+def latest_freshness(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The latest freshness of each model (DEC-90), by model name, each with the ``at``,
+    ``run_id``, ``model_hash`` and ``freshness_mode`` of its run: from the newest check run
+    whose ``freshness`` has a measured entry (not ``skipped``) for the model; a model never
+    measured gets its newest ``skipped`` entry, which says why."""
+    measured: dict[str, dict[str, Any]] = {}
+    skipped: dict[str, dict[str, Any]] = {}
+    for run in reversed(runs):
+        for entry in run.get("freshness") or []:
+            if "model" not in entry:
+                continue
+            target = skipped if entry.get("status") in (None, "skipped") else measured
+            target.setdefault(
+                entry["model"],
+                {
+                    **entry,
+                    "at": run.get("at"),
+                    "run_id": run.get("run_id"),
+                    "model_hash": run.get("model_hash"),
+                    "freshness_mode": run.get("freshness_mode"),
+                },
+            )
+    return skipped | measured
 
 
 class Health:

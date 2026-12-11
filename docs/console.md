@@ -7,6 +7,8 @@ A read-only web console for the people who decide whether to trust the numbers (
 - every audited answer;
 - a query explorer to ask a governed metric and see its evidence.
 
+Since [ADR 0018](decisions/0018-guided-onboarding.md), admins can also [draft a model](#create-my-model) from the connected database; the draft is downloaded and published through review, never written by the console.
+
 It is available in English and in Brazilian Portuguese.
 
 ## Run it
@@ -94,6 +96,23 @@ Below the checklist, **Connect an agent** has copy-paste settings for Claude, VS
 GitHub Copilot, Azure AI Foundry and REST, with this server's MCP and API addresses filled in
 and `<token>` where the credential goes. See [Connect agents](connect-agents.md).
 
+It also offers configuration files to download (DEC-107), built in the browser from the MCP
+address: `.mcp.json` for Claude Code, `.vscode/mcp.json` for VS Code and `.cursor/mcp.json` for
+Cursor. None holds a credential: Claude Code and Cursor read the token from the
+`COSMOS_API_KEY` environment variable (`${COSMOS_API_KEY}`, `${env:COSMOS_API_KEY}`), and VS
+Code asks for it once.
+
+**Test the connection** asks a sample question over MCP, the way an agent does, and shows the
+answer with its evidence. The question is the model's first verified question (DEC-104), or
+else its first metric on its own. There is no console endpoint for it: the browser opens an MCP
+session on `/mcp/` with the signed-in user's own credential and calls the read-only tools
+`verified_questions`, `list_members` and `query`, so the answer gets that user's row filters and
+the agent policies (personal data stays out), and it is audited on the `mcp` channel (which
+also completes the checklist's "Connect an AI agent" step). Without a valid credential the
+endpoint answers 401, as it does for any agent. The test is not offered in the live demo or
+when the server does not serve MCP. With the console's dev server on another origin, list it in
+`COSMOS_CORS_ORIGINS`; the server then also allows and exposes the MCP session headers.
+
 ## What each view answers
 
 | View | Question |
@@ -105,9 +124,10 @@ and `<token>` where the credential goes. See [Connect agents](connect-agents.md)
 | Ready for agents | Is the model ready for AI agents? Each metric's score (description, owner, synonyms, personal-data classification by a heuristic on names, example questions) with how to fix each gap, the verified questions with their latest check, and whether the model is approved for agents: every verified question passed its latest run on the current model (DEC-104) |
 | Catalog | What does this metric or rule mean, and can I trust it? Definition, formula, versions, reconciliations, trust badges, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
-| Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope. "Why did this change?" splits the change between two periods by dimension values |
-| Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
+| Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope, drawn as a chain by "Why this number?". "Why did this change?" splits the change between two periods by dimension values |
+| Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again. "Data freshness" lists each model that declares `freshness` with the latest day `cosmos check` found and whether it is stale (DEC-90) |
 | Usage and cost | Who asks what, and at what estimated cost? Admins only |
+| Create my model | What would a model of these tables look like? A draft from the database catalog, checked by `cosmos validate`, to download and publish through review. Admins only |
 
 ## Find your way
 
@@ -140,6 +160,25 @@ The model map draws the semantic model the way a person new to it needs to see i
 
 The page reads `GET /v1/console/model-map`, which needs the same credentials as the other console views. It returns metadata only, never a data value: per model the table, data source, owner, label from the glossary, dimension count, measures, metrics, rules and their health, `personal_data`, `sensitive_data` and `row_filters` as booleans. The row filter expressions (`row_filter_rules`) are shown to admins only. Joins carry `from`, `to`, `relationship` (`many_to_one`: the compiler infers a join from a foreign entity to a primary or unique key), the entity and the join keys.
 
+## Create my model
+
+**Create my model** (`/console/create/`, DEC-108) drafts a semantic model from tables of the database the server is already connected to. It is the first slice of [ADR 0018](decisions/0018-guided-onboarding.md) phase 2: the console drafts, and the model stays as code.
+
+1. **Data source.** The data sources of `connections.yml` (name and type only) and a schema, by default the one the live model reads. Nothing is typed about the connection: no URI, path, user or password, and the server never sends one back.
+2. **Choose tables.** The tables of that schema, with their number of columns and whether they declare a primary key. No column names, types or values. At most 30 tables per draft; a schema with more than 1,000 tables is cut, and the page says so.
+3. **Review the draft.** The server runs `cosmos bootstrap` on the chosen tables and `cosmos validate` on the result, and the page shows the validation, the keys, the joins (with rows that have no match), the columns whose names suggest personal or sensitive data, and what to review. **Download draft** saves the file as `cosmos-draft-<source>-<schema>-<UTC time>.yml`.
+
+The draft is never live. The server writes it nowhere (not the model directory, not a file, not memory); it exists only in the response and in the file you download. To publish it, review every inference, add names, descriptions and owners, copy it into the model directory on a branch, run `cosmos validate` and `cosmos test`, and open a pull request.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /v1/console/model-drafts/catalog?data_source=&schema=` | The configured data sources (name, type, default), the schemas to offer, and the tables of one schema with their column counts |
+| `POST /v1/console/model-drafts` | Body `{"tables": [...], "data_source", "schema"}`. Returns `yaml`, `file_name`, the bootstrap `report` (keys, relationships, suggested sensitivity, warnings), `validation` in the shape of `cosmos validate --json`, and `written: false` |
+
+Both are for console admins only (`COSMOS_CONSOLE_ADMINS`; everyone with `--allow-anonymous`), and refuse everyone else with 403. They use the server's own connection, one draft at a time (429 while one runs). Bootstrap reads the catalog and runs aggregate checks only (row counts, distinct counts, rows without a match), so no value of any column reaches the browser. The data source's errors are redacted as for any query. The server logs who made a draft, of which source, schema and how many tables.
+
+Later slices: publish as a pull request or a versioned draft in Azure storage, the draft on the model map, a form for names, descriptions and owners, and "Import from Power BI / dbt / Databricks".
+
 ## Open a reconciliation case
 
 On the Checks page, "Details" on a reconciliation case opens a panel (DEC-65) with its latest result, whether that result is older than `health.max_age`, the likely causes, the tolerance that applied and the totals of both sides. The rows that do not match (at most 200) come from the latest report the server kept for the case, which is the report of its latest run through `POST /v1/reconcile/{case}` or the MCP tool `reconcile` since the server started. A run of `cosmos check` keeps no rows, so after one the panel shows the causes and tolerance only. The panel reads `GET /v1/console/reconciliations/{case}`, which needs the same credentials as the other console views, runs nothing and records nothing. It shows a report's rows only to a viewer who could run the case themselves: the case is unchanged since that run, its governed side compiles under the viewer's policies without row filters, and its SQL reads no table a row filter guards. Rows keyed by personal or sensitive dimensions are shown to admins only. Otherwise `report` is empty and `report_withheld` says why (`not_kept`, `superseded`, `case_changed`, `personal_data`, `row_filters` or `policy`). Admins (`COSMOS_CONSOLE_ADMINS`) see "Run now", which calls `POST /v1/reconcile/{case}` as them, with its rate limit (`COSMOS_RECONCILE_MIN_INTERVAL`) and audit.
@@ -154,6 +193,20 @@ Health always uses the same four states:
 | Not verified | Nothing verifies it yet |
 
 A metric's page also says when it was last reconciled and when the rule tests last ran. With `health.max_age` in the model (for example `7 days`), a metric whose last reconciliation is older than that needs attention ([member health](architecture.md#member-health)).
+
+## Data freshness on the Checks page
+
+A model that declares `freshness` is checked by `cosmos check` with a data source (DEC-90, see
+[Stale data](ci.md#stale-data)). The Checks page lists, from `GET /v1/console/overview`
+(`freshness`), the latest measurement of each such model: its status (fresh, stale, could not
+check, skipped or not checked yet), the latest day with rows, its age and `max_age`, and when
+the run measured it. Each run's card lists the models that run measured, next to its
+reconciliations; a run where a model was stale fails unless it ran with `--freshness warn`.
+The day is measured with no user context, so it is the same for every viewer. When a model's
+row filters need a user attribute, the check skips it, and the console withholds the day of any
+older record of it (`withheld: row_filters`): each answer's evidence shows the caller's own
+`data_through` instead. Every viewer sees each entry's status and `reason`; only admins
+(`COSMOS_CONSOLE_ADMINS`) see its `detail` (an error type or why it was skipped).
 
 ## Query explorer
 
@@ -178,10 +231,37 @@ The query explorer (`/console/explore/`) asks a governed metric by dimensions, a
 
 An answer has two downloads (DEC-94), both built in the browser from the response the page already has, with no further request:
 
-- **Download CSV**: the rows of the result table, with the column headings shown in the table as the header. The file is UTF-8 with a byte order mark, so Excel reads accents correctly, and fields with a comma, a quote or a line break are quoted (RFC 4180). Numbers are written as numbers. A text cell that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, so a spreadsheet does not run it as a formula; a plain negative number is left as it is.
+- **Download CSV**: the rows of the result table (the same rules as `POST /v1/query` with `Accept: text/csv`, DEC-113), with the column headings shown in the table as the header. The file is UTF-8 with a byte order mark, so Excel reads accents correctly, and fields with a comma, a quote or a line break are quoted (RFC 4180). Numbers are written as numbers. A text cell that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, so a spreadsheet does not run it as a formula; a plain negative number is left as it is.
 - **Download evidence**: the evidence envelope as pretty-printed JSON: the query id, the SQL and its hash, the rules, the row filters applied, the caveats, the reference date and the rest of what the API returned.
 
 The files are named after the metric and the query id (`cosmos-revenue-<query id>.csv`, `cosmos-revenue-<query id>-evidence.json`). They hold only what the API returned to the console's credential, so personal data the API refuses or masks stays refused or masked. The evidence file includes the caller's identity claims (`user_context`) and the SQL, as the page does; it is saved unencrypted, so handle it like the answer itself.
+
+When the server signs its evidence (DEC-101), the two files check each other offline: `cosmos verify cosmos-revenue-<query id>.csv --evidence cosmos-revenue-<query id>-evidence.json --public-key key.pub` (DEC-115) checks the signature and recomputes `result_hash` from the CSV, so an edited cell fails. A CSV of an answer cut at the explorer's row limit is reported as not verified (exit 3). See [Signed evidence](architecture.md#signed-evidence).
+
+### Why this number?
+
+Under the result, **Why this number?** (DEC-106) draws the answer's evidence envelope as a chain, read from the response the page already has, with no further request and no number computed in the browser:
+
+1. **Metric**: the metric, its type and formula.
+2. **Measures**: the leaf measures it reads, with their aggregation and model.
+3. **Tables**: the tables those models read.
+4. **Business rules**: each rule the answer used, how it was used, the version (the day it took effect; "only version" for a rule without history, and the number of versions when it has several), a mark when it was not the current version, and its tests.
+5. **Row filters**: the row filters that restricted the answer, with the caller's own claim values, and, greyed, the caller's row filters on models the answer does not read (`row_filters_not_applied`, DEC-83). These come from the caller's own evidence, so no one else's filters or values are shown.
+6. **SQL**: the SQL fingerprint (`sql.hash`), the data source and the dialect.
+7. **Freshness** and **Caveats**, when the envelope has them (DEC-64).
+
+**Compare with the previous period** opens **Why did this change?** prefilled from the answer: the same metric, the time dimension and days of the answer's period as **After**, the period of equal length just before it as **Before**, the answer's other filters (structured filters and business rules), its `as_of` and `rules_as_of` when it named them, and its other dimensions (up to three) as the split. Nothing runs until **Explain the change** is pressed, and the server computes both periods as whole days (`<time>__day >= start` and `<= end`).
+
+The answer needs one metric and a period that is exactly whole days on one time dimension; otherwise the card says what is missing:
+
+| Filters of the answer | Period | Compared |
+| --- | --- | --- |
+| `orders.ordered_at >= 2026-11-01` and `orders.ordered_at < 2026-12-01` | 2026-11-01 to 2026-11-30, against 2026-10-02 to 2026-10-31 | Yes |
+| `orders.ordered_at__day >= 2026-11-01` and `<= 2026-11-30` (or `>`, `<`, `=` for one day) | 2026-11-01 to 2026-11-30 | Yes |
+| `orders.ordered_at <= 2026-11-30`, `> 2026-10-31` or `= 2026-11-30` | On a timestamp these stop or start at midnight, so they are not whole days | No |
+| Any bound on the `__hour`, `__week`, `__month`, `__quarter` or `__year` grain | Not the days the comparison reads | No |
+
+In the explorer, filter the time dimension with `>=` the first day and `<` the day after the last. When the caller's row filter reached the answer only through a dimension (for example a region filter on `customers` with a split by `customers.state`), the card warns that the comparison's period values are the metric alone with the same filters, which the row filter may not restrict; the `contributions_sum_to_total` check then fails and says so. Filter on that model (for example `customers.segment is not null`) to keep the slices aligned.
 
 ### Why did this change?
 
@@ -189,7 +269,7 @@ The explorer's second view, **Why did this change?** (`/console/explore/?view=ch
 
 | Field | What it sends |
 | --- | --- |
-| Metric | `metric`; `?metric=revenue` preselects it. Simple metrics over `sum` or `count` measures (and such measures), ratios of them and averages can be split; the server refuses the others with the reason, which the page shows. For a ratio or an average the page shows each value's contribution; the rate and mix effects (DEC-84) are in the API answer, not yet on the page |
+| Metric | `metric`; `?metric=revenue` preselects it, and an answer's **Compare with the previous period** prefills the whole form, with the filters it carries over listed (and removable) above **Explain the change**. Simple metrics over `sum` or `count` measures (and such measures), ratios of them and averages can be split; the server refuses the others with the reason, which the page shows. For a ratio or an average the page shows each value's contribution; the rate and mix effects (DEC-84) are in the API answer, not yet on the page |
 | Time dimension | `time_dimension`, or nothing: the server uses the only time dimension of the metric's model |
 | Before and After | `before` and `after`, each `{"start", "end"}`, ISO days, both included. The page opens on the two whole months before the current one |
 | Split by | `dimensions`: one to three categorical or boolean dimensions |

@@ -1,15 +1,21 @@
 "use client";
 
-import { Check, CheckCircle2, Circle, Copy, MinusCircle } from "lucide-react";
+import { Check, CheckCircle2, Circle, Copy, Download, MinusCircle, PlugZap, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { ResultView } from "@/components/QueryExplorer";
 import { Card, Loader, PageHeader, Progress, Rich } from "@/components/ui";
+import { clientConfigs, TOKEN_VARIABLE } from "@/lib/agent-config";
 import { DEMO, endpoints, type Onboarding, type OnboardingStep } from "@/lib/api";
+import { saveFile } from "@/lib/download";
 import { type Key, useI18n } from "@/lib/i18n";
+import { type ConnectionTest, testConnection } from "@/lib/mcp";
 import { useLoad } from "@/lib/session";
 
-// The Get started page: a checklist computed by the server (GET /v1/console/onboarding) and
-// copy-paste settings for agents. Read-only like every console view (ADR 0012).
+// The Get started page: a checklist computed by the server (GET /v1/console/onboarding),
+// copy-paste settings and downloadable configuration files for agents, and a test that asks a
+// sample question over MCP as the signed-in user (DEC-107). Read-only like every console view
+// (ADR 0012).
 
 const REPO = "https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main";
 const CONNECT_DOCS = `${REPO}/docs/connect-agents.md`;
@@ -292,7 +298,119 @@ function ConnectAgent({ o, anonymous }: { o: Onboarding; anonymous: boolean }) {
           </>
         )}
       </div>
+
+      <ConfigFiles mcp={mcp} />
+      {o.mcp_url && !DEMO && <TestConnection />}
     </section>
+  );
+}
+
+/** Configuration files built in the browser from the MCP address; never with a credential. */
+function ConfigFiles({ mcp }: { mcp: string }) {
+  const { t } = useI18n();
+  const files = clientConfigs(mcp);
+  const button =
+    "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50 dark:text-slate-300 dark:ring-slate-700 dark:hover:bg-slate-800";
+  return (
+    <div className="mt-6 border-t border-slate-200 pt-4 dark:border-slate-800">
+      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{t("start.files.title")}</h3>
+      <p className="mt-1 max-w-3xl text-sm text-slate-600 dark:text-slate-400">
+        <Rich text={t("start.files.lead", { variable: TOKEN_VARIABLE })} />
+      </p>
+      <ul className="mt-3 flex flex-wrap gap-2">
+        {files.map((f) => (
+          <li key={f.client}>
+            <button
+              type="button"
+              className={button}
+              onClick={() => saveFile(f.content, f.file, "application/json")}
+              title={t("start.files.saveAs", { path: f.path })}
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden />
+              {t(`start.files.${f.client}` as Key)}
+              <code className="font-mono text-[11px] text-slate-500">{f.path}</code>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Asks a sample question over MCP as the signed-in user and shows the answer with its evidence. */
+function TestConnection() {
+  const { t } = useI18n();
+  const [running, setRunning] = useState(false);
+  const [outcome, setOutcome] = useState<ConnectionTest | null>(null);
+  const run = async () => {
+    setRunning(true);
+    setOutcome(null);
+    try {
+      setOutcome(await testConnection());
+    } finally {
+      setRunning(false);
+    }
+  };
+  const question = outcome?.sample
+    ? (outcome.sample.question ?? t("start.test.metricQuestion", { metric: outcome.sample.metric }))
+    : null;
+  return (
+    <div className="mt-6 border-t border-slate-200 pt-4 dark:border-slate-800">
+      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{t("start.test.title")}</h3>
+      <p className="mt-1 max-w-3xl text-sm text-slate-600 dark:text-slate-400">
+        <Rich text={t("start.test.lead")} />
+      </p>
+      <button
+        type="button"
+        onClick={run}
+        disabled={running}
+        className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-sky-700 disabled:opacity-60"
+      >
+        <PlugZap className="h-4 w-4" aria-hidden />
+        {running ? t("start.test.running") : t("start.test.button")}
+      </button>
+      <div aria-live="polite" className="mt-4 space-y-4">
+        {outcome && question && (
+          <p className="text-sm text-slate-700 dark:text-slate-300">
+            {t("start.test.asked")} <q className="font-medium">{question}</q>
+            {outcome.sample?.id && <span className="text-xs text-slate-500"> · {t("start.test.verified")}</span>}
+          </p>
+        )}
+        {outcome?.ok === true && (
+          <>
+            <p className="flex items-center gap-1.5 text-sm font-medium text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 className="h-4 w-4" aria-hidden />
+              {t("start.test.ok", { ms: outcome.ms })}
+            </p>
+            <ResultView result={outcome.result} limit={200} />
+          </>
+        )}
+        {outcome?.ok === false && (
+          <div className="text-sm">
+            <p className="flex items-center gap-1.5 font-medium text-rose-700 dark:text-rose-400">
+              <XCircle className="h-4 w-4" aria-hidden />
+              {outcome.status
+                ? t("start.test.failedStatus", { status: outcome.status })
+                : t("start.test.failed")}
+            </p>
+            <p className="mt-1 break-words text-slate-700 dark:text-slate-300">{outcome.error}</p>
+            <p className="mt-1 text-slate-600 dark:text-slate-400">
+              <Rich
+                text={t(
+                  outcome.status === 401 ||
+                    outcome.status === 403 ||
+                    /^(AuthError|ForbiddenError)\b/.test(outcome.error)
+                    ? "start.test.hintAuth"
+                    : outcome.stage === "network"
+                      ? "start.test.hintNetwork"
+                      : "start.test.hintOther",
+                )}
+              />
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
