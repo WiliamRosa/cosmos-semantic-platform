@@ -38,7 +38,31 @@ export interface RunSummary {
   data_source: string | null;
   rule_tests: { total: number; passed: number; failed: number };
   reconciliations: { pass: number; fail: number; error: number; skipped: number };
+  /** Models checked for freshness, by status (DEC-90); `mode` "fail" means stale fails the run. */
+  freshness?: { ok: number; stale: number; error: number; skipped: number; mode: FreshnessMode | null };
   duration_ms: number | null;
+}
+
+export type FreshnessMode = "fail" | "warn";
+export type FreshnessStatus = "ok" | "stale" | "error" | "skipped" | "not_checked";
+
+/** A model's freshness as `cosmos check` measured it (DEC-90). */
+export interface Freshness {
+  model: string;
+  time_dimension: string;
+  max_age: string;
+  status: FreshnessStatus;
+  as_of?: string | null;
+  /** Null when the query found no day, or `withheld` (the model's freshness depends on the user). */
+  data_through?: string | null;
+  age_days?: number | null;
+  /** When the run that measured it ran (overview rows only). */
+  at?: string | null;
+  run_id?: string | null;
+  freshness_mode?: FreshnessMode | null;
+  reason?: "row_filters_need_user";
+  detail?: string;
+  withheld?: "row_filters";
 }
 
 export interface Overview {
@@ -59,6 +83,8 @@ export interface Overview {
   };
   latest_check: RunSummary | null;
   checks: RunSummary[];
+  /** The latest freshness of each model that declares it (DEC-90). */
+  freshness: Freshness[];
   usage: {
     available: boolean;
     queries_30d: number;
@@ -350,6 +376,9 @@ export interface Run {
     failures: { rule: string; test: number; version: string | null; detail: string }[];
   };
   reconciliations: Reconciliation[];
+  /** DEC-90: each declared model's freshness, and whether stale data fails the run. */
+  freshness?: Freshness[];
+  freshness_mode?: FreshnessMode;
 }
 
 export interface Member {

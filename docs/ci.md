@@ -17,6 +17,7 @@ failing rule test shows on the line of the YAML file that caused it.
 | `cosmos check -m semantic` | The business rules' tests, on DuckDB, and the verified questions, planned as an agent asks them, without touching a data source | A rule test fails, a verified question cannot be asked, or the model is invalid |
 | `cosmos check -m semantic -c connections.yml --run-questions` | Also runs the verified questions on the data source and compares their `expect` rows | A verified question fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --cases reconciliations.yml` | Also the reconciliation cases against the legacy reports | A case fails or cannot run |
+| `cosmos check -m semantic -c connections.yml --freshness fail` | Also the freshness of each model that declares `freshness` (done anyway with `--cases` or `--run-questions`) | A model is stale or its freshness cannot be checked; with `--freshness warn`, never |
 
 Both commands take two output formats for CI. The exit codes are the same in every format.
 
@@ -26,8 +27,9 @@ Both commands take two output formats for CI. The exit codes are the same in eve
   GitHub shows it on that line of the pull request's changed files and in the run summary. The
   rest of the output (the `ok:` summary, the `rule tests` count) stays as in the text mode.
   For `cosmos check`, a failing rule test points at its rule, a failing reconciliation case at
-  the case in the cases file, a failing verified question at the question, and a risky data source setting is a warning on
-  `connections.yml`.
+  the case in the cases file, a failing verified question at the question, a stale model at
+  the time dimension that declares its `freshness` (a warning under `--freshness warn`), and a
+  risky data source setting is a warning on `connections.yml`.
 - **`--json`** (`cosmos validate`) prints a report for other tools:
 
   ```json
@@ -56,6 +58,33 @@ Both commands take two output formats for CI. The exit codes are the same in eve
   `cosmos check --json` already prints the whole check run.
 
 `--json` and `--github` cannot be combined.
+
+## Stale data
+
+A model can declare how old its data may be (`freshness: {max_age: 1 day}` on one time
+dimension, see [the semantic model](semantic-model.md)). Every answer that reads it already
+reports `data_through` and a `stale_data` warning (DEC-64). With a data source, `cosmos check`
+runs the same query for each such model (DEC-90): the latest day with rows, in the project's
+time zone, under the model's own row filters, with no day after today. It prints one line per
+model and records it in the run (`freshness`), so the console's Checks page shows it next to
+the reconciliations:
+
+```text
+freshness        0/1 fresh
+orders               stale   data through 2026-12-08, age 3 days, max_age 1 day
+```
+
+- **`--freshness fail`** (the default whenever the check opens the data source): a stale model,
+  or one whose freshness query fails or finds no row, fails the check.
+- **`--freshness warn`**: the same lines and annotations as warnings; the exit code ignores
+  freshness.
+- **`--freshness off`**: freshness is not checked.
+
+`--freshness fail` or `warn` alone opens the data source for freshness only: the verified
+questions stay planned and no case runs. The check runs as an operator, with no user: a model
+whose row filters need a user attribute (`$user.region`) is `skipped`, since its latest day
+differs per user, and a model on another data source than the check's is `skipped` too. The run
+keeps the day, the age, `max_age` and the status, never a value, the SQL or a database message.
 
 ## A workflow for a model repository
 

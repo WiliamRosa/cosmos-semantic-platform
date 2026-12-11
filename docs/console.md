@@ -125,7 +125,7 @@ when the server does not serve MCP. With the console's dev server on another ori
 | Catalog | What does this metric or rule mean, and can I trust it? Definition, formula, versions, reconciliations, trust badges, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
 | Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope, drawn as a chain by "Why this number?". "Why did this change?" splits the change between two periods by dimension values |
-| Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
+| Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again. "Data freshness" lists each model that declares `freshness` with the latest day `cosmos check` found and whether it is stale (DEC-90) |
 | Usage and cost | Who asks what, and at what estimated cost? Admins only |
 | Create my model | What would a model of these tables look like? A draft from the database catalog, checked by `cosmos validate`, to download and publish through review. Admins only |
 
@@ -193,6 +193,19 @@ Health always uses the same four states:
 | Not verified | Nothing verifies it yet |
 
 A metric's page also says when it was last reconciled and when the rule tests last ran. With `health.max_age` in the model (for example `7 days`), a metric whose last reconciliation is older than that needs attention ([member health](architecture.md#member-health)).
+
+## Data freshness on the Checks page
+
+A model that declares `freshness` is checked by `cosmos check` with a data source (DEC-90, see
+[Stale data](ci.md#stale-data)). The Checks page lists, from `GET /v1/console/overview`
+(`freshness`), the latest measurement of each such model: its status (fresh, stale, could not
+check, skipped or not checked yet), the latest day with rows, its age and `max_age`, and when
+the run measured it. Each run's card lists the models that run measured, next to its
+reconciliations; a run where a model was stale fails unless it ran with `--freshness warn`.
+The day is measured with no user context, so it is the same for every viewer. When a model's
+row filters need a user attribute, the check skips it, and the console withholds the day of any
+older record of it (`withheld: row_filters`): each answer's evidence shows the caller's own
+`data_through` instead.
 
 ## Query explorer
 
