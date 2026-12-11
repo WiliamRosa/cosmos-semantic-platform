@@ -128,6 +128,7 @@ when the server does not serve MCP. With the console's dev server on another ori
 | Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
 | Usage and cost | Who asks what, and at what estimated cost? Admins only |
 | Create my model | What would a model of these tables look like? A draft from the database catalog, checked by `cosmos validate`, to download and publish through review. Admins only |
+| View as | What does this user or agent see? The row filters and personal-data rules that apply to them, and answers as they would get them, never more than you may see yourself. Admins only |
 
 ## Find your way
 
@@ -178,6 +179,26 @@ The draft is never live. The server writes it nowhere (not the model directory, 
 Both are for console admins only (`COSMOS_CONSOLE_ADMINS`; everyone with `--allow-anonymous`), and refuse everyone else with 403. They use the server's own connection, one draft at a time (429 while one runs). Bootstrap reads the catalog and runs aggregate checks only (row counts, distinct counts, rows without a match), so no value of any column reaches the browser. The data source's errors are redacted as for any query. The server logs who made a draft, of which source, schema and how many tables.
 
 Later slices: publish as a pull request or a versioned draft in Azure storage, the draft on the model map, a form for names, descriptions and owners, and "Import from Power BI / dbt / Databricks".
+
+## View as
+
+**View as** (`/console/view-as/`, DEC-109, first slice) lets a console admin check what another user, or an AI agent with that user's claims, would see. Pick either a user who already has answers in the audit log, with the claims recorded for them (which admins already see under Answers), or claims you enter for the fields declared in `user_context`, and a channel: a person through the API, or an AI agent through MCP. A banner stays on the page while you view as someone, with **Exit View as**; leaving the page also ends it, and nothing is remembered.
+
+The page shows what applies to that user: each row filter with their values and yours (applies, applies to everyone, denied because they lack a claim, or refused because you lack one), and the personal and sensitive dimensions, which are denied when the channel is MCP. The query explorer below it runs requests as that user (without the SQL preview).
+
+View as only narrows. An answer runs with the other user's claims and channel, so their row filters and the personal-data rules for agents apply, **and** with your own claims: the server adds a copy of every row filter that reads a `$user` field, filled with your values, so the rows read are those both of you may see. When their values differ from yours the answer can be empty; when you lack a claim a filter needs, View as refuses the answer as your own queries would. Admin rights never carry over: the request runs as an ordinary user, never as the `--allow-anonymous` user.
+
+Every View as answer is marked. Its evidence has `view_as` (`viewer`, the subject who viewed; `as`, the subject or entered claims and the channel; `viewer_row_filters_applied`) and a caveat saying it is not an answer that user received; with `COSMOS_EVIDENCE_SIGNING_KEY` both are inside the signature. `principal.subject` is yours, so the answer is listed under your answers, never theirs, and `policies.row_filters` lists their filters and your copies (`<name>__viewer`, reading `viewer__<field>`). The audit record carries the same `view_as`, and `POST /v1/replay/{query_id}` refuses it. Looking at a user's policies is recorded too, as an audit event `view_as`.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /v1/console/view-as` | The declared `user_context` fields (with the values seen in the audit log), the users in the audit log with their latest claims, and your own claims |
+| `POST /v1/console/view-as/policies` | Body `{"subject"}` or `{"user": {...}}`, with `"channel": "api"` or `"mcp"`. The row filters and personal-data rules for that user; nothing is queried |
+| `POST /v1/console/view-as/query` | Body `{"as": <the same target>, "request": <a /v1/query request>}`. The answer, as `POST /v1/query` returns it, with `view_as` in its evidence |
+
+All three are for console admins only (`COSMOS_CONSOLE_ADMINS`; everyone with `--allow-anonymous`), and refuse everyone else with 403. A target is refused when it names both a subject and claims, or neither (400); a subject that has no answer in the audit log (404); a field not declared in `user_context`, or a value that is not text (at most 256 characters), a number or a boolean (400 or 422).
+
+Later slices: "View as" across the other views (dimension values, "Why did this change?", the catalog's readiness), choosing from roles a model declares, and showing the View as mark on audited answers in the Answers view.
 
 ## Open a reconciliation case
 

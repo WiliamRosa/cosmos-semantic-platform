@@ -16,6 +16,10 @@ stored row diff (DEC-65) is shown only to a viewer who could run the case themse
 "Create my model" (DEC-108, ``cosmos_semantic.drafts``) is the one view that queries the data
 source without a governed request: admins only, the catalog and aggregate checks only, and
 the draft it returns is written nowhere.
+
+"View as" (DEC-109, ``cosmos_semantic.view_as``) is for admins only: an answer as another
+user would get it, with the viewer's own row filters applied too, so it never shows more
+than the viewer may see; its evidence and audit record say it was produced under View as.
 """
 
 from __future__ import annotations
@@ -28,12 +32,12 @@ from typing import TYPE_CHECKING, Any
 
 from cosmos_semantic.checks import run_ok
 from cosmos_semantic.errors import CosmosError, NotFoundError, PolicyError, QueryError
-from cosmos_semantic.expressions import describe_filter
+from cosmos_semantic.expressions import USER_RE, describe_filter
 from cosmos_semantic.health import RANK, Health, _latest_cases, _parse_at
 
 if TYPE_CHECKING:
     from cosmos_semantic.auth import AuthSettings
-    from cosmos_semantic.planner import Principal
+    from cosmos_semantic.planner import Principal, QueryRequest
     from cosmos_semantic.service import SemanticService
     from cosmos_semantic.trust import TrustBadges
 
@@ -801,6 +805,164 @@ class Console:
         return drafts.draft(
             self.service, principal, tables=tables, data_source=data_source, schema=schema
         )
+
+    # -- View as (DEC-109): admins only, never more than the viewer sees ------------
+
+    @cached_property
+    def _view_as_service(self) -> SemanticService:
+        from cosmos_semantic.view_as import viewer_service
+
+        return viewer_service(self.service)
+
+    def _seen_users(self) -> dict[str, dict[str, Any]]:
+        """The latest claims of each subject in the audit log, which admins already see in
+        the answers view; records produced under View as are not theirs and are skipped."""
+        declared = self.graph.project.user_context
+        latest: dict[str, dict[str, Any]] = {}
+        for record in self._audit():
+            principal = record.get("principal") or {}
+            subject = principal.get("subject")
+            if record.get("view_as") or not subject:
+                continue
+            context = principal.get("user_context") or {}
+            latest[subject] = {
+                "subject": subject,
+                "channel": principal.get("channel"),
+                "user_context": {k: v for k, v in context.items() if k in declared},
+                "last_seen": record.get("at"),
+            }
+        return latest
+
+    def view_as_options(self, principal: Principal) -> dict[str, Any]:
+        """Whom an admin can view as: the users in the audit log, and the declared fields."""
+        from cosmos_semantic.view_as import CHANNELS, MAX_USERS
+
+        self._require_admin(principal)
+        declared = self.graph.project.user_context
+        seen = self._seen_users()
+        users = sorted(seen.values(), key=lambda u: u["last_seen"] or "", reverse=True)
+        fields = []
+        for name, field in declared.items():
+            values: dict[str, Any] = {}
+            for user in seen.values():
+                if user["user_context"].get(name) is not None:
+                    value = user["user_context"][name]
+                    values.setdefault(f"{type(value).__name__}:{value}", value)
+            fields.append(
+                {
+                    "name": name,
+                    "claim": field.claim,
+                    "required": field.required,
+                    "description": field.description,
+                    "values_seen": sorted(values.values(), key=str)[:50],
+                }
+            )
+        return {
+            "fields": fields,
+            "users": users[:MAX_USERS],
+            "channels": list(CHANNELS),
+            "viewer": {
+                "subject": principal.subject,
+                "user_context": {k: v for k, v in principal.user.items() if k in declared},
+            },
+        }
+
+    def _view_as(
+        self, principal: Principal, target: dict[str, Any]
+    ) -> tuple[Principal, dict[str, Any]]:
+        """The principal and the `view_as` marker of an answer under View as (admins only)."""
+        from cosmos_semantic.view_as import claims, principal_as
+
+        self._require_admin(principal)
+        declared = self.graph.project.user_context
+        subject, user = target.get("subject"), target.get("user")
+        channel = target.get("channel") or "api"
+        if (subject is None) == (user is None):
+            raise QueryError("View as takes either `subject` or `user`, not both")
+        if subject is not None:
+            seen = self._seen_users().get(subject)
+            if seen is None:
+                raise NotFoundError(
+                    f"`{subject}` has no answer in the audit log; View as picks a user admins "
+                    "already see there, or claims you enter"
+                )
+            # Recorded claims pass the same checks as entered ones: scalars only.
+            as_claims = claims(declared, seen["user_context"])
+        else:
+            as_claims = claims(declared, user)
+        as_principal = principal_as(principal, as_claims, channel, declared)
+        marker = {
+            "viewer": principal.subject,
+            "as": {"subject": subject, "user_context": as_claims, "channel": channel},
+            "viewer_row_filters_applied": True,
+        }
+        return as_principal, marker
+
+    def view_as_policies(self, principal: Principal, target: dict[str, Any]) -> dict[str, Any]:
+        """What applies to that user: each row filter with their values and yours, and the
+        personal data an agent is denied. Read from the model; no data source is queried."""
+        _, marker = self._view_as(principal, target)
+        as_claims = marker["as"]["user_context"]
+        channel = marker["as"]["channel"]
+        declared = self.graph.project.user_context
+        own = {k: v for k, v in principal.user.items() if k in declared}
+        row_filters = []
+        for model, node in self.graph.models.items():
+            for rf in node.spec.row_filters:
+                fields = list(dict.fromkeys(USER_RE.findall(rf.filter)))
+                theirs = {f: as_claims.get(f) for f in fields}
+                yours = {f: own.get(f) for f in fields}
+                if not fields:
+                    state = "everyone"
+                elif any(v is None for v in theirs.values()):
+                    state = "denied"
+                elif any(v is None for v in yours.values()):
+                    state = "beyond_your_access"
+                else:
+                    state = "applies"
+                row_filters.append(
+                    {
+                        "model": model,
+                        "name": rf.name,
+                        "filter": rf.filter,
+                        "state": state,
+                        "user_fields": theirs,
+                        "your_fields": yours,
+                        "same_as_yours": theirs == yours,
+                    }
+                )
+        personal = [
+            {
+                "dimension": f"{model}.{dim.name}",
+                "sensitivity": dim.sensitivity,
+                "denied": channel == "mcp",
+            }
+            for model, node in self.graph.models.items()
+            for dim in node.spec.dimensions
+            if dim.sensitivity
+        ]
+        self.service._audit(
+            {"request": {"view_as": "policies"}, "principal": principal, "view_as": marker},
+            event="view_as",
+        )
+        return {
+            **marker,
+            "row_filters": row_filters,
+            "personal_data": personal,
+        }
+
+    def view_as_query(
+        self, principal: Principal, target: dict[str, Any], request: QueryRequest
+    ) -> dict[str, Any]:
+        """The answer that user would get, narrowed by your own row filters, with evidence
+        that records it was produced under View as."""
+        from cosmos_semantic.view_as import explain_denial
+
+        as_principal, marker = self._view_as(principal, target)
+        try:
+            return self._view_as_service.query(request, as_principal, view_as=marker)
+        except PolicyError as exc:
+            raise explain_denial(exc) from None
 
 
 def _step(step_id: str, state: str, code: str, **params: Any) -> dict[str, Any]:

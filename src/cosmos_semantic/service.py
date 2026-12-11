@@ -73,6 +73,13 @@ MAX_RECONCILE_DIFF_ROWS = 200
 # Least time between two runs of the same case through the API or MCP, in seconds; the
 # default of COSMOS_RECONCILE_MIN_INTERVAL.
 RECONCILE_MIN_INTERVAL = 60.0
+
+# DEC-109: the caveat of every answer produced under the console's View as.
+VIEW_AS_CAVEAT = (
+    "Produced under View as (see `view_as`): an admin ran this request with another user's "
+    "claims, and the viewer's own row filters applied as well, so it shows at most what both "
+    "may see. It is not an answer that user received."
+)
 # A case id as the audit log records it; anything else is recorded as `<invalid>`.
 CASE_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 # Values per dimension `explain_change` returns (DEC-63): the default and the hard maximum.
@@ -690,11 +697,17 @@ class SemanticService:
                 raise ModelError("COSMOS_RECONCILE_MIN_INTERVAL must be a number of seconds")
         self.reconcile_min_interval = max(reconcile_min_interval, 0.0)
 
-    def compile(self, request: QueryRequest, principal: Principal) -> CompiledQuery:
+    def compile(
+        self,
+        request: QueryRequest,
+        principal: Principal,
+        *,
+        view_as: dict[str, Any] | None = None,
+    ) -> CompiledQuery:
         try:
             compiled = self.engine.compile(request, principal)
         except CosmosError as exc:
-            self._audit({"request": request, "principal": principal}, error=exc)
+            self._audit({"request": request, "principal": principal, "view_as": view_as}, error=exc)
             raise
         return compiled
 
@@ -705,9 +718,13 @@ class SemanticService:
         *,
         max_rows: int | None = None,
         query_id: str | None = None,
+        view_as: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Runs ``request`` as ``principal``. ``view_as`` (DEC-109, set only by the console's
+        View as, ``cosmos_semantic.view_as``) marks the evidence and the audit record as
+        produced under View as, inside the signature when evidence is signed."""
         started = time.perf_counter()
-        compiled = self.compile(request, principal)
+        compiled = self.compile(request, principal, view_as=view_as)
         # Pin the reference date in the request, so the audit record replays the same "today".
         request = request.model_copy(update={"as_of": compiled.as_of})
         source = self._source(compiled)
@@ -719,7 +736,13 @@ class SemanticService:
                 freshness = self._freshness(compiled, principal)
         except CosmosError as exc:
             self._audit(
-                {"request": request, "principal": principal, "compiled": compiled}, error=exc
+                {
+                    "request": request,
+                    "principal": principal,
+                    "compiled": compiled,
+                    "view_as": view_as,
+                },
+                error=exc,
             )
             raise
         evidence = self.evidence.build(
@@ -731,10 +754,13 @@ class SemanticService:
             query_id=query_id or new_query_id(),
             freshness=freshness,
         )
+        if view_as is not None:
+            evidence["view_as"] = view_as
+            evidence["caveats"].append(VIEW_AS_CAVEAT)
         rows = [{k: jsonable(v) for k, v in row.items()} for row in table.to_pylist()]
         truncated = max_rows is not None and len(rows) > max_rows
         self._audit(
-            {"request": request, "principal": principal, "compiled": compiled},
+            {"request": request, "principal": principal, "compiled": compiled, "view_as": view_as},
             evidence=evidence,
             ms=time.perf_counter() - started,
         )
@@ -1378,6 +1404,10 @@ class SemanticService:
         original = record["principal"]
         if requester is not None and requester.subject != original.get("subject"):
             raise PolicyError("only the user who ran a query can replay it")
+        if record.get("view_as"):
+            # An answer produced under View as (DEC-109) ran with another user's claims
+            # narrowed by the viewer's own; replaying it as a plain query could widen it.
+            raise PolicyError(f"query `{query_id}` was produced under View as; it does not replay")
         request = QueryRequest.model_validate(record["request"])
         principal = Principal(
             user=original.get("user_context") or {},
@@ -1470,6 +1500,8 @@ class SemanticService:
             "outcome": "error" if error else "ok",
             "error": f"{type(error).__name__}: {error}" if error else None,
         }
+        if context.get("view_as"):
+            record["view_as"] = context["view_as"]
         if evidence and evidence.get("reconcile_id"):
             record["reconcile_id"] = evidence["reconcile_id"]
         if evidence and evidence.get("query_ids"):

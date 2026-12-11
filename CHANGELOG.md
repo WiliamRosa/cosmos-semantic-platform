@@ -9,6 +9,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- **View as** in the console, for admins (DEC-109, first slice): pick a user from the audit
+  log, or enter claims for the declared `user_context` fields, and a channel (a person, or an
+  AI agent through MCP), then see the row filters and personal-data rules that apply to them and
+  run requests as they would. View as only narrows: the admin's own row filters apply as well,
+  so it never shows more than the admin may see. Every answer's evidence and audit record carry
+  `view_as` (who viewed, as what) and a caveat, and such an answer does not replay. New
+  endpoints `GET /v1/console/view-as`, `POST /v1/console/view-as/policies` and
+  `POST /v1/console/view-as/query`, admins only. See [View as](docs/console.md#view-as).
 - `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`
   business rule (DEC-93, first slice); until now they were refused as "not exported yet". The
   filter carries the rule's **current version**, expanded through its `applies_to` binding, with
