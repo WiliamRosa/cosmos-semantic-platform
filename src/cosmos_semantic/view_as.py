@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from cosmos_semantic.compiler import SemanticGraph, compile_project
 from cosmos_semantic.errors import ModelError, PolicyError, QueryError
+from cosmos_semantic.evidence import EvidenceBuilder, model_hash
 from cosmos_semantic.expressions import USER_RE
 from cosmos_semantic.planner import Principal
 from cosmos_semantic.spec import RowFilter
@@ -91,9 +92,15 @@ def viewer_service(service: SemanticService) -> SemanticService:
     )
     shadow._lock = service._lock
     shadow.signer = service.signer
-    # The answers name the served model, not its shadow copy.
-    shadow.evidence.__dict__["model_hash"] = service.evidence.model_hash
+    # The answers name the served model, not its shadow copy; `view_as.shadow_model_hash`
+    # names the copy.
+    shadow.evidence = EvidenceBuilder(engine.graph, served_model_hash=service.evidence.model_hash)
     return shadow
+
+
+def shadow_model_hash(service: SemanticService) -> str:
+    """The hash of the shadow copy a View as service answers from."""
+    return model_hash(service.engine.graph)
 
 
 def claims(declared: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:

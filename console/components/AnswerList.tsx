@@ -2,7 +2,7 @@
 
 import { Bot, User } from "lucide-react";
 import Link from "next/link";
-import type { AnswerRow } from "@/lib/api";
+import type { AnswerRow, ViewAsMarker } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
 export function AnswerList({ answers }: { answers: AnswerRow[] }) {
@@ -28,6 +28,11 @@ export function AnswerList({ answers }: { answers: AnswerRow[] }) {
                 <div className="text-xs text-slate-500">
                   {a.subject ?? "—"} · {a.channel} · {date(a.at)}
                   {a.data_source ? ` · ${a.data_source}` : ""}
+                  {a.view_as && (
+                    <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                      {t("answers.viewAs", { who: viewAsWho(a.view_as) })}
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="shrink-0 text-right text-xs">
@@ -45,4 +50,11 @@ export function AnswerList({ answers }: { answers: AnswerRow[] }) {
       })}
     </ul>
   );
+}
+
+/** Whom a View as answer (DEC-109) was produced as: the subject, or the entered claims. */
+export function viewAsWho(marker: ViewAsMarker): string {
+  if (marker.as.subject) return marker.as.subject;
+  const claims = Object.entries(marker.as.user_context).map(([k, v]) => `${k}=${String(v)}`);
+  return `${claims.join(", ") || "—"} (${marker.as.channel})`;
 }

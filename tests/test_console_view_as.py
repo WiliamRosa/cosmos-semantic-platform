@@ -18,9 +18,11 @@ from cosmos_semantic.auth import Authenticator, AuthSettings, DevKey
 from cosmos_semantic.compiler import compile_project
 from cosmos_semantic.connectors import ConnectionsFile, DataSourceConfig
 from cosmos_semantic.engine import Engine
+from cosmos_semantic.errors import ModelError
 from cosmos_semantic.loader import load_project
 from cosmos_semantic.service import VIEW_AS_CAVEAT, SemanticService
-from cosmos_semantic.spec import RowFilter
+from cosmos_semantic.spec import RowFilter, UserContextField
+from cosmos_semantic.view_as import viewer_graph
 
 from .conftest import EXAMPLE
 
@@ -150,11 +152,14 @@ def test_evidence_and_audit_mark_view_as(client, tmp_path):
     response = _view(client, ADMIN, {"user": {"region": "Midwest"}, "channel": "mcp"})
     assert response.status_code == 200, response.text
     evidence = response.json()["evidence"]
+    shadow_hash = evidence["view_as"].pop("shadow_model_hash")
     assert evidence["view_as"] == {
         "viewer": "lead@example.com",
         "as": {"subject": None, "user_context": {"region": "Midwest"}, "channel": "mcp"},
         "viewer_row_filters_applied": True,
     }
+    # The derived copy is named apart from the served model.
+    assert len(shadow_hash) == 64 and shadow_hash != evidence["model_hash"]
     assert VIEW_AS_CAVEAT in evidence["caveats"]
     assert evidence["principal"]["subject"] == "lead@example.com"
     assert evidence["principal"]["channel"] == "mcp"
@@ -168,7 +173,7 @@ def test_evidence_and_audit_mark_view_as(client, tmp_path):
 
     records = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
     query = next(r for r in records if r["query_id"] == evidence["query_id"])
-    assert query["view_as"] == evidence["view_as"]
+    assert query["view_as"] == {**evidence["view_as"], "shadow_model_hash": shadow_hash}
     assert query["principal"]["subject"] == "lead@example.com"
     # Not replayable as a plain query, and not shown to the user it was viewed as.
     replay = client.post(f"/v1/replay/{evidence['query_id']}", headers=ADMIN)
@@ -176,6 +181,17 @@ def test_evidence_and_audit_mark_view_as(client, tmp_path):
     assert "View as" in replay.json()["detail"]
     answers = client.get("/v1/console/answers", headers=ANALYST).json()["answers"]
     assert all(a["query_id"] != evidence["query_id"] for a in answers)
+    # The admin's Answers view marks it, in the list and in the detail.
+    mine = client.get("/v1/console/answers", headers=ADMIN).json()["answers"]
+    row = next(a for a in mine if a["query_id"] == evidence["query_id"])
+    assert row["view_as"]["viewer"] == "lead@example.com"
+    detail = client.get(f"/v1/console/answers/{evidence['query_id']}", headers=ADMIN).json()
+    assert detail["view_as"]["as"]["channel"] == "mcp"
+    # Usage counts it apart from the admin's own use.
+    usage = client.get("/v1/console/usage", headers=ADMIN).json()
+    channels = {(p["subject"], p["channel"]) for p in usage["by_principal"]}
+    assert ("lead@example.com", "view_as") in channels
+    assert ("lead@example.com", "mcp") not in channels
 
 
 def test_users_come_from_the_audit_log(client):
@@ -248,3 +264,63 @@ def test_policies_say_what_applies(client, tmp_path):
     records = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
     assert [r["event"] for r in records] == ["view_as", "view_as", "view_as"]
     assert records[0]["view_as"]["viewer"] == "lead@example.com"
+
+
+def test_local_anonymous_admin_only_narrows(duckdb_connector, tmp_path):
+    """`--allow-anonymous` makes the person at the keyboard an admin, with no claims: View as
+    works on unfiltered models and refuses filtered ones, as their own queries are refused."""
+    graph = _graph(False)
+    connections = ConnectionsFile(
+        data_sources={"local": DataSourceConfig(type="duckdb")}, default="local"
+    )
+    engine = Engine(graph, connections)
+    engine._connectors["local"] = duckdb_connector
+    service = SemanticService(engine, audit_path=tmp_path / "audit.jsonl", admins=set())
+    client = TestClient(create_app(service, None, allow_anonymous=True))
+    unfiltered = {"metrics": ["completed_revenue"]}
+    assert client.post("/v1/query", json=unfiltered).status_code == 200
+    as_south = _view(client, {}, {"user": {"region": "South"}}, unfiltered)
+    assert as_south.status_code == 200, as_south.text
+    assert as_south.json()["evidence"]["view_as"]["viewer"] == "anonymous"
+    assert as_south.json()["evidence"]["principal"]["user_context"] == {"region": "South"}
+    assert client.post("/v1/query", json=BY_REGION).status_code == 403
+    refused = _view(client, {}, {"user": {"region": "South"}})
+    assert refused.status_code == 403
+    assert "your own `region`" in refused.json()["detail"]
+
+
+def test_a_model_that_clashes_with_the_shadow_names_is_refused(duckdb_connector, tmp_path):
+    project = load_project(EXAMPLE)
+    context = {**project.user_context, "viewer__region": UserContextField(claim="r")}
+    with pytest.raises(ModelError, match="viewer__region"):
+        viewer_graph(compile_project(project.model_copy(update={"user_context": context})))
+
+    models = []
+    for model in project.semantic_models:
+        if model.name == "customers":
+            taken = RowFilter(name="by_region__viewer", filter="{region} = 'South'")
+            model = model.model_copy(update={"row_filters": [*model.row_filters, taken]})
+        models.append(model)
+    clash = compile_project(project.model_copy(update={"semantic_models": models}))
+    with pytest.raises(ModelError, match="by_region__viewer"):
+        viewer_graph(clash)
+
+    # Through the API, View as fails closed: no answer.
+    connections = ConnectionsFile(
+        data_sources={"local": DataSourceConfig(type="duckdb")}, default="local"
+    )
+    engine = Engine(clash, connections)
+    engine._connectors["local"] = duckdb_connector
+    service = SemanticService(
+        engine, audit_path=tmp_path / "audit.jsonl", admins={"lead@example.com"}
+    )
+    settings = AuthSettings(
+        dev_keys={"lead": DevKey(subject="lead@example.com", user={"region": "Midwest"})}
+    )
+    client = TestClient(
+        create_app(service, Authenticator(settings, clash.project.user_context)),
+        raise_server_exceptions=False,
+    )
+    response = _view(client, ADMIN, {"user": {"region": "Midwest"}})
+    assert response.status_code == 500
+    assert "View as is unavailable" in response.json()["detail"]

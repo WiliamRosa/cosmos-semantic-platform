@@ -100,13 +100,16 @@ def _rows_hash(columns: list[str], records: list[dict[str, Any]]) -> str:
 class EvidenceBuilder:
     """Builds envelopes for one compiled model; rule tests run once per model version."""
 
-    def __init__(self, graph: SemanticGraph) -> None:
+    def __init__(self, graph: SemanticGraph, *, served_model_hash: str | None = None) -> None:
         self.graph = graph
         self.glossary = Glossary(graph.project)
+        # A builder for a model derived from the served one (View as, DEC-109) names the
+        # served model in its envelopes.
+        self._served_model_hash = served_model_hash
 
     @cached_property
     def model_hash(self) -> str:
-        return model_hash(self.graph)
+        return self._served_model_hash or model_hash(self.graph)
 
     @cached_property
     def rule_tests(self) -> dict[tuple[str, dt.date | None], dict[str, Any]]:

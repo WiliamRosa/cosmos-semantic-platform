@@ -814,6 +814,12 @@ class Console:
 
         return viewer_service(self.service)
 
+    @cached_property
+    def _view_as_shadow_hash(self) -> str:
+        from cosmos_semantic.view_as import shadow_model_hash
+
+        return shadow_model_hash(self._view_as_service)
+
     def _seen_users(self) -> dict[str, dict[str, Any]]:
         """The latest claims of each subject in the audit log, which admins already see in
         the answers view; records produced under View as are not theirs and are skipped."""
@@ -959,6 +965,7 @@ class Console:
         from cosmos_semantic.view_as import explain_denial
 
         as_principal, marker = self._view_as(principal, target)
+        marker["shadow_model_hash"] = self._view_as_shadow_hash
         try:
             return self._view_as_service.query(request, as_principal, view_as=marker)
         except PolicyError as exc:
@@ -1004,6 +1011,8 @@ def _answer_row(record: dict[str, Any]) -> dict[str, Any]:
         "error": record.get("error"),
         "duration_ms": record.get("duration_ms"),
         "row_count": record.get("row_count"),
+        # DEC-109: produced under View as (who viewed, as what), never an ordinary answer.
+        "view_as": record.get("view_as"),
     }
 
 

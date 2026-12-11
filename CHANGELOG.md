@@ -14,7 +14,8 @@ format or the API; such changes are listed under **Changed**.
   AI agent through MCP), then see the row filters and personal-data rules that apply to them and
   run requests as they would. View as only narrows: the admin's own row filters apply as well,
   so it never shows more than the admin may see. Every answer's evidence and audit record carry
-  `view_as` (who viewed, as what) and a caveat, and such an answer does not replay. New
+  `view_as` (who viewed, as what, and the hash of the derived model) and a caveat; such an
+  answer does not replay, is marked in the Answers view and is counted apart in usage. New
   endpoints `GET /v1/console/view-as`, `POST /v1/console/view-as/policies` and
   `POST /v1/console/view-as/query`, admins only. See [View as](docs/console.md#view-as).
 - `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`

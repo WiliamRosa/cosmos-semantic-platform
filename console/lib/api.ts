@@ -258,6 +258,8 @@ export interface AnswerRow {
   error: string | null;
   duration_ms: number | null;
   row_count: number | null;
+  /** Set when the answer was produced under View as (DEC-109): not an ordinary answer. */
+  view_as?: ViewAsMarker | null;
 }
 
 export interface RuleExplained {

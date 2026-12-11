@@ -119,7 +119,10 @@ def usage_report(
         config = sources.get(source) if source else None
         cost = _cost(record, config.cost if config else None)
         principal = record.get("principal") or {}
-        who = (principal.get("subject"), principal.get("channel"))
+        # An answer produced under View as (DEC-109) is the admin's, but not as themselves:
+        # it is counted under its own channel label, never as the admin's own use.
+        channel = "view_as" if record.get("view_as") else principal.get("channel")
+        who = (principal.get("subject"), channel)
         requested = (record.get("request") or {}).get("metrics", [])
 
         _add(total, record, cost)
