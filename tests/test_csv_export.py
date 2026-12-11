@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+import cosmos_semantic.csv_export as _csv_export
 from cosmos_semantic.csv_export import (
     answer_csv,
     csv_cell,
@@ -122,3 +123,9 @@ def test_server_and_console_write_the_same_csv(node):  # noqa: F811
     assert done.returncode == 0, done.stderr
     console_text = json.loads(done.stdout)[0]
     assert to_csv([(c["name"], c["label"]) for c in columns], rows) == console_text
+
+
+def test_plain_number_exemption_is_ascii_only():
+    # JavaScript's \d is ASCII only; a non-ASCII digit after a minus is guarded, as in the console.
+    assert _csv_export._PLAIN_NUMBER.fullmatch("-12.5")
+    assert not _csv_export._PLAIN_NUMBER.fullmatch("-٣")

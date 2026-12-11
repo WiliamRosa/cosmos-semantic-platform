@@ -35,7 +35,7 @@ BOM = "﻿"
 MEDIA_TYPE = "text/csv; charset=utf-8"
 
 # A plain decimal number written as text, such as `-12.5` or `1e-7`: safe to leave as it is.
-_PLAIN_NUMBER = re.compile(r"-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
+_PLAIN_NUMBER = re.compile(r"-?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
 _NEEDS_QUOTES = re.compile(r'[",\r\n]')
 
