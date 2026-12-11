@@ -38,7 +38,32 @@ export interface RunSummary {
   data_source: string | null;
   rule_tests: { total: number; passed: number; failed: number };
   reconciliations: { pass: number; fail: number; error: number; skipped: number };
+  /** Models checked for freshness, by status (DEC-90); `mode` "fail" means stale fails the run. */
+  freshness?: { ok: number; stale: number; error: number; skipped: number; mode: FreshnessMode | null };
   duration_ms: number | null;
+}
+
+export type FreshnessMode = "fail" | "warn";
+export type FreshnessStatus = "ok" | "stale" | "error" | "skipped" | "not_checked";
+
+/** A model's freshness as `cosmos check` measured it (DEC-90). */
+export interface Freshness {
+  model: string;
+  time_dimension: string;
+  max_age: string;
+  status: FreshnessStatus;
+  as_of?: string | null;
+  /** Null when the query found no day, or `withheld` (the model's freshness depends on the user). */
+  data_through?: string | null;
+  age_days?: number | null;
+  /** When the run that measured it ran (overview rows only). */
+  at?: string | null;
+  run_id?: string | null;
+  freshness_mode?: FreshnessMode | null;
+  reason?: "row_filters_need_user" | "sensitive" | "model_error";
+  /** Admins only: the error type or why it was skipped. */
+  detail?: string;
+  withheld?: "row_filters";
 }
 
 export interface Overview {
@@ -59,6 +84,8 @@ export interface Overview {
   };
   latest_check: RunSummary | null;
   checks: RunSummary[];
+  /** The latest freshness of each model that declares it (DEC-90). */
+  freshness: Freshness[];
   usage: {
     available: boolean;
     queries_30d: number;
@@ -350,6 +377,9 @@ export interface Run {
     failures: { rule: string; test: number; version: string | null; detail: string }[];
   };
   reconciliations: Reconciliation[];
+  /** DEC-90: each declared model's freshness, and whether stale data fails the run. */
+  freshness?: Freshness[];
+  freshness_mode?: FreshnessMode;
 }
 
 export interface Member {
@@ -551,6 +581,16 @@ export const endpoints = {
   reconcile: (id: string) =>
     api<Record<string, unknown>>(`/v1/reconcile/${encodeURIComponent(id)}`, { method: "POST" }),
   usage: () => api<Record<string, unknown> & { available: boolean }>("/v1/console/usage"),
+  /** Create my model (DEC-108), admins only: the tables of the server's own connection. */
+  draftCatalog: (params: { data_source?: string; schema?: string } = {}) =>
+    api<DraftCatalog>(`/v1/console/model-drafts/catalog${query(params)}`),
+  /** A draft of the chosen tables, validated; the server writes nothing. */
+  draftModel: (request: DraftRequest) =>
+    api<ModelDraft>("/v1/console/model-drafts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    }),
   // The query explorer uses the public API, with the same credential, row filters and audit.
   members: () => api<Members>("/v1/members"),
   dimensionValues: (name: string) =>
@@ -754,4 +794,56 @@ export interface ChangeResult {
     caveats: string[];
     [key: string]: unknown;
   };
+}
+
+/** `GET /v1/console/model-drafts/catalog` (DEC-108): table names and column counts only. */
+export interface DraftCatalog {
+  data_sources: { name: string; type: string; default: boolean }[];
+  data_source: string;
+  schemas: string[];
+  schema: string;
+  tables: { name: string; columns: number; key: boolean }[];
+  truncated: boolean;
+  limits: { max_tables: number };
+}
+
+/** The body of `POST /v1/console/model-drafts`. */
+export interface DraftRequest {
+  tables: string[];
+  data_source?: string;
+  schema?: string;
+}
+
+/** One issue of `cosmos validate`. */
+export interface ValidationIssue {
+  severity: "error" | "warning";
+  member: string;
+  message: string;
+}
+
+/** The response of `POST /v1/console/model-drafts`: the file, its bootstrap report and validation. */
+export interface ModelDraft {
+  data_source: string;
+  schema: string;
+  tables: string[];
+  file_name: string;
+  generated_at: string;
+  yaml: string;
+  report: {
+    tables: { table: string; columns: number; model: string }[];
+    keys: { table: string; column: string; entity: string; source: string }[];
+    relationships: { from: string; to: string; entity: string; rows: number; non_null: number; orphans: number }[];
+    sensitivity: { column: string; suggested: string }[];
+    warnings: string[];
+    seconds: number;
+  };
+  validation: {
+    ok: boolean;
+    models: number | null;
+    measures: number | null;
+    metrics: number | null;
+    issues: ValidationIssue[];
+  };
+  /** Always false: a draft is never live until it is published through review. */
+  written: false;
 }

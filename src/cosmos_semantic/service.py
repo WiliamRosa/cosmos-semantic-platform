@@ -42,6 +42,7 @@ from cosmos_semantic.errors import (
 )
 from cosmos_semantic.evidence import (
     EvidenceBuilder,
+    EvidenceSigner,
     change_evidence,
     merge_row_filters,
     new_query_id,
@@ -657,6 +658,9 @@ class SemanticService:
         self.engine = engine
         self.catalog = Catalog(engine.graph)
         self.evidence = EvidenceBuilder(engine.graph)
+        # Signs each `query` envelope when COSMOS_EVIDENCE_SIGNING_KEY is set (DEC-101); an
+        # unusable key is a ModelError here, at startup, that does not show it.
+        self.signer = EvidenceSigner.from_env()
         # Rule tests and check runs (COSMOS_RUNS_LOG).
         self.health = Health(engine.graph, runs_path=runs_path)
         # Declared reconciliation cases (COSMOS_CHECK_CASES, DEC-45).
@@ -739,6 +743,8 @@ class SemanticService:
             evidence=evidence,
             ms=time.perf_counter() - started,
         )
+        if self.signer is not None:
+            evidence = self.signer.sign(evidence)
         return {
             "columns": [
                 {"name": c.name, "kind": c.kind, "member": c.member} for c in compiled.columns

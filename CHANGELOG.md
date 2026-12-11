@@ -9,6 +9,102 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub` checks a CSV
+  answer, such as the console's **Download CSV**, against its signed evidence (DEC-115, after
+  DEC-101): it checks the signature, reads the CSV back to the values the server hashed (byte
+  order mark, RFC 4180, member or column names in the header, the formula guard taken off, each
+  column read as the types its cells allow, its declared type first) and recomputes
+  `result_hash`. An edited cell, another header or an extra row fails (exit 1); a CSV with fewer
+  rows than signed, such as one cut at the row limit, is not verified (exit 3); and so is a
+  mismatch the CSV cannot settle, with the column and the reason named: empty cells that may be
+  a NaN or an infinity (which the server hashes, as the docs now state for JSON too), empty
+  cells that may be null or empty text, quoted text that may or may not carry the guard, and
+  integers of 2^53 or more that the browser rounds, and a `0` that may be a -0.0. Only the
+  spellings the console (and the server's CSV, DEC-113) writes are read as numbers and booleans;
+  a cell over 64 characters is read as text only, and the combinations tried are bounded (most
+  likely first, at most 1,024 and 20 million cells hashed), the rest making a mismatch exit 3.
+  The docs state that exit 3 can hide an edit, and what a match does not prove.
+
+- `POST /v1/query` answers as CSV with `Accept: text/csv` (DEC-113), for Excel and Power Query:
+  UTF-8 with a byte order mark, RFC 4180 quoting and the formula guard of the console's CSV
+  download (DEC-94), now also on the server in `cosmos_semantic.csv_export`, with a test that
+  runs both implementations on the same rows. The evidence comes in the headers
+  `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and `X-Cosmos-Result-Hash`, plus
+  `X-Cosmos-Truncated: true` when the row limit cut the answer. The values come from the same
+  call as the JSON answer, so row filters and personal-data rules apply unchanged. JSON stays
+  the default, and errors stay JSON. The quickstart has a Power Query example.
+- Stale data in `cosmos check` and on the console Checks page (DEC-90). With a data source,
+  `cosmos check` checks each model that declares `freshness` with the query an answer's evidence
+  already runs (DEC-64): it prints and records `data_through`, its age and whether it is stale.
+  A stale model, or one whose freshness cannot be checked, fails the check; `--freshness warn`
+  only reports it, `--freshness off` skips it, and `--freshness fail|warn` alone opens the data
+  source for freshness only. `--github` annotates a stale model on its time dimension. A model
+  whose row filters need a user attribute is skipped. `GET /v1/console/overview` adds
+  `freshness`, the latest measurement per model, and each run summary counts them; the Checks
+  page lists them next to the reconciliations, and withholds the day of a model whose freshness
+  depends on the user. See [Stale data](docs/ci.md#stale-data).
+  **This changes existing CI jobs:** a `cosmos check --cases` or `--run-questions` job against
+  a data source now measures freshness and, by default, fails on stale data; add
+  `--freshness warn` or `--freshness off` to keep the previous exit code. Under `fail`, a model
+  with no row left after its row filters counts as `error` and fails the run too. A personal
+  or sensitive time dimension is skipped (`reason: sensitive`), and a model refused for another
+  reason, such as a row filter on an undeclared `$user` field, is an error
+  (`reason: model_error`). Only console admins see a freshness entry's `detail`.
+- `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`
+  business rule (DEC-93, first slice); until now they were refused as "not exported yet". The
+  filter carries the rule's **current version**, expanded through its `applies_to` binding, with
+  each input and the whole rule in parentheses: in Cube over the cube's columns, in dbt with each
+  input as the `Dimension()` it is bound to (a time input as `.grain('day')`, only where every
+  use is `>=` or `<` against a date at midnight, which MetricFlow's day truncation cannot
+  change). The Cube export also writes each such rule as a segment of the metric's cube, which
+  `cosmos import cube` reads back as the rule; segments of the same name and SQL on several
+  cubes now import as one rule with a binding per cube. A warning names each exported rule and
+  says its `history` is not carried (Cube and MetricFlow apply the current version to every
+  date, Cosmos the one in effect on `rules_as_of`), that its PostgreSQL-syntax logic is passed
+  to the database as written, when it reads the clock, that it follows the database's, and,
+  when its current version starts after today, that today's Cosmos answers still use the
+  earlier version. `classification` and `derived` rules, and in dbt inputs bound to a column
+  that is not a dimension or logic that reads a column directly, stay refused. Round trips of the example's `active_customer` and two rules on
+  `orders` return the original's numbers. See
+  [Exporting Cube](docs/interoperability.md#exporting-cube) and
+  [Exporting dbt](docs/interoperability.md#exporting-dbt).
+- Row filters that reach only part of an answer are reported (DEC-100). In a request over
+  several facts, such as `smb_revenue` (whose filter joins `customers`) with `paid_value`, the
+  `customers.by_region` filter restricts the orders part and not the payments part. The
+  evidence now carries `policies.row_filters_partially_applied`: each row filter the query
+  applies to the facts of some requested metrics and not others, with `model`, `name`,
+  `user_fields` (as `policies.row_filters` already shows them), `metrics_not_restricted` and
+  `models_not_restricted`, and a `row_filter_partially_applied:` caveat. A derived metric over
+  two models is listed when the filter reaches only one. Reach is decided per aggregation CTE,
+  not per model: with `smb_revenue`, `revenue_prev_month` (an earlier-month CTE) and
+  `active_customers_30d` (a facts CTE) are listed, while plain `revenue` is not. It is read
+  from the planner's per-CTE trace and the compiled SQL; a metric whose CTEs cannot be
+  identified is listed. Numbers, SQL and `sql_hash` are unchanged. See `docs/architecture.md`.
+- Console: **Create my model**, first slice (DEC-108, ADR 0018 phase 2). Admins choose
+  tables of a data source the server is already connected to; the server drafts a model with
+  `cosmos bootstrap`, checks it with `cosmos validate`, and the page shows the result (keys,
+  joins, personal data to review) and offers it as a versioned file to download. The draft is
+  written nowhere, so it is never live until it is published through review. New endpoints
+  `GET /v1/console/model-drafts/catalog` (table names and column counts only) and
+  `POST /v1/console/model-drafts`, admins only, one draft at a time, at most 30 tables; no
+  credential is typed or shown and no column value is returned. Publishing as a pull request,
+  the model map preview, the names and descriptions form and the Power BI, dbt and Databricks
+  imports come in later slices. See [Create my model](docs/console.md#create-my-model).
+- Signed evidence (DEC-101, first slice). With `COSMOS_EVIDENCE_SIGNING_KEY` set to an Ed25519
+  private key in PEM, every `query` answer's evidence carries `signature` (`alg`, `key_id`,
+  `value`) over the canonical JSON of the envelope, `result.hash` included. `key_id` is
+  `COSMOS_EVIDENCE_KEY_ID`, or `ed25519:` and the first 16 hex digits of the SHA-256 of the raw
+  public key. New command `cosmos verify answer.json --public-key key.pub` checks the signature
+  offline and recomputes the result hash from the rows, with no data source; it reads an API,
+  MCP or `cosmos query --json` answer, or the console's evidence download (whose missing rows it
+  reports). Exit code 0 valid, 1 invalid or unsigned, 2 unreadable, 3 signature valid but
+  rows NOT verified (none, or not all of them, in the file; or a mismatch on rows with nulls,
+  which may stand for a NaN or infinity JSON cannot carry). The public key must be obtained
+  out of band: `verify` does not compare it with `key_id`. The key comes from the
+  environment only and is never logged, returned or shown in an error; an unusable key stops
+  the server at startup. Without the variable, answers are unchanged. Signing uses
+  `cryptography`, which the `server` extra already installs. See
+  [Signed evidence](docs/architecture.md#signed-evidence).
 - Console: "Why this number?" on the query explorer (DEC-106). Under an answer, the evidence
   envelope the page already received is drawn as a chain: metric, measures, tables, business
   rules with the version used, the row filters that restricted it (the caller's own, with their

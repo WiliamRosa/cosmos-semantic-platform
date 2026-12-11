@@ -8,18 +8,28 @@ envelope reports rule test results and caveats instead of claiming more than it 
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import decimal
 import hashlib
+import io
+import itertools
 import json
 import math
+import os
+import re
 import uuid
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from fractions import Fraction
 from functools import cached_property
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 import pyarrow as pa
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import ParseError, TokenError
 
 from cosmos_semantic.compiler import Issue, SemanticGraph
 from cosmos_semantic.errors import QueryError
@@ -81,9 +91,14 @@ def _canonical(value: Any) -> Any:
 
 def result_hash(table: pa.Table) -> str:
     """Order-independent hash of a result, stable across drivers of the same database."""
-    rows = [[_canonical(row[name]) for name in table.column_names] for row in table.to_pylist()]
+    return _rows_hash(table.column_names, table.to_pylist())
+
+
+def _rows_hash(columns: list[str], records: list[dict[str, Any]]) -> str:
+    """The hash of rows given as dicts: also how `cosmos verify` recomputes it (DEC-101)."""
+    rows = [[_canonical(row[name]) for name in columns] for row in records]
     rows.sort(key=lambda r: json.dumps(r, default=str))
-    return _sha256(json.dumps({"columns": table.column_names, "rows": rows}, default=str))
+    return _sha256(json.dumps({"columns": columns, "rows": rows}, default=str))
 
 
 class EvidenceBuilder:
@@ -256,6 +271,15 @@ class EvidenceBuilder:
                 # Row filters the caller's claims activate that this query does not touch
                 # (DEC-83): they do not restrict the numbers.
                 "row_filters_not_applied": row_filters_not_applied(g, principal, trace.row_filters),
+                # Row filters this query applies to the facts of some requested metrics and
+                # not to others (DEC-100): they restrict only part of the answer.
+                "row_filters_partially_applied": row_filters_partially_applied(
+                    g,
+                    {name: self._leaf_measures(name) for name in request.metrics},
+                    trace.row_filters,
+                    compiled.sql,
+                    compiled.dialect,
+                ),
                 "sensitive_data_blocked_for_agents": principal.is_agent,
             },
             "lineage": {
@@ -277,6 +301,17 @@ class EvidenceBuilder:
                 "does not restrict this answer, because the query does not read "
                 f"`{item['model']}` (a row filter applies only where its model takes part). "
                 f"Group or filter by a dimension of `{item['model']}` to apply it."
+            )
+        for item in envelope["policies"]["row_filters_partially_applied"]:
+            metrics = ", ".join(f"`{m}`" for m in item["metrics_not_restricted"])
+            models = ", ".join(f"`{m}`" for m in item["models_not_restricted"])
+            caveats.append(
+                f"row_filter_partially_applied: the row filter `{item['model']}.{item['name']}` "
+                f"restricts only part of this answer: it does not restrict {metrics}, whose "
+                f"facts of {models} are aggregated in this query without joining "
+                f"`{item['model']}` (a row filter applies only where its model takes part, in "
+                "each part of the query). A row filter declared on the fact model itself "
+                "applies to every part of it."
             )
         if freshness:
             # Only when a model the answer reads declares `freshness` (DEC-64), so the other
@@ -714,6 +749,120 @@ def row_filters_not_applied(
     return out
 
 
+def row_filters_partially_applied(
+    graph: SemanticGraph,
+    leaves: dict[str, set[str]],
+    applied: list[dict[str, Any]],
+    sql: str,
+    dialect: str,
+) -> list[dict[str, Any]]:
+    """The row filters a query applies to the facts of some requested metrics and not to
+    others (DEC-100): ``{"model", "name", "user_fields", "metrics_not_restricted",
+    "models_not_restricted"}``, in the order of ``policies.row_filters``.
+
+    Reach is decided per aggregation CTE, not per model: the planner builds several CTEs of
+    one model (the aggregate, earlier periods, look-backs, period starts, the facts of a
+    distinct window), each with its own joins, and the trace's ``applied_in`` names the CTEs
+    a filter restricted. A metric is not restricted when any aggregation CTE it reads, read
+    from the compiled SQL, was built without the filter, so a derived metric over two models
+    is listed when the filter reaches only one of them. A filter applied only in a bridge
+    does not count as reaching its CTE, as the bridge is left-joined to the facts: the
+    metrics reading that CTE are listed. When the CTEs of a metric
+    cannot be identified, every aggregation CTE of its models counts, and when the SQL cannot
+    be read at all the metric is listed: the answer never claims a restriction it cannot
+    show. ``user_fields`` are the values ``policies.row_filters`` already shows the caller;
+    nothing else is named."""
+    owners = {name: {graph.measure_owner[m] for m in measures} for name, measures in leaves.items()}
+    sources = _metric_sources(graph, owners, sql, dialect)
+    used: set[str] = set().union(*(s for s in sources.values() if s is not None))
+    # Unreadable SQL: the CTEs the trace names for the metrics' models stand for the answer.
+    unknown = set().union(*(owners[n] for n, s in sources.items() if s is None))
+    used |= {
+        cte
+        for item in applied
+        if _cte_model(graph, cte := item["applied_in"].lower().split(" bridge via ")[0]) in unknown
+    }
+    out = []
+    for item in merge_row_filters(applied):
+        labels = {label.lower() for label in item["applied_in"]}
+        reached = {label for label in labels if " bridge via " not in label} & used
+        bridged = {label.split(" bridge via ")[0] for label in labels} & used
+        if not reached and not bridged:
+            continue
+        missed = [name for name, ctes in sources.items() if ctes is None or not ctes <= reached]
+        if not missed:
+            continue
+        models: set[str] = set()
+        for name in missed:
+            ctes = sources[name]
+            if ctes is None:
+                models |= owners[name]
+            else:
+                models |= {m for c in ctes - reached if (m := _cte_model(graph, c)) is not None}
+        out.append(
+            {
+                "model": item["model"],
+                "name": item["name"],
+                "user_fields": item["user_fields"],
+                "metrics_not_restricted": missed,
+                "models_not_restricted": sorted(models),
+            }
+        )
+    return out
+
+
+def _metric_sources(
+    graph: SemanticGraph, owners: dict[str, set[str]], sql: str, dialect: str
+) -> dict[str, set[str] | None]:
+    """The aggregation CTEs (lower-cased) each requested metric reads in the compiled SQL
+    (DEC-100), following the window and running-total CTEs down to the aggregates they read;
+    None for every metric when the SQL cannot be parsed."""
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect)
+    except (ParseError, TokenError):
+        return dict.fromkeys(owners)
+    ctes = {cte.alias_or_name.lower(): cte.this for cte in tree.find_all(exp.CTE)}
+    aggregates = {name for name in ctes if _cte_model(graph, name) is not None}
+
+    def reads(name: str, seen: frozenset[str]) -> set[str]:
+        if name in aggregates:
+            return {name}
+        out: set[str] = set()
+        for table in ctes[name].find_all(exp.Table):
+            ref = table.name.lower()
+            if not table.db and ref in ctes and ref not in seen:
+                out |= reads(ref, seen | {ref})
+        return out
+
+    projections = {
+        p.alias_or_name.lower(): p for p in (tree.selects if isinstance(tree, exp.Select) else [])
+    }
+    sources: dict[str, set[str] | None] = {}
+    for name, models in owners.items():
+        projection = projections.get(name.lower())
+        tables = {c.table.lower() for c in projection.find_all(exp.Column)} if projection else set()
+        if tables and tables <= set(ctes):
+            sources[name] = set().union(*(reads(t, frozenset({t})) for t in tables))
+        else:
+            # Not identified: every aggregation CTE of the metric's models.
+            sources[name] = {c for c in aggregates if _cte_model(graph, c) in models}
+    return sources
+
+
+def _cte_model(graph: SemanticGraph, label: str) -> str | None:
+    """The model whose facts a planner CTE aggregates, from its name (DEC-100): an aggregate
+    ``<model>_agg[_...]`` or the facts of a measure ``<measure>_facts[_...]``; None for the
+    other CTEs (windows, running totals, dimensions)."""
+    cte = label.lower()
+    for model in sorted(graph.models, key=len, reverse=True):
+        if cte == f"{model}_agg" or cte.startswith(f"{model}_agg_"):
+            return model
+    for measure in sorted(graph.measure_owner, key=len, reverse=True):
+        if cte == f"{measure}_facts" or cte.startswith(f"{measure}_facts_"):
+            return graph.measure_owner[measure]
+    return None
+
+
 def row_filter_gaps(graph: SemanticGraph) -> list[Issue]:
     """Warnings for `cosmos validate` (DEC-83): a model with measures joins a model with row
     filters, and no row filter of its own brings that model into its queries. A query on it
@@ -770,3 +919,514 @@ def _joined_by_own_filters(graph: SemanticGraph, base: str) -> set[str]:
 
 def new_query_id() -> str:
     return f"q_{uuid.uuid4().hex[:20]}"
+
+
+# -- signed evidence (DEC-101) -----------------------------------------------------------------
+#
+# With an Ed25519 private key in COSMOS_EVIDENCE_SIGNING_KEY, every `query` envelope carries
+# `signature: {alg, key_id, value}` over its canonical JSON (the envelope without `signature`),
+# so an exported answer can be checked offline with `cosmos verify`. The key is read from the
+# environment only and is never logged or returned; an unusable key fails at startup without
+# being shown. Without the variable, answers are unchanged byte for byte.
+
+SIGNING_KEY_ENV = "COSMOS_EVIDENCE_SIGNING_KEY"
+SIGNING_KEY_ID_ENV = "COSMOS_EVIDENCE_KEY_ID"
+SIGNATURE_ALG = "Ed25519"
+CRYPTOGRAPHY_MISSING = (
+    "signed evidence needs the `cryptography` package; install the `server` extra "
+    "(pip install 'cosmos-semantic[server]')"
+)
+# An ISO date or timestamp, as a JSON answer writes the dates and timestamps of its rows.
+_ISO_DATETIME_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)?"
+)
+# Integral floats below this size are written as integers in the canonical JSON, as JavaScript
+# writes them, so an envelope saved by the console verifies like the one the API returned.
+_MAX_EXACT_INTEGER = 2**53
+
+
+class SignatureError(Exception):
+    """The signature cannot be checked: no `cryptography`, an unusable public key, or no
+    signature in the envelope. Never carries key material."""
+
+
+def json_ready(value: Any) -> Any:
+    """``value`` as plain JSON types, as the API and MCP send it: dates as ISO text, decimals as
+    floats, non-finite floats as null, bytes as hex, anything else as text."""
+    if value is None or isinstance(value, bool | int | str):
+        return value
+    if isinstance(value, dict):
+        return {str(k): json_ready(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [json_ready(v) for v in value]
+    if isinstance(value, decimal.Decimal):
+        value = float(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dt.date | dt.time):
+        return value.isoformat()
+    if isinstance(value, bytes):
+        return value.hex()
+    return str(value)
+
+
+def _canonical_numbers(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _canonical_numbers(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canonical_numbers(v) for v in value]
+    if isinstance(value, float) and value.is_integer() and abs(value) < _MAX_EXACT_INTEGER:
+        return int(value)
+    return value
+
+
+def canonical_json(envelope: dict[str, Any]) -> bytes:
+    """The bytes an evidence signature covers: the envelope without its top-level `signature`,
+    as JSON with keys sorted, no whitespace, non-ASCII characters as UTF-8 (not escaped), and
+    integral floats below 2**53 written as integers (1.0 as 1)."""
+    body = {k: v for k, v in envelope.items() if k != "signature"}
+    text = json.dumps(
+        _canonical_numbers(json_ready(body)),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    return text.encode("utf-8")
+
+
+def _ed25519() -> Any:
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+    except ImportError:
+        raise SignatureError(CRYPTOGRAPHY_MISSING) from None
+    return ed25519
+
+
+def public_key_id(public_key: Any) -> str:
+    """The default `key_id`: `ed25519:` and the first 16 hex digits of the SHA-256 of the raw
+    32-byte public key."""
+    from cryptography.hazmat.primitives import serialization
+
+    raw = public_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return f"ed25519:{hashlib.sha256(raw).hexdigest()[:16]}"
+
+
+def _pem(text: str) -> bytes:
+    text = text.strip()
+    if "\\n" in text and "\n" not in text:
+        # A PEM written on one line of an environment file, with `\n` escapes.
+        text = text.replace("\\n", "\n")
+    return text.encode("utf-8")
+
+
+class EvidenceSigner:
+    """Signs evidence envelopes with an Ed25519 private key."""
+
+    def __init__(self, private_key: Any, key_id: str | None = None) -> None:
+        self._private_key = private_key
+        self.key_id = key_id or public_key_id(private_key.public_key())
+
+    def __repr__(self) -> str:
+        return f"EvidenceSigner(key_id={self.key_id!r})"
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> EvidenceSigner | None:
+        """The signer of ``COSMOS_EVIDENCE_SIGNING_KEY`` (an unencrypted Ed25519 private key in
+        PEM), with ``COSMOS_EVIDENCE_KEY_ID`` as its `key_id` when set; None without the key.
+        An unusable key is a ModelError that never shows the value."""
+        from cosmos_semantic.errors import ModelError
+
+        env = os.environ if environ is None else environ
+        raw = env.get(SIGNING_KEY_ENV) or ""
+        if not raw.strip():
+            return None
+        try:
+            ed25519 = _ed25519()
+        except SignatureError:
+            raise ModelError(f"{SIGNING_KEY_ENV} is set, but {CRYPTOGRAPHY_MISSING}") from None
+        from cryptography.hazmat.primitives import serialization
+
+        try:
+            key = serialization.load_pem_private_key(_pem(raw), password=None)
+        except Exception:  # noqa: BLE001 - a parse error is never shown, it may quote the key
+            key = None
+        if not isinstance(key, ed25519.Ed25519PrivateKey):
+            raise ModelError(
+                f"{SIGNING_KEY_ENV} is not an unencrypted Ed25519 private key in PEM "
+                "(BEGIN PRIVATE KEY); its value is not shown. Generate one with "
+                "`openssl genpkey -algorithm ed25519 -out key.pem`"
+            )
+        return cls(key, (env.get(SIGNING_KEY_ID_ENV) or "").strip() or None)
+
+    def sign(self, envelope: dict[str, Any]) -> dict[str, Any]:
+        """The envelope as plain JSON types, with its `signature`."""
+        import base64
+
+        signed = json_ready({k: v for k, v in envelope.items() if k != "signature"})
+        value = self._private_key.sign(canonical_json(signed))
+        signed["signature"] = {
+            "alg": SIGNATURE_ALG,
+            "key_id": self.key_id,
+            "value": base64.b64encode(value).decode("ascii"),
+        }
+        return signed
+
+
+def load_public_key(pem: bytes) -> Any:
+    """An Ed25519 public key from PEM (BEGIN PUBLIC KEY); SignatureError otherwise."""
+    ed25519 = _ed25519()
+    from cryptography.hazmat.primitives import serialization
+
+    try:
+        key = serialization.load_pem_public_key(pem)
+    except Exception:  # noqa: BLE001
+        key = None
+    if not isinstance(key, ed25519.Ed25519PublicKey):
+        raise SignatureError(
+            "the public key is not an Ed25519 public key in PEM (BEGIN PUBLIC KEY); derive it "
+            "from the private key with `openssl pkey -in key.pem -pubout -out key.pub`"
+        )
+    return key
+
+
+def signature_valid(envelope: dict[str, Any], public_key: Any) -> bool:
+    """Whether the envelope's `signature` was made with the private key of ``public_key`` over
+    its canonical JSON. SignatureError when the envelope carries no Ed25519 signature."""
+    import base64
+    import binascii
+
+    from cryptography.exceptions import InvalidSignature
+
+    signature = envelope.get("signature")
+    if not isinstance(signature, dict) or "value" not in signature:
+        raise SignatureError("the evidence is not signed (it has no `signature`)")
+    if signature.get("alg") != SIGNATURE_ALG:
+        raise SignatureError(f"unsupported signature algorithm {signature.get('alg')!r}")
+    try:
+        value = base64.b64decode(str(signature["value"]), validate=True)
+        public_key.verify(value, canonical_json(envelope))
+    except (InvalidSignature, binascii.Error, ValueError, TypeError):
+        return False
+    return True
+
+
+def _decode_cell(value: Any, parse_dates: bool) -> Any:
+    if parse_dates and isinstance(value, str) and _ISO_DATETIME_RE.fullmatch(value):
+        try:
+            return dt.datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    return value
+
+
+def rows_match_result_hash(evidence: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    """Whether the JSON ``rows`` of an answer hash to its evidence's `result.hash`, computed as
+    `result_hash` computes it. JSON writes dates and timestamps as text, so the rows are read
+    three ways: ISO text as timestamps in the columns of time dimensions, in every column, and
+    as it is; a match on any of them counts, each being a reading of the same rows."""
+    result = evidence.get("result") or {}
+    columns, expected = result.get("columns"), result.get("hash")
+    if not isinstance(columns, list) or not isinstance(expected, str):
+        return False
+    if not all(isinstance(c, str) for c in columns):
+        return False
+    # Each row must have exactly the signed columns: an extra or missing field is a change.
+    if not all(isinstance(row, dict) and set(row) == set(columns) for row in rows):
+        return False
+    times = {d.get("column") for d in evidence.get("dimensions") or [] if d.get("type") == "time"}
+    readings = ({c for c in columns if c in times}, set(columns), set())
+    try:
+        for parsed in readings:
+            decoded = [{c: _decode_cell(row[c], c in parsed) for c in columns} for row in rows]
+            if _rows_hash(columns, decoded) == expected:
+                return True
+    except (KeyError, TypeError, AttributeError):
+        return False
+    return False
+
+
+# -- CSV answers (DEC-115) -----------------------------------------------------------------
+# `cosmos verify answer.csv --evidence answer-evidence.json` recomputes `result.hash` from the
+# CSV the console's "Download CSV" writes (DEC-94, `console/lib/download.ts`): UTF-8 with a
+# byte order mark, RFC 4180 fields, a header of the column labels (the requested member, such
+# as `orders.status`), null as an empty cell, and a single quote before any text that starts
+# with `=`, `+`, `-`, `@`, a tab, CR or LF and is not a plain number (the formula guard). The
+# rows went through JSON first, so a CSV cell is the text of a JSON value. A cell's type is not
+# in the file, and the evidence records only the type of each dimension (a metric is a
+# number), so each column is read in the ways its cells allow, the declared type first, and a
+# match on any combination counts, as `rows_match_result_hash` does for JSON.
+
+CSV_BOM = "﻿"
+# `neutralizeFormula` in console/lib/download.ts: a text it prefixes with a single quote.
+_FORMULA_START = re.compile(r"[=+\-@\t\r\n]")
+# Written without nested quantifiers that can match the same digits two ways, so a long cell
+# cannot make the match quadratic (the same language as the console's `PLAIN_NUMBER`).
+_PLAIN_NUMBER = re.compile(r"-?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?", re.ASCII)
+# Numbers and booleans exactly as JavaScript's `String()` writes them, as the console does
+# (and the server's CSV, DEC-113): `-12`, `0.5`, `1e-7`, `1.5e+21`, `true`, `false`.
+_INT_TEXT = re.compile(r"-?(0|[1-9]\d*)", re.ASCII)
+_FLOAT_TEXT = re.compile(r"-?(0|[1-9]\d*)(\.\d+)?(e[+-][1-9]\d*)?", re.ASCII)
+_BOOL_TEXT = {"true": 1, "false": 0}  # `_canonical` hashes a boolean as 1 or 0
+# A cell longer than this is read as text only: no number, date or boolean is that long, and
+# parsing a huge cell as a number would cost time (or fail, past Python's int digit limit).
+MAX_TYPED_CELL = 64
+# The most combinations of column readings tried, and the most cells hashed over all of them,
+# before the rows are reported as not verified (exit 3): a bound on the time `verify` takes.
+MAX_CSV_READINGS = 1024
+MAX_CSV_CELL_WORK = 20_000_000
+
+
+def formula_guarded(text: str) -> bool:
+    """Whether the console's CSV writes ``text`` with a leading single quote: it starts with a
+    character a spreadsheet would run as a formula and is not a plain number."""
+    return bool(_FORMULA_START.match(text)) and not _PLAIN_NUMBER.fullmatch(text)
+
+
+def unguard_formula(cell: str) -> str:
+    """A CSV text cell with the formula guard taken off: the leading quote of a guarded text."""
+    if cell.startswith("'") and formula_guarded(cell[1:]):
+        return cell[1:]
+    return cell
+
+
+def read_csv_answer(text: str) -> tuple[list[str], list[list[str]]]:
+    """The header and the rows of an answer CSV (RFC 4180, an optional byte order mark).
+    ValueError when the text is not a CSV with a header."""
+    if text.startswith(CSV_BOM):
+        text = text[len(CSV_BOM) :]
+    try:
+        records = list(csv.reader(io.StringIO(text, newline=""), strict=True))
+    except csv.Error as exc:
+        raise ValueError(f"not a valid CSV: {exc}") from None
+    if not records or not records[0]:
+        raise ValueError("the CSV has no header")
+    return records[0], records[1:]
+
+
+@dataclass(frozen=True)
+class CsvCheck:
+    """The outcome of checking CSV rows against a signed `result.hash`.
+
+    ``status`` is ``match``; ``changed`` (the header, a row or a value differs, exit 1);
+    ``truncated`` (fewer rows than the signed `row_count`, exit 3); or ``unverifiable`` (no
+    reading matches, but the CSV lost information the server hashed, so a change cannot be
+    told apart, exit 3). ``detail`` says why, in a sentence fragment."""
+
+    status: str
+    detail: str
+    rows: int
+
+
+def _texts(cells: list[str], guard: bool, empty: Any) -> list[Any]:
+    return [empty if c == "" else unguard_formula(c) if guard else c for c in cells]
+
+
+def _parsed(cells: list[str], parse: Callable[[str], Any]) -> list[Any] | None:
+    out = []
+    for cell in cells:
+        if cell == "":
+            out.append(None)
+            continue
+        value = parse(cell)
+        if value is None:
+            return None
+        out.append(value)
+    return out
+
+
+def _int(cell: str) -> int | None:
+    if len(cell) > MAX_TYPED_CELL or not _INT_TEXT.fullmatch(cell):
+        return None
+    return int(cell)
+
+
+def _float(cell: str) -> float | None:
+    if len(cell) > MAX_TYPED_CELL or not _FLOAT_TEXT.fullmatch(cell):
+        return None
+    return float(cell)
+
+
+def _negative_zero(cell: str) -> float | None:
+    """A float with `0` read as -0.0: JavaScript writes -0 as `0`, while the hash keeps it."""
+    value = _float(cell)
+    return -0.0 if value == 0 else value
+
+
+def _bool(cell: str) -> int | None:
+    return _BOOL_TEXT.get(cell)
+
+
+def _time(cell: str) -> dt.datetime | None:
+    if len(cell) > MAX_TYPED_CELL or not cell.isascii():
+        return None
+    value = _decode_cell(cell, True)
+    return value if isinstance(value, dt.datetime) else None
+
+
+def _csv_readings(kind: str, cells: list[str]) -> list[list[Any]]:
+    """The ways one column's cells can be read back to the values the server hashed, the most
+    likely first for the column's declared ``kind`` (a dimension type, or ``metric``)."""
+    numbers = [_parsed(cells, _int), _parsed(cells, _float)]
+    if "0" in cells:
+        numbers.append(_parsed(cells, _negative_zero))
+    texts: list[list[Any]] = []
+    if kind != "metric":  # a metric is always a number
+        guards = (True, False) if any(unguard_formula(c) != c for c in cells) else (True,)
+        empties = (None, "") if "" in cells else (None,)
+        texts = [_texts(cells, g, e) for g in guards for e in empties]
+    times, bools = [_parsed(cells, _time)], [_parsed(cells, _bool)]
+    order = {
+        "metric": numbers,
+        "number": numbers + texts,
+        "time": times + texts + numbers,
+        "boolean": bools + numbers + texts,
+    }.get(kind, texts + numbers + times + bools)
+    return [reading for reading in order if reading is not None]
+
+
+def _hash_columns(columns: list[str], values: tuple[list[Any], ...]) -> str:
+    """`_rows_hash` of rows given column by column, already canonical."""
+    rows = [list(row) for row in zip(*values, strict=True)] if values else []
+    rows.sort(key=lambda r: json.dumps(r, default=str))
+    return _sha256(json.dumps({"columns": columns, "rows": rows}, default=str))
+
+
+def _ranked(sizes: list[int]) -> Iterator[tuple[int, ...]]:
+    """Every combination of one reading index per column, by the sum of the indexes: the
+    combinations of the most likely readings (index 0 is the declared type's) first."""
+
+    if 0 in sizes:  # a column no reading fits: no combination
+        return
+    # The most the columns from i on can add, so a branch that cannot reach the sum stops.
+    room = [sum(size - 1 for size in sizes[i:]) for i in range(len(sizes) + 1)]
+
+    def spread(i: int, left: int) -> Iterator[tuple[int, ...]]:
+        if left > room[i]:
+            return
+        if i == len(sizes):
+            yield ()
+            return
+        for k in range(min(left, sizes[i] - 1) + 1):
+            for rest in spread(i + 1, left - k):
+                yield (k, *rest)
+
+    for total in range(room[0] + 1):
+        yield from spread(0, total)
+
+
+def csv_rows_match_result_hash(
+    evidence: dict[str, Any], header: list[str], rows: list[list[str]]
+) -> CsvCheck:
+    """Whether the rows of an answer CSV hash to the evidence's `result.hash`, as
+    `result_hash` computes it (see the comment above `CSV_BOM`)."""
+    result = evidence.get("result") or {}
+    columns, expected = result.get("columns"), result.get("hash")
+    row_count = result.get("row_count")
+    if (
+        not isinstance(columns, list)
+        or not all(isinstance(c, str) for c in columns)
+        or not isinstance(expected, str)
+    ):
+        return CsvCheck("changed", "the evidence has no signed result columns and hash", 0)
+    dimensions = [d for d in evidence.get("dimensions") or [] if isinstance(d, dict)]
+    labels = {c: c for c in columns}
+    for dim in dimensions:
+        if dim.get("column") in labels and isinstance(dim.get("member"), str):
+            labels.setdefault(dim["member"], dim["column"])
+    named = [labels.get(unguard_formula(h)) for h in header]
+    if None in named or sorted(named) != sorted(columns):  # type: ignore[type-var]
+        return CsvCheck(
+            "changed",
+            f"the header names {len(header)} columns that are not the signed "
+            f"{len(columns)} result columns ({', '.join(columns)})",
+            len(rows),
+        )
+    width = len(header)
+    for number, row in enumerate(rows, start=2):
+        if not row and width == 1:
+            row.append("")  # a lone null cell is an empty line
+        if len(row) != width:
+            return CsvCheck(
+                "changed", f"line {number} has {len(row)} fields, the header {width}", len(rows)
+            )
+    if isinstance(row_count, int) and len(rows) < row_count:
+        return CsvCheck(
+            "truncated",
+            f"the CSV has {len(rows)} of the {row_count} signed rows (an answer cut at its "
+            "row limit, or rows removed)",
+            len(rows),
+        )
+    if len(rows) != row_count:
+        return CsvCheck(
+            "changed",
+            f"the CSV has {len(rows)} rows, the evidence signs {row_count}",
+            len(rows),
+        )
+    kinds = {d.get("column"): d.get("type") for d in dimensions}
+    cells = {name: [row[i] for row in rows] for i, name in enumerate(named)}
+    readings = {name: _csv_readings(kinds.get(name, "metric"), cells[name]) for name in columns}
+    canonical = {name: [[_canonical(v) for v in r] for r in readings[name]] for name in columns}
+    budget = MAX_CSV_CELL_WORK // max(1, len(rows) * len(columns))
+    limit = max(1, min(MAX_CSV_READINGS, budget))
+    sizes = [len(canonical[name]) for name in columns]
+    tried = 0
+    for indexes in itertools.islice(_ranked(sizes), limit):
+        tried += 1
+        values = tuple(canonical[name][k] for name, k in zip(columns, indexes, strict=True))
+        if _hash_columns(columns, values) == expected:
+            return CsvCheck("match", f"result_hash matches the {len(rows)} rows", len(rows))
+    reasons = _csv_losses(columns, kinds, cells)
+    total = math.prod(sizes)
+    if total > tried:
+        reasons.append(
+            f"only {tried} of its {total} possible readings were tried (the limit for "
+            f"{len(rows)} rows of {len(columns)} columns)"
+        )
+    if reasons:
+        return CsvCheck("unverifiable", "; ".join(reasons), len(rows))
+    return CsvCheck("changed", "a value was changed", len(rows))
+
+
+def _csv_losses(
+    columns: list[str],
+    kinds: dict[Any, Any],
+    cells: dict[str, list[str]],
+) -> list[str]:
+    """What the CSV may have lost of the rows the server hashed, column by column: why a
+    mismatch may not be a change."""
+    reasons = []
+    for name in columns:
+        column = cells[name]
+        empty = column.count("")
+        kind = kinds.get(name, "metric")
+        # A NaN or an infinity is a float: of a metric, a number or a numeric text column.
+        numeric = kind in ("metric", "number") or (
+            kind == "categorical" and _parsed(column, _float) is not None and empty < len(column)
+        )
+        if empty and numeric:
+            reasons.append(
+                f"`{name}` has empty cells, and a NaN or infinity the server hashed is written "
+                "as an empty cell (non-finite values are not representable in JSON)"
+            )
+        elif empty > 1 and kind != "metric":
+            reasons.append(f"`{name}` has {empty} empty cells, and each may be null or empty text")
+        if sum(unguard_formula(c) != c for c in column) > 1:
+            reasons.append(
+                f"`{name}` has cells that start with a quote and `=`, `+`, `-` or `@`, and each "
+                "may or may not carry the formula guard"
+            )
+        if numeric and column.count("0") > 1 and _parsed(column, _float) is not None:
+            reasons.append(
+                f"`{name}` has several cells `0`, and each may be a -0.0 the server hashed "
+                "(JavaScript writes -0 as 0)"
+            )
+        if numeric and any(
+            (value := _float(c)) is not None and math.isfinite(value) and abs(value) >= 2**53
+            for c in column
+        ):
+            reasons.append(
+                f"`{name}` has numbers of 2^53 or more, whose last digits a JSON reader such as "
+                "the console's may have rounded"
+            )
+    return reasons
