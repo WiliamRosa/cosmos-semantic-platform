@@ -236,6 +236,8 @@ An answer has two downloads (DEC-94), both built in the browser from the respons
 
 The files are named after the metric and the query id (`cosmos-revenue-<query id>.csv`, `cosmos-revenue-<query id>-evidence.json`). They hold only what the API returned to the console's credential, so personal data the API refuses or masks stays refused or masked. The evidence file includes the caller's identity claims (`user_context`) and the SQL, as the page does; it is saved unencrypted, so handle it like the answer itself.
 
+When the server signs its evidence (DEC-101), the two files check each other offline: `cosmos verify cosmos-revenue-<query id>.csv --evidence cosmos-revenue-<query id>-evidence.json --public-key key.pub` (DEC-115) checks the signature and recomputes `result_hash` from the CSV, so an edited cell fails. A CSV of an answer cut at the explorer's row limit is reported as not verified (exit 3). See [Signed evidence](architecture.md#signed-evidence).
+
 ### Why this number?
 
 Under the result, **Why this number?** (DEC-106) draws the answer's evidence envelope as a chain, read from the response the page already has, with no further request and no number computed in the browser:

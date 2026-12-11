@@ -9,6 +9,22 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub` checks a CSV
+  answer, such as the console's **Download CSV**, against its signed evidence (DEC-115, after
+  DEC-101): it checks the signature, reads the CSV back to the values the server hashed (byte
+  order mark, RFC 4180, member or column names in the header, the formula guard taken off, each
+  column read as the types its cells allow, its declared type first) and recomputes
+  `result_hash`. An edited cell, another header or an extra row fails (exit 1); a CSV with fewer
+  rows than signed, such as one cut at the row limit, is not verified (exit 3); and so is a
+  mismatch the CSV cannot settle, with the column and the reason named: empty cells that may be
+  a NaN or an infinity (which the server hashes, as the docs now state for JSON too), empty
+  cells that may be null or empty text, quoted text that may or may not carry the guard, and
+  integers of 2^53 or more that the browser rounds, and a `0` that may be a -0.0. Only the
+  spellings the console (and the server's CSV, DEC-113) writes are read as numbers and booleans;
+  a cell over 64 characters is read as text only, and the combinations tried are bounded (most
+  likely first, at most 1,024 and 20 million cells hashed), the rest making a mismatch exit 3.
+  The docs state that exit 3 can hide an edit, and what a match does not prove.
+
 - `POST /v1/query` answers as CSV with `Accept: text/csv` (DEC-113), for Excel and Power Query:
   UTF-8 with a byte order mark, RFC 4180 quoting and the formula guard of the console's CSV
   download (DEC-94), now also on the server in `cosmos_semantic.csv_export`, with a test that
