@@ -333,6 +333,10 @@ def compile_project(project: Project, *, strict: bool = True) -> SemanticGraph:
                 err(loc, problem)
     _check_metric_cycles(g, err)
     _check_offsets(g, err)
+    for name in g.metrics:
+        problem = share_problem(g, name)
+        if problem:
+            err(f"metrics.{name}", problem)
 
     # Join ambiguity between any two reachable models
     for source in g.models:
@@ -449,6 +453,38 @@ def _check_offset_units(g: SemanticGraph, err) -> None:
             "in days or weeks runs by day or week and one in months or years by month, "
             "quarter or year, so no grain can answer it",
         )
+
+
+def is_share(metric: Metric | None) -> bool:
+    """Whether ``metric`` is a share of the total: a ratio whose denominator ignores the
+    request's grouping dimensions (``denominator_over: all``, DEC-79)."""
+    return isinstance(metric, RatioMetric) and metric.denominator_over is not None
+
+
+def share_problem(g: SemanticGraph, name: str) -> str | None:
+    """Why the metric ``name`` cannot be planned as far as shares of the total go (DEC-79), or
+    None when it can. In the first slice a share reads measures, simple metrics and ratios,
+    and no metric uses a share. Model validation and the planner give the same reason."""
+    metric = g.metrics.get(name)
+    if metric is None:
+        return None
+    for ref in metric_refs(metric):
+        if is_share(g.metrics.get(ref)):
+            return (
+                f"`{name}` uses `{ref}`, a share of the total (`denominator_over: all`); "
+                "a share cannot be part of another metric yet"
+            )
+    if not is_share(metric):
+        return None
+    for under in metrics_under(g, name)[1:]:
+        found = g.metrics[under]
+        if not isinstance(found, SimpleMetric | RatioMetric):
+            return (
+                f"`{name}` is a share of the total (`denominator_over: all`) and uses the "
+                f"{found.type} metric `{under}`; a share reads measures, simple metrics and "
+                "ratios only"
+            )
+    return None
 
 
 def offset_input_problem(metric: Metric, read: str) -> str | None:

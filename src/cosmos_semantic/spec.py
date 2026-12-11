@@ -231,6 +231,9 @@ class _MetricBase(_Base):
         data = handler(self)
         if self.reconciliation is None and isinstance(data, dict):
             data.pop("reconciliation", None)
+        # The same for a ratio without `denominator_over` (DEC-79).
+        if getattr(self, "denominator_over", "") is None and isinstance(data, dict):
+            data.pop("denominator_over", None)
         return data
 
 
@@ -245,6 +248,16 @@ class RatioMetric(_MetricBase):
     numerator: Name
     denominator: Name
     filter: str | None = None
+    denominator_over: Literal["all"] | None = Field(
+        None,
+        description=(
+            "`all` computes the denominator without the request's grouping dimensions, so the "
+            "ratio is each group's share of the total (DEC-79), such as each region's share of "
+            "revenue. The request's filters, the metric's filter and the row filters apply to "
+            "both sides. The numerator and denominator must be measures, simple metrics or "
+            "ratios, and no other metric may use this one."
+        ),
+    )
 
 
 # Query grains each offset unit fits (DEC-18), with how many units make one period of the

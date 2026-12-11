@@ -144,6 +144,20 @@ class EvidenceBuilder:
             self._metric(name) | {"time": self.time(name, request, trace)}
             for name in request.metrics
         ]
+        for entry in metrics:
+            ignored = trace.shares.get(entry["name"])
+            if ignored is None:
+                continue
+            # A share of the total (DEC-79): the dimensions its denominator ignores. Only on
+            # shares, so other envelopes keep their shape.
+            entry["denominator_over"] = {"over": "all", "ignores": ignored}
+            grouping = ", ".join(f"`{d}`" for d in ignored) or "no dimension (none requested)"
+            caveats.append(
+                f"`{entry['name']}` is a share of the total: its denominator ignores the "
+                f"grouping by {grouping} and is computed over every row the request's filters, "
+                "the metric's filter and the row filters keep, so each row reads its share of "
+                "that total."
+            )
         for item in trace.one_to_many:
             what = ", ".join(item["dimensions"]) or "filters " + ", ".join(item["filters"])
             caveats.append(
@@ -525,6 +539,9 @@ class EvidenceBuilder:
             num = self.formula(metric.numerator, seen)
             den = self.formula(metric.denominator, seen)
             where = f" WHERE {metric.filter}" if metric.filter else ""
+            if metric.denominator_over is not None:
+                # A share of the total (DEC-79).
+                return f"({num}) / ({den} over all groups){where}"
             return f"({num}) / ({den}){where}"
         if isinstance(metric, DerivedMetric):
             offsets = metric.offsets()

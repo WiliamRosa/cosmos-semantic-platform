@@ -161,13 +161,34 @@ Time dimensions accept a grain suffix in requests: `orders.ordered_at__day`, `__
 | Type | Fields | Behavior |
 | --- | --- | --- |
 | `simple` | `measure`, optional `filter` | The measure, with an optional filter |
-| `ratio` | `numerator`, `denominator` | Real division, safe against zero; each side aggregated at its own grain |
+| `ratio` | `numerator`, `denominator`, optional `filter` and `denominator_over` | Real division, safe against zero; each side aggregated at its own grain. `denominator_over: all` divides by the total over all groups ([share of the total](#share-of-the-total)) |
 | `derived` | `expr` with `{measure}` or `{metric}` references, optional `inputs` | Expression over already aggregated values; division is real and safe against zero. `inputs` reads references at an earlier period ([period over period](#period-over-period)) |
 | `cumulative` | `measure`, and `grain_to_date` or `window` | Running total (or running minimum or maximum) within each period (`grain_to_date`), or over a rolling window (`window`); requires exactly one time dimension in the request |
 
 Because the planner aggregates each measure at its own grain before combining them, ratios and derived metrics can use measures from different models without row multiplication.
 
 Every metric also takes the optional fields `description`, `label`, `owner` and `reconciliation` ([reconciliation tolerance](#reconciliation-tolerance)).
+
+#### Share of the total
+
+A ratio with `denominator_over: all` (DEC-79) computes its denominator without the request's grouping dimensions, so each row reads its share of the total: "each region's share of revenue" is one governed metric.
+
+```yaml
+metrics:
+  - name: revenue_share
+    type: ratio
+    numerator: revenue
+    denominator: revenue
+    denominator_over: all
+```
+
+- **Numbers.** By `customers.region`, each row is the region's revenue divided by the revenue of all regions; the shares of the rows add up to 1 (a null region is a row of its own). Without dimensions, the share is the numerator over the denominator of the whole request.
+- **Filters and row filters.** The request's `filters`, the metric's `filter` and the row filters apply to both sides. The denominator joins the models the request's dimensions reach, without grouping by them, so a row filter that restricts the numerator restricts the total too: a user who sees only the Midwest gets each segment's share of the Midwest's revenue. A row filter on a model the request does not reach applies to neither side, as for any metric (DEC-83): grouping only by an `orders` dimension gives shares of all regions' revenue, and the evidence lists the filter under `row_filters_not_applied` with a caveat.
+- **SQL.** The denominator is a CTE of its own (`<model>_agg_total`), one row with no `GROUP BY`, CROSS JOINed to the grouped result; the division is the ratio's (`CAST(numerator AS DOUBLE) / NULLIF(total, 0)`), on every database. A ratio without `denominator_over` keeps exactly the SQL, and the `sql_hash`, it had before.
+- **Evidence.** The metric's entry has `denominator_over: {"over": "all", "ignores": [...]}`, the request's dimensions its denominator ignores, and `caveats` says the denominator is computed over every row the filters and row filters keep.
+- **First slice.** The numerator and denominator are measures, simple metrics or ratios, and no other metric uses a share. The planner refuses, with an error that says so, a share requested with `metric_filters`, `fill_periods`, cumulative metrics or metrics that read an input at an earlier period, and a share by a dimension reached through a one-to-many bridge (such as `products.category` for order revenue), whose groups can overlap. `explain-change` refuses shares. The Cube, dbt and Databricks exports do not carry them yet and list them among the metrics not exported; the Ossie export keeps them only in the Cosmos extension, with a warning, and `cosmos import ossie` restores them. A list of dimensions to ignore (instead of `all`) is not available yet.
+
+Reference cases A90 to A93 check the numbers against hand-written SQL on every database: by order status, by segment for a Midwest user with a request filter (the row filter restricts the total), next to a metric of another model, and by quarter with a filter; A94 and A95 check two refusals.
 
 #### Period to date
 

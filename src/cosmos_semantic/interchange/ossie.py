@@ -765,6 +765,11 @@ class _OssieWriter:
         if isinstance(metric, SimpleMetric):
             return self._aggregate(metric.measure, _both(metric.filter, flt))
         if isinstance(metric, RatioMetric):
+            if metric.denominator_over is not None:
+                raise _NotNative(
+                    "it is a share of the total (`denominator_over: all`, DEC-79), whose denominator ignores the query's grouping; an Ossie "
+                    "metric cannot express it yet"
+                )
             both = _both(metric.filter, flt)
             num = self._part(metric.numerator, both)
             den = self._part(metric.denominator, both)

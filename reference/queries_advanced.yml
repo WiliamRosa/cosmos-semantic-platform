@@ -2496,3 +2496,141 @@ cases:
       filters: ["{orders.ordered_at} >= CURRENT_DATE - INTERVAL '27' DAY"]
       fill_periods: true
     expect_error: QueryError
+
+  - id: A90
+    category: ratio-derived
+    phase: 3
+    title: Each order status's share of revenue (DEC-79)
+    request:
+      metrics: [revenue_share, revenue]
+      dimensions: [orders.status]
+    sql: |
+      SELECT status AS orders__status,
+             CAST(SUM(amount) AS DOUBLE PRECISION)
+               / NULLIF((SELECT SUM(amount) FROM public.orders), 0) AS revenue_share,
+             SUM(amount) AS revenue
+      FROM public.orders GROUP BY status
+    sql_by_dialect:
+      tsql: |
+        SELECT status AS orders__status,
+               CAST(SUM(amount) AS FLOAT)
+                 / NULLIF((SELECT SUM(amount) FROM public.orders), 0) AS revenue_share,
+               SUM(amount) AS revenue
+        FROM public.orders GROUP BY status
+
+  - id: A91
+    category: politicas
+    phase: 3
+    title: Share of revenue by segment within what a Midwest user sees, completed orders only (DEC-79)
+    request:
+      metrics: [revenue_share]
+      dimensions: [customers.segment]
+      filters: ["{orders.status} = 'completed'"]
+    user: { region: Midwest }
+    # The row filter and the request filter restrict the denominator too: the shares of the
+    # segments add up to 1 within the Midwest's completed orders, null segment included.
+    sql: |
+      SELECT c.segment AS customers__segment,
+             CAST(SUM(o.amount) AS DOUBLE PRECISION) / NULLIF((
+               SELECT SUM(o2.amount)
+               FROM public.orders o2 LEFT JOIN public.customers c2 ON c2.customer_id = o2.customer_id
+               WHERE c2.region = 'Midwest' AND o2.status = 'completed'
+             ), 0) AS revenue_share
+      FROM public.orders o LEFT JOIN public.customers c ON c.customer_id = o.customer_id
+      WHERE c.region = 'Midwest' AND o.status = 'completed'
+      GROUP BY c.segment
+    sql_by_dialect:
+      tsql: |
+        SELECT c.segment AS customers__segment,
+               CAST(SUM(o.amount) AS FLOAT) / NULLIF((
+                 SELECT SUM(o2.amount)
+                 FROM public.orders o2 LEFT JOIN public.customers c2 ON c2.customer_id = o2.customer_id
+                 WHERE c2.region = 'Midwest' AND o2.status = 'completed'
+               ), 0) AS revenue_share
+        FROM public.orders o LEFT JOIN public.customers c ON c.customer_id = o.customer_id
+        WHERE c.region = 'Midwest' AND o.status = 'completed'
+        GROUP BY c.segment
+
+  - id: A92
+    category: ratio-derived
+    phase: 3
+    title: Share of revenue next to a metric of another model, by order status (DEC-79)
+    request:
+      metrics: [revenue_share, payment_count]
+      dimensions: [orders.status]
+    sql: |
+      WITH by_status AS (
+        SELECT status, SUM(amount) AS r FROM public.orders GROUP BY status
+      ), paid AS (
+        SELECT o.status, COUNT(*) AS n
+        FROM public.payments p LEFT JOIN public.orders o ON o.order_id = p.order_id
+        GROUP BY o.status
+      ), status_keys AS (
+        SELECT status FROM by_status UNION SELECT status FROM paid
+      )
+      SELECT k.status AS orders__status,
+             CAST(b.r AS DOUBLE PRECISION)
+               / NULLIF((SELECT SUM(amount) FROM public.orders), 0) AS revenue_share,
+             pd.n AS payment_count
+      FROM status_keys k
+      LEFT JOIN by_status b ON b.status = k.status OR (b.status IS NULL AND k.status IS NULL)
+      LEFT JOIN paid pd ON pd.status = k.status OR (pd.status IS NULL AND k.status IS NULL)
+    sql_by_dialect:
+      tsql: |
+        WITH by_status AS (
+          SELECT status, SUM(amount) AS r FROM public.orders GROUP BY status
+        ), paid AS (
+          SELECT o.status, COUNT(*) AS n
+          FROM public.payments p LEFT JOIN public.orders o ON o.order_id = p.order_id
+          GROUP BY o.status
+        ), status_keys AS (
+          SELECT status FROM by_status UNION SELECT status FROM paid
+        )
+        SELECT k.status AS orders__status,
+               CAST(b.r AS FLOAT)
+                 / NULLIF((SELECT SUM(amount) FROM public.orders), 0) AS revenue_share,
+               pd.n AS payment_count
+        FROM status_keys k
+        LEFT JOIN by_status b ON b.status = k.status OR (b.status IS NULL AND k.status IS NULL)
+        LEFT JOIN paid pd ON pd.status = k.status OR (pd.status IS NULL AND k.status IS NULL)
+
+  - id: A93
+    category: tempo
+    phase: 3
+    title: Each quarter's share of the revenue of discounted orders (DEC-79)
+    request:
+      metrics: [revenue_share]
+      dimensions: [orders.ordered_at__quarter]
+      filters: ["{orders.has_discount}"]
+    sql: |
+      SELECT DATE_TRUNC('quarter', ordered_at) AS orders__ordered_at__quarter,
+             CAST(SUM(amount) AS DOUBLE PRECISION) / NULLIF((
+               SELECT SUM(amount) FROM public.orders WHERE discount > 0
+             ), 0) AS revenue_share
+      FROM public.orders WHERE discount > 0 GROUP BY 1
+    sql_by_dialect:
+      tsql: |
+        SELECT DATETRUNC(quarter, ordered_at) AS orders__ordered_at__quarter,
+               CAST(SUM(amount) AS FLOAT) / NULLIF((
+                 SELECT SUM(amount) FROM public.orders WHERE discount > 0
+               ), 0) AS revenue_share
+        FROM public.orders WHERE discount > 0 GROUP BY DATETRUNC(quarter, ordered_at)
+
+  - id: A94
+    category: ratio-derived
+    phase: 3
+    title: A share of the total by a dimension behind a one-to-many bridge is refused (first slice)
+    request:
+      metrics: [revenue_share]
+      dimensions: [products.category]
+    expect_error: QueryError
+
+  - id: A95
+    category: ratio-derived
+    phase: 3
+    title: A share of the total with metric_filters is refused (first slice)
+    request:
+      metrics: [revenue_share]
+      dimensions: [orders.status]
+      metric_filters: ["{revenue_share} > 0.1"]
+    expect_error: QueryError

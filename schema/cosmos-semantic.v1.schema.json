@@ -893,6 +893,20 @@
           ],
           "default": null,
           "title": "Filter"
+        },
+        "denominator_over": {
+          "anyOf": [
+            {
+              "const": "all",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`all` computes the denominator without the request's grouping dimensions, so the ratio is each group's share of the total (DEC-79), such as each region's share of revenue. The request's filters, the metric's filter and the row filters apply to both sides. The numerator and denominator must be measures, simple metrics or ratios, and no other metric may use this one.",
+          "title": "Denominator Over"
         }
       },
       "required": [
