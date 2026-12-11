@@ -9,6 +9,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `POST /v1/query` answers as CSV with `Accept: text/csv` (DEC-113), for Excel and Power Query:
+  UTF-8 with a byte order mark, RFC 4180 quoting and the formula guard of the console's CSV
+  download (DEC-94), now also on the server in `cosmos_semantic.csv_export`, with a test that
+  runs both implementations on the same rows. The evidence comes in the headers
+  `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and `X-Cosmos-Result-Hash`, plus
+  `X-Cosmos-Truncated: true` when the row limit cut the answer. The values come from the same
+  call as the JSON answer, so row filters and personal-data rules apply unchanged. JSON stays
+  the default, and errors stay JSON. The quickstart has a Power Query example.
 - `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`
   business rule (DEC-93, first slice); until now they were refused as "not exported yet". The
   filter carries the rule's **current version**, expanded through its `applies_to` binding, with
