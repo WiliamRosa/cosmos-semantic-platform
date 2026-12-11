@@ -331,6 +331,22 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- Trino (preview) no longer rejects a filter on a time dimension with a grain when the bound
+  is text (DEC-82). `{orders.ordered_at__day} <= '2026-10-31'` compiled to `DATE_TRUNC('DAY',
+  orders.ordered_at) <= '2026-10-31'`, which Trino refuses (`TYPE_MISMATCH`: it does not
+  compare a timestamp with a `varchar`); `explain_change` failed the same way. On Trino, an ISO
+  date or date-time in text compared with a truncated time (`=`, `<>`, `<`, `<=`, `>`, `>=`,
+  `BETWEEN`, `IN`, either side, every grain, string or structured filters) is now written as a
+  typed literal: `CAST('2026-10-31' AS DATE)`, or `CAST('2026-10-31 12:00:00' AS TIMESTAMP(6))`
+  with a time of day (the ISO `T` becomes a space, which Trino needs). The numbers do not
+  change; Trino's SQL and `sql_hash` change for these filters only, and every other dialect's
+  SQL stays byte-identical: a sweep of 4,751 statements per dialect (reference cases, the
+  divergence zoo, the cross-database generators on three seeds and every grain and operator)
+  differed on Trino only, in 702 filters, each a text bound now typed. `tests/test_grain_filters.py`
+  checks day, week and month filters against hand-written SQL on every source, and the strict
+  `xfail`s on Trino in `tests/test_explain_change.py` are removed. A filter on the time column
+  itself, without a grain (`{orders.ordered_at} >= '2026-10-01'`), still needs `DATE '...'` on
+  Trino.
 - Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
   bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
   customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
