@@ -17,6 +17,8 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from cosmos_semantic.auth import Authenticator, AuthError, ForbiddenError
+from cosmos_semantic.csv_export import EVIDENCE_HEADERS, answer_csv, evidence_headers, wants_csv
+from cosmos_semantic.csv_export import MEDIA_TYPE as CSV_MEDIA_TYPE
 from cosmos_semantic.errors import (
     ConnectorError,
     CosmosError,
@@ -49,6 +51,16 @@ class ValuesRequest(BaseModel):
 
     limit: int | None = None
     filters: list[str | Filter] = Field([], description=FILTERS_DESCRIPTION)
+
+
+class DraftRequest(BaseModel):
+    """The body of `POST /v1/console/model-drafts` (DEC-108): tables of a configured source."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    data_source: str | None = Field(None, max_length=128)
+    schema_: str | None = Field(None, alias="schema", max_length=128)
+    tables: list[str] = Field(..., min_length=1, max_length=100)
 
 
 class MCPAuthGate:
@@ -244,9 +256,31 @@ def create_app(
     def impact(name: str, user: User) -> dict[str, Any]:
         return service.impact(name, requester=user)
 
-    @app.post("/v1/query", summary="Run a metrics request on the data source")
-    def query(request: QueryRequest, user: User) -> dict[str, Any]:
-        return service.query(request, user)
+    @app.post(
+        "/v1/query",
+        summary="Run a metrics request on the data source",
+        description=(
+            "Answers in JSON. With `Accept: text/csv` the same answer comes as CSV (UTF-8 with "
+            "a BOM, RFC 4180, formula-guarded text cells) for Excel and Power Query, and the "
+            "evidence moves to the headers `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and "
+            "`X-Cosmos-Result-Hash`, plus `X-Cosmos-Truncated: true` when the row limit cut "
+            "the answer (DEC-113). Errors are JSON either way."
+        ),
+        response_model=None,
+        responses={200: {"content": {"application/json": {}, "text/csv": {}}}},
+    )
+    def query(
+        request: QueryRequest,
+        user: User,
+        accept: Annotated[str | None, Header()] = None,
+    ) -> dict[str, Any] | Response:
+        answer = service.query(request, user)
+        if not wants_csv(accept):
+            return answer
+        # The same service call as JSON: row filters and personal-data rules already applied.
+        return Response(
+            answer_csv(answer), media_type=CSV_MEDIA_TYPE, headers=evidence_headers(answer)
+        )
 
     @app.post(
         "/v1/explain-change",
@@ -377,9 +411,27 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
     def console_usage(user: User) -> dict[str, Any]:
         return console.usage(user)
 
+    @app.get(
+        "/v1/console/model-drafts/catalog",
+        summary="Console: the tables a model draft can be made from (admins)",
+    )
+    def console_draft_catalog(
+        user: User, data_source: str | None = None, schema: str | None = None
+    ) -> dict[str, Any]:
+        return console.draft_catalog(user, data_source=data_source, schema=schema)
+
+    @app.post(
+        "/v1/console/model-drafts",
+        summary="Console: a draft model of the chosen tables, validated, never written (admins)",
+    )
+    def console_draft_model(request: DraftRequest, user: User) -> dict[str, Any]:
+        return console.draft_model(
+            user, tables=request.tables, data_source=request.data_source, schema=request.schema_
+        )
+
     @app.get("/v1/console/runs", summary="Console: check runs (rule tests, reconciliations)")
-    def console_runs(_user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
-        return console.runs(limit=min(limit, 500), offset=offset)
+    def console_runs(user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
+        return console.runs(user, limit=min(limit, 500), offset=offset)
 
     @app.get(
         "/v1/console/reconciliations/{case}",
@@ -419,6 +471,7 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
                 "Mcp-Session-Id",
                 "Mcp-Protocol-Version",
             ],
-            expose_headers=["Mcp-Session-Id"],
+            # The MCP session, and the evidence of a CSV answer (DEC-113).
+            expose_headers=["Mcp-Session-Id", *EVIDENCE_HEADERS],
         )
     return console

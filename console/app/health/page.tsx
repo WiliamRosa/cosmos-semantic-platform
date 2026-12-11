@@ -8,6 +8,7 @@ import { Card, Empty, ListSkeleton, Loader, MemberLink, PageHeader, Rich } from 
 import { endpoints, type Reconciliation } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { useLoad } from "@/lib/session";
+import { FreshnessTable } from "./FreshnessTable";
 import { ReconciliationPanel } from "./ReconciliationPanel";
 import { pageInfo } from "@/lib/table";
 
@@ -18,6 +19,9 @@ export default function HealthPage() {
   const [page, setPage] = useState(1);
   // The server pages the runs, so the whole history stays reachable.
   const loaded = useLoad(() => endpoints.runs({ offset: (page - 1) * SIZE, limit: SIZE }), `runs:${page}`);
+  // The latest freshness of each model that declares it (DEC-90), from the overview.
+  const overview = useLoad(() => endpoints.overview(), "overview");
+  const freshness = overview.data?.freshness ?? [];
   // The case whose detail panel is open (DEC-65).
   const [open, setOpen] = useState<Reconciliation | null>(null);
   const close = useCallback(() => setOpen(null), []);
@@ -25,6 +29,14 @@ export default function HealthPage() {
     <>
       <PageHeader title={t("health.title")} lead={t("health.lead")} />
       {open && <ReconciliationPanel row={open} onClose={close} onRan={loaded.reload} />}
+      {freshness.length > 0 && (
+        <Card title={t("health.freshness.title")} className="mb-6">
+          <p className="mb-2 text-sm text-slate-500">
+            <Rich text={t("health.freshness.lead")} />
+          </p>
+          <FreshnessTable rows={freshness} showDate />
+        </Card>
+      )}
       <Loader
         loaded={loaded}
         skeleton={
@@ -50,7 +62,9 @@ export default function HealthPage() {
               {runs.map((run) => {
                 const bad =
                   run.rule_tests.failed > 0 ||
-                  run.reconciliations.some((r) => r.outcome === "fail" || r.outcome === "error");
+                  run.reconciliations.some((r) => r.outcome === "fail" || r.outcome === "error") ||
+                  (run.freshness_mode === "fail" &&
+                    (run.freshness ?? []).some((f) => f.status === "stale" || f.status === "error"));
                 const Icon = bad ? XCircle : CheckCircle2;
                 return (
                   <Card
@@ -80,6 +94,12 @@ export default function HealthPage() {
                     </div>
                     {run.reconciliations.length > 0 && (
                       <ReconciliationTable cases={run.reconciliations} onOpen={setOpen} />
+                    )}
+                    {(run.freshness ?? []).length > 0 && (
+                      <div className={run.reconciliations.length > 0 ? "mt-4" : ""}>
+                        <div className="mb-1 text-sm font-medium">{t("health.freshness.title")}</div>
+                        <FreshnessTable rows={run.freshness ?? []} mode={run.freshness_mode} />
+                      </div>
                     )}
                   </Card>
                 );

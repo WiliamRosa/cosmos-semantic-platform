@@ -13,8 +13,11 @@ since the start of a period over ``sum`` and ``count`` measures (``grain_to_date
 and AVG are written with a ``1e0 *`` factor, as in the Cube export. ``import_dbt`` reads the
 export back with the same numbers in Cosmos. The export fails closed on row filters and
 sensitivity, and on metrics it cannot carry (other running totals, filters on a time dimension,
-a business rule or ``$user``), unless the caller accepts the loss. Business rules,
-the glossary and the business context are not exported yet; each one present is a warning.
+a business rule other than a predicate one, or ``$user``), unless the caller accepts the loss.
+A filter that reads a ``predicate`` rule carries the rule's current version, each input as the
+``Dimension()`` it is bound to (DEC-93); a warning names each one and says its ``history`` is
+not carried. The other business rules, the glossary and the business context are not exported
+yet; each one present is a warning.
 """
 
 from __future__ import annotations
@@ -32,12 +35,16 @@ from cosmos_semantic.errors import QueryError
 from cosmos_semantic.expressions import REF_RE, USER_RE
 from cosmos_semantic.interchange import ExportResult, ImportResult, read_yaml_files
 from cosmos_semantic.interchange.cube import (
+    _RULE_INPUT,
     _TO_DATE_AGGS,
     _plural,
     real_division,
     refuse_policy_loss,
+    rule_note,
+    rule_refusal,
     skip_dependents,
 )
+from cosmos_semantic.ontology import RULE_DIALECT, bind_rule, rule_logic
 from cosmos_semantic.spec import (
     CumulativeMetric,
     DerivedMetric,
@@ -757,8 +764,18 @@ def export_dbt(
             "timezone: not exported to dbt; MetricFlow has no model time zone, so relative "
             f"dates such as today follow the warehouse session, not {project.timezone}"
         )
+    for name, metrics in writer.rules.items():
+        warnings.append(rule_note(graph.rules[name], "dbt", "in ", metrics))
     for key in _DBT_LATER:
         items = getattr(project, key)
+        if key == "business_rules" and writer.rules:
+            rest = [r.name for r in items if r.name not in writer.rules]
+            if rest:
+                warnings.append(
+                    f"{key}: not exported to dbt yet ({len(rest)} in the project that no "
+                    f"exported metric's filter reads: {', '.join(rest)})"
+                )
+            continue
         if items:
             warnings.append(f"{key}: not exported to dbt yet ({len(items)} in the project)")
     if project.custom_extensions:
@@ -782,6 +799,7 @@ class _DbtWriter:
         self.lost: dict[str, str] = {}
         self.metrics: list[dict[str, Any]] = []
         self.done: set[str] = set(graph.measure_owner)  # names dbt has as metrics
+        self.rules: dict[str, list[str]] = {}  # predicate rule -> metrics whose filter reads it
         for metric in graph.project.metrics:
             self._place(metric.name)
 
@@ -901,7 +919,9 @@ class _DbtWriter:
         else:
             return self._cumulative(metric)
         if metric.filter:
-            item["filter"] = self._filter(metric.filter, self._leaves(metric.name))
+            item["filter"], rules = self._filter(metric.filter, self._leaves(metric.name))
+            for rule in rules:
+                self.rules.setdefault(rule, []).append(metric.name)
         return item
 
     def _cumulative(self, metric: CumulativeMetric) -> dict[str, Any]:
@@ -1114,10 +1134,12 @@ class _DbtWriter:
                 "MetricFlow returns as NULL where the engine returns 0"
             )
 
-    def _filter(self, flt: str, models: set[str]) -> str:
-        """A metric filter as MetricFlow Jinja: ``{{ Dimension('entity__dimension') }}``."""
+    def _filter(self, flt: str, models: set[str]) -> tuple[str, list[str]]:
+        """A metric filter as MetricFlow Jinja: ``{{ Dimension('entity__dimension') }}``, and
+        the predicate rules it reads, each written as its current version (DEC-93)."""
         if USER_RE.search(flt):
             raise _NotExported("its filter uses $user, which only Cosmos resolves")
+        rules: list[str] = []
 
         def ref(match):
             text = match.group(1)
@@ -1138,7 +1160,9 @@ class _DbtWriter:
             spec = self.graph.models[dim.model].spec
             own = {d.name: d for d in spec.dimensions}
             if dim.name not in own:
-                raise _NotExported(f"its filter uses the business rule `{text}`, not exported yet")
+                sql = self._rule(text, dim.name, spec)
+                rules.append(dim.name)
+                return sql
             if own[dim.name].type == "time":
                 raise _NotExported(
                     f"its filter uses the time dimension `{text}`, which MetricFlow compares "
@@ -1152,7 +1176,144 @@ class _DbtWriter:
                 )
             return "{{ Dimension('" + f"{entity}__{dim.name}" + "') }}"
 
-        return REF_RE.sub(ref, flt)
+        sql = REF_RE.sub(ref, flt)
+        return sql, list(dict.fromkeys(rules))
+
+    def _rule(self, text: str, name: str, spec) -> str:
+        """A predicate rule's current version with each input as the ``Dimension()`` it is
+        bound to, in parentheses, as the planner binds it (DEC-93). MetricFlow filters only by
+        dimensions, so every input must be bound to one of the model's own; one bound to a time
+        dimension, which MetricFlow reads truncated to the day, only where that cannot change
+        the result (``_day_safe``)."""
+        rule = self.graph.rules[name]
+        refusal = rule_refusal(rule, text)
+        if refusal:
+            raise _NotExported(refusal)
+        logic = rule_logic(rule)
+        if re.search(r"\{\{|\{%|\}\}|%\}", _RULE_INPUT.sub("", logic)):
+            raise _NotExported(
+                f"its filter uses the business rule `{text}`, whose SQL has Jinja delimiters"
+            )
+        if "__in_" in logic.lower():
+            raise _NotExported(
+                f"its filter uses the business rule `{text}`, whose logic contains `__in_`, "
+                "the prefix the export uses to tell its inputs from columns"
+            )
+        bare = _bare_columns(logic, set(rule.inputs))
+        if bare is None or bare:
+            what = "does not parse" if bare is None else f"reads the column `{bare[0]}` directly"
+            raise _NotExported(
+                f"its filter uses the business rule `{text}`, whose logic {what}; MetricFlow "
+                "would resolve a bare column against its own query, so only inputs bound to "
+                "dimensions are exported"
+            )
+        entity = next((e.name for e in spec.entities if e.type == "primary"), None)
+        if entity is None:
+            raise _NotExported(
+                f"its filter uses `{text}`, and its model `{spec.name}` has no primary entity "
+                "to name the rule's inputs by"
+            )
+        binding = next(b for b in rule.applies_to if b.model == spec.name)
+        own = {d.name: d for d in spec.dimensions}
+        exprs = {}
+        for name_in, target in binding.bind.items():
+            dim = own.get(target)
+            if dim is None:
+                raise _NotExported(
+                    f"its filter uses the business rule `{text}`, whose input `{name_in}` is "
+                    f"bound to `{target}`, not a dimension of `{spec.name}` that MetricFlow can "
+                    "filter by"
+                )
+            jinja = "{{ Dimension('" + f"{entity}__{dim.name}" + "')"
+            if dim.type == "time":
+                if not _day_safe(logic, name_in):
+                    raise _NotExported(
+                        f"its filter uses the business rule `{text}`, whose input `{name_in}` "
+                        f"reads the time dimension `{dim.name}`, which MetricFlow compares "
+                        "truncated to the day; only `>=` and `<` against a date (`CURRENT_DATE` "
+                        "or a `DATE` literal, plus or minus whole days, weeks, months or years) "
+                        "keep the result"
+                    )
+                jinja += ".grain('day')"
+            exprs[name_in] = jinja + " }}"
+        return f"({bind_rule(logic, exprs)})"
+
+
+def _bare_columns(logic: str, inputs: set[str]) -> list[str] | None:
+    """The columns a rule's logic reads other than its ``{input}`` placeholders, or None when
+    it does not parse. A column counts as a placeholder only when it is unqualified, unquoted
+    and names a declared input after the ``__in_`` marker; the caller refuses logic that
+    already contains ``__in_``, so no real column can pass for one."""
+    text = _RULE_INPUT.sub(lambda m: f"__in_{m.group(1)}", logic)
+    try:
+        tree = sqlglot.parse_one(text, read=RULE_DIALECT)
+    except sqlglot.errors.SqlglotError:
+        return None
+    return sorted(
+        {
+            c.sql(dialect=RULE_DIALECT)
+            for c in tree.find_all(exp.Column)
+            if not (
+                not c.table
+                and isinstance(c.this, exp.Identifier)
+                and not c.this.quoted
+                and c.name.startswith("__in_")
+                and c.name[5:] in inputs
+            )
+        }
+    )
+
+
+_DATE_UNITS = ("DAY", "DAYS", "WEEK", "WEEKS", "MONTH", "MONTHS", "YEAR", "YEARS")
+
+
+def _midnight(node: exp.Expression) -> bool:
+    """A date with no time of day in every database MetricFlow supports: ``CURRENT_DATE``, a
+    ``DATE`` literal or cast, and those plus or minus whole days, weeks, months or years."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if isinstance(node, exp.CurrentDate):
+        return True
+    if isinstance(node, exp.Cast) and node.to.this == exp.DataType.Type.DATE:
+        return isinstance(node.this, exp.Literal) and node.this.is_string
+    if isinstance(node, exp.Add | exp.Sub):
+        step = node.expression
+        unit = step.args.get("unit") if isinstance(step, exp.Interval) else None
+        return (
+            _midnight(node.this)
+            and unit is not None
+            and unit.name.upper() in _DATE_UNITS
+            and isinstance(step.this, exp.Literal)
+            and step.this.this.strip().isdigit()
+        )
+    return False
+
+
+def _day_safe(logic: str, name: str) -> bool:
+    """Whether reading the input ``name`` truncated to the day gives the rule's result: each
+    use is ``input >= d`` or ``input < d`` (or ``d <= input``, ``d > input``) with ``d`` a
+    date at midnight, where ``trunc(t) >= d`` holds exactly when ``t >= d`` does, and
+    ``trunc(t) < d`` exactly when ``t < d``. ``>``, ``<=``, ``=`` and anything else may not."""
+    marker = f"__in_{name}"
+    text = _RULE_INPUT.sub(lambda m: marker if m.group(1) == name else f"__x_{m.group(1)}", logic)
+    try:
+        tree = sqlglot.parse_one(text, read=RULE_DIALECT)
+    except sqlglot.errors.SqlglotError:
+        return False
+    uses = [c for c in tree.find_all(exp.Column) if c.name == marker and not c.table]
+    for use in uses:
+        node, parent = use, use.parent
+        while isinstance(parent, exp.Paren):
+            node, parent = parent, parent.parent
+        if isinstance(parent, exp.GTE | exp.LT) and parent.this is node:
+            other = parent.expression
+        elif isinstance(parent, exp.LTE | exp.GT) and parent.expression is node:
+            other = parent.this
+        else:
+            return False
+        if not _midnight(other):
+            return False
+    return bool(uses)
 
 
 def _dbt_offset_window(offset: str) -> str:

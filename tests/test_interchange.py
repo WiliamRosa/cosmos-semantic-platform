@@ -4283,20 +4283,22 @@ def test_dbt_export_states_each_reason(graph):
     assert not exported & lost
     assert {"completed_orders", "completed_buyers", "open_revenue", "cnt_diff"} <= exported
     assert "completed_aov" in exported
-    # A business rule in a filter is refused too.
+    # A classification rule in a filter is refused too (a predicate one is exported, DEC-93:
+    # see tests/test_dbt_export.py).
     rules = graph.project.model_dump(mode="json")
     rules["metrics"].append(
         {
-            "name": "active_customers",
+            "name": "large_revenue",
             "type": "simple",
-            "measure": "customer_count",
-            "filter": "{rule.active_customer}",
+            "measure": "revenue",
+            "filter": "{rule.order_size_band} = 'Large'",
         }
     )
     warnings = export_dbt(Project.model_validate(rules), **LOSS_FLAGS).warnings
     assert (
-        "metrics.active_customers: its filter uses the business rule `rule.active_customer`, "
-        "not exported yet; it is not exported to dbt"
+        "metrics.large_revenue: its filter uses the classification business rule "
+        "`rule.order_size_band`; only predicate rules are exported in filters; it is not "
+        "exported to dbt"
     ) in warnings
 
 
