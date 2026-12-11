@@ -74,17 +74,27 @@ freshness        0/1 fresh
 orders               stale   data through 2026-12-08, age 3 days, max_age 1 day
 ```
 
-- **`--freshness fail`** (the default whenever the check opens the data source): a stale model,
-  or one whose freshness query fails or finds no row, fails the check.
+> **Existing jobs change.** A `cosmos check --cases` or `--run-questions` job against a data
+> source now measures freshness too and, by default, fails when a model is stale. Add
+> `--freshness warn` (report only) or `--freshness off` to keep its previous exit code.
+
+- **`--freshness fail`** (the default whenever the check opens the data source): a stale model
+  fails the check, and so does one whose freshness query fails, or that has no row left after
+  its row filters: it counts as `error`.
 - **`--freshness warn`**: the same lines and annotations as warnings; the exit code ignores
   freshness.
 - **`--freshness off`**: freshness is not checked.
 
 `--freshness fail` or `warn` alone opens the data source for freshness only: the verified
 questions stay planned and no case runs. The check runs as an operator, with no user: a model
-whose row filters need a user attribute (`$user.region`) is `skipped`, since its latest day
-differs per user, and a model on another data source than the check's is `skipped` too. The run
+whose row filters need a user attribute (`$user.region`) is `skipped`
+(`reason: row_filters_need_user`), since its latest day differs per user; a personal or
+sensitive time dimension is `skipped` (`reason: sensitive`); a model the planner refuses for
+another reason, such as a row filter on an undeclared `$user` field, is an `error`
+(`reason: model_error`); and a model on another data source than the check's is `skipped`. The run
 keeps the day, the age, `max_age` and the status, never a value, the SQL or a database message.
+An error's full message is printed in the terminal only; a `--github` annotation carries the
+error type, since annotations are public on a public repository.
 
 ## A workflow for a model repository
 

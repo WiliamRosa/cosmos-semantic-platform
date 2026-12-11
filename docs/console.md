@@ -205,7 +205,8 @@ reconciliations; a run where a model was stale fails unless it ran with `--fresh
 The day is measured with no user context, so it is the same for every viewer. When a model's
 row filters need a user attribute, the check skips it, and the console withholds the day of any
 older record of it (`withheld: row_filters`): each answer's evidence shows the caller's own
-`data_through` instead.
+`data_through` instead. Every viewer sees each entry's status and `reason`; only admins
+(`COSMOS_CONSOLE_ADMINS`) see its `detail` (an error type or why it was skipped).
 
 ## Query explorer
 

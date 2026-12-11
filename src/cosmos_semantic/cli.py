@@ -1240,7 +1240,7 @@ def check(
         tests = run["rule_tests"]
         typer.echo(f"rule tests       {tests['passed']}/{tests['total']} pass")
         if github:
-            _print_check_annotations(run, model, cases, details, fresh_details)
+            _print_check_annotations(run, model, cases, details)
         for failure in [] if github else tests["failures"]:
             typer.secho(
                 f"  FAIL {failure['rule']} #{failure['test']}: {failure['detail']}", fg="red"
@@ -1330,11 +1330,7 @@ def _locate_cases(cases: Path) -> dict[str, int]:
 
 
 def _print_check_annotations(
-    run: dict,
-    model: Path,
-    cases: Path | None,
-    details: dict[str, str] | None = None,
-    fresh_details: dict[str, str] | None = None,
+    run: dict, model: Path, cases: Path | None, details: dict[str, str] | None = None
 ) -> None:
     """A check run's failures as GitHub Actions annotations: each failing rule test on its
     rule's YAML, each failing or erroring reconciliation case on its case, and each stale
@@ -1404,8 +1400,9 @@ def _print_check_annotations(
                 f"max_age is {item['max_age']}"
             )
         else:
-            detail = (fresh_details or {}).get(item["model"], item.get("detail", "error"))
-            message = f"freshness could not be checked: {detail}"
+            # The recorded detail only (an error type or a fixed sentence): annotations are
+            # public on a public repository, and a database message may quote the SQL.
+            message = f"freshness could not be checked: {item.get('detail') or 'error'}"
         typer.echo(
             _annotation(
                 severity,

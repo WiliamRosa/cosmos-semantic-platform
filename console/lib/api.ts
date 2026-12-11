@@ -60,7 +60,8 @@ export interface Freshness {
   at?: string | null;
   run_id?: string | null;
   freshness_mode?: FreshnessMode | null;
-  reason?: "row_filters_need_user";
+  reason?: "row_filters_need_user" | "sensitive" | "model_error";
+  /** Admins only: the error type or why it was skipped. */
   detail?: string;
   withheld?: "row_filters";
 }

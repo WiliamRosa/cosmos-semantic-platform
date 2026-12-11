@@ -219,13 +219,17 @@ def test_cli_check_github_annotates_a_stale_model(project):
 def client(fresh_graph, duckdb_connector, tmp_path, monkeypatch):
     runs = tmp_path / "runs.jsonl"
     monkeypatch.setenv("COSMOS_RUNS_LOG", str(runs))
+    monkeypatch.setenv("COSMOS_CONSOLE_ADMINS", "lead@example.com")
     engine = Engine(
         fresh_graph, ConnectionsFile(data_sources={"local": DataSourceConfig(type="duckdb")})
     )
     engine._connectors["local"] = duckdb_connector
     service = SemanticService(engine)
     settings = AuthSettings(
-        dev_keys={"analyst": DevKey(subject="analyst@example.com", user={"region": "South"})}
+        dev_keys={
+            "analyst": DevKey(subject="analyst@example.com", user={"region": "South"}),
+            "lead": DevKey(subject="lead@example.com", user={"region": "South"}),
+        }
     )
     client = TestClient(
         create_app(service, Authenticator(settings, fresh_graph.project.user_context))
@@ -298,3 +302,97 @@ def test_console_withholds_the_day_of_a_model_whose_freshness_needs_a_user(clien
     [run] = client.get("/v1/console/runs", headers=headers).json()["runs"]
     assert run["freshness"][0]["data_through"] is None
     assert run["freshness"][0]["withheld"] == "row_filters"
+
+
+# -- review fixes: causes of a refusal, what is shown to whom ------------------------------
+
+
+def test_a_sensitive_time_dimension_is_skipped_as_sensitive(duckdb_connector):
+    graph = _graph(**{"orders.ordered_at": "1 day"})
+    # `freshness` cannot be declared on sensitive data; a model changed in place still is not
+    # listed, and is not mistaken for a row filter that needs a user.
+    graph.models["orders"].spec.freshness_dimension().sensitivity = "personal"
+    [orders] = check_freshness(graph, duckdb_connector)
+    assert orders["status"] == "skipped" and orders["reason"] == "sensitive"
+    assert "data_through" not in orders
+
+
+def test_a_row_filter_on_an_undeclared_user_field_is_a_model_error(duckdb_connector):
+    from cosmos_semantic.spec import RowFilter
+
+    graph = _graph(**{"orders.ordered_at": "1 day"})
+    # `cosmos validate` refuses this; a graph changed in place reaches the check anyway.
+    graph.models["orders"].spec.row_filters.append(
+        RowFilter(name="bad", filter="{status} = $user.nope")
+    )
+    details: dict[str, str] = {}
+    [orders] = check_freshness(graph, duckdb_connector, details=details)
+    assert orders["status"] == "error" and orders["reason"] == "model_error"
+    assert orders["detail"] == "PolicyError"
+    assert "nope" in details["orders"]
+    run = {
+        "rule_tests": {"failed": 0},
+        "reconciliations": [],
+        "freshness": [orders],
+        "freshness_mode": "fail",
+    }
+    assert not run_ok(run)
+
+
+def test_github_annotation_keeps_only_the_recorded_detail(capsys, tmp_path):
+    from cosmos_semantic.cli import _print_check_annotations
+
+    run = {
+        "rule_tests": {"failures": []},
+        "reconciliations": [],
+        "freshness_mode": "fail",
+        "freshness": [
+            {
+                "model": "orders",
+                "time_dimension": "orders.ordered_at",
+                "max_age": "1 day",
+                "status": "error",
+                "detail": "QueryError",
+            }
+        ],
+    }
+    _print_check_annotations(run, tmp_path, None, {"orders": "QueryError: SELECT secret"})
+    out = capsys.readouterr().out
+    assert "freshness could not be checked: QueryError" in out
+    assert "secret" not in out
+
+
+def test_console_shows_freshness_detail_to_admins_only(client):
+    client, runs = client
+    entry = {
+        "model": "orders",
+        "time_dimension": "orders.ordered_at",
+        "max_age": "1 day",
+        "status": "error",
+        "detail": "QueryError",
+        "reason": "model_error",
+    }
+    append_run(
+        runs,
+        {
+            "event": "check",
+            "run_id": "run_err",
+            "at": "2026-01-10T00:00:00+00:00",
+            "model_hash": "h",
+            "rule_tests": {"total": 0, "passed": 0, "failed": 0, "failures": []},
+            "reconciliations": [],
+            "freshness": [entry],
+            "freshness_mode": "fail",
+        },
+    )
+
+    def seen(key):
+        headers = {"X-API-Key": key}
+        overview = client.get("/v1/console/overview", headers=headers).json()["freshness"]
+        [run] = client.get("/v1/console/runs", headers=headers).json()["runs"]
+        return next(f for f in overview if f["model"] == "orders"), run["freshness"][0]
+
+    for row in seen("lead"):
+        assert row["detail"] == "QueryError" and row["reason"] == "model_error"
+    for row in seen("analyst"):
+        assert "detail" not in row and row["reason"] == "model_error"

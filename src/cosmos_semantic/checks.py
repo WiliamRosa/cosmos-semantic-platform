@@ -180,7 +180,9 @@ def check_freshness(
     ``age_days`` and ``stale`` come from ``evidence.freshness_entry``, so a check and an
     answer judge the same day the same way. It runs as an operator with no user context, so a
     model whose row filters need one is ``skipped`` (``reason: row_filters_need_user``): its
-    freshness differs per user. A model runs on its own ``data_source``, or on
+    freshness differs per user. A personal or sensitive time dimension is ``skipped``
+    (``reason: sensitive``), and a model refused for another reason, such as a row filter on
+    an undeclared ``$user`` field, is an ``error`` (``reason: model_error``). A model runs on its own ``data_source``, or on
     ``default_source`` when it names none, as answers resolve it; a model on another source
     than the run's ``source`` is ``skipped``. Without a connector nothing is checked (an empty
     list). ``status`` is ``ok`` or ``stale`` (``age_days`` above ``max_age``), or ``error``
@@ -217,6 +219,11 @@ def check_freshness(
             )
             out.append(item)
             continue
+        if dim.sensitivity:
+            # Personal or sensitive data (LGPD): its range is never listed.
+            item.update(status="skipped", reason="sensitive")
+            out.append(item)
+            continue
         day = as_of or planner.now().date()
         item["as_of"] = day.isoformat()
         try:
@@ -224,8 +231,9 @@ def check_freshness(
                 item["time_dimension"], Principal(channel="cli"), as_of=day
             )
         except PolicyError as exc:
-            # A row filter that needs a user attribute: one record cannot stand for every user.
-            item.update(status="skipped", reason="row_filters_need_user", detail=str(exc))
+            item.update(_policy_cause(planner, item["time_dimension"], day))
+            if item["status"] == "error" and details is not None:
+                details[name] = f"{type(exc).__name__}: {exc}"
             out.append(item)
             continue
         except CosmosError as exc:
@@ -254,6 +262,30 @@ def check_freshness(
             item["status"] = "stale" if entry["stale"] else "ok"
         out.append(item)
     return out
+
+
+def _policy_cause(planner: Any, member: str, day: dt.date) -> dict[str, Any]:
+    """Why the freshness query of ``member`` was refused without a user context: when it
+    plans with every declared user attribute set, a row filter needs a user attribute
+    (``skipped``, ``row_filters_need_user``: one record cannot stand for every user);
+    otherwise the model itself is wrong, such as a row filter on an undeclared ``$user``
+    field (``error``, ``model_error``)."""
+    from cosmos_semantic.errors import PolicyError
+    from cosmos_semantic.planner import Principal
+
+    # Placeholder values, only to plan: this SQL never runs.
+    anyone = Principal(user={f: "x" for f in planner.graph.project.user_context}, channel="cli")
+    try:
+        planner.plan_time_range(member, anyone, as_of=day)
+    except PolicyError:
+        return {"status": "error", "reason": "model_error", "detail": "PolicyError"}
+    except CosmosError as exc:
+        return {"status": "error", "reason": "model_error", "detail": type(exc).__name__}
+    return {
+        "status": "skipped",
+        "reason": "row_filters_need_user",
+        "detail": "a row filter needs a user attribute",
+    }
 
 
 def _freshness_error(

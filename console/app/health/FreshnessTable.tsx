@@ -42,7 +42,11 @@ export function FreshnessTable({
                 ? t("health.freshness.withheld")
                 : f.reason === "row_filters_need_user"
                   ? t("health.freshness.needsUser")
-                  : f.status === "stale" && rowMode === "warn"
+                  : f.reason === "sensitive"
+                    ? t("health.freshness.sensitive")
+                    : f.reason === "model_error"
+                      ? t("health.freshness.modelError")
+                      : f.status === "stale" && rowMode === "warn"
                     ? t("health.freshness.warnOnly")
                     : f.detail;
             return (

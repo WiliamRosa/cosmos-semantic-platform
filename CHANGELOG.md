@@ -19,6 +19,13 @@ format or the API; such changes are listed under **Changed**.
   `freshness`, the latest measurement per model, and each run summary counts them; the Checks
   page lists them next to the reconciliations, and withholds the day of a model whose freshness
   depends on the user. See [Stale data](docs/ci.md#stale-data).
+  **This changes existing CI jobs:** a `cosmos check --cases` or `--run-questions` job against
+  a data source now measures freshness and, by default, fails on stale data; add
+  `--freshness warn` or `--freshness off` to keep the previous exit code. Under `fail`, a model
+  with no row left after its row filters counts as `error` and fails the run too. A personal
+  or sensitive time dimension is skipped (`reason: sensitive`), and a model refused for another
+  reason, such as a row filter on an undeclared `$user` field, is an error
+  (`reason: model_error`). Only console admins see a freshness entry's `detail`.
 - `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`
   business rule (DEC-93, first slice); until now they were refused as "not exported yet". The
   filter carries the rule's **current version**, expanded through its `applies_to` binding, with

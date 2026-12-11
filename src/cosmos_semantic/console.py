@@ -122,12 +122,18 @@ class Console:
             return True
         return False
 
-    def _scoped_freshness(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _scoped_freshness(
+        self, entries: list[dict[str, Any]], principal: Principal | None = None
+    ) -> list[dict[str, Any]]:
         """Freshness entries without the day and age of a model whose freshness depends on
-        the user (``withheld: row_filters``)."""
+        the user (``withheld: row_filters``). Only admins see an entry's ``detail``; everyone
+        sees its ``status`` and ``reason``."""
+        admin = principal is not None and self.is_admin(principal)
         out = []
         cache: dict[str, bool] = {}
         for entry in entries:
+            if not admin and "detail" in entry:
+                entry = {k: v for k, v in entry.items() if k != "detail"}
             member = entry.get("time_dimension")
             if not isinstance(member, str) or entry.get("data_through") is None:
                 out.append(entry)
@@ -139,7 +145,9 @@ class Console:
             out.append(entry)
         return out
 
-    def freshness(self, runs: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    def freshness(
+        self, runs: list[dict[str, Any]] | None = None, principal: Principal | None = None
+    ) -> list[dict[str, Any]]:
         """The latest freshness of each model that declares it (DEC-90), for the Checks page:
         one row per model, ``not_checked`` when no check run has measured it."""
         latest = latest_freshness(self._runs() if runs is None else runs)
@@ -173,7 +181,7 @@ class Console:
                     if key in record:
                         row[key] = record[key]
             rows.append(row)
-        return self._scoped_freshness(rows)
+        return self._scoped_freshness(rows, principal)
 
     # -- health ----------------------------------------------------------------------
 
@@ -257,7 +265,7 @@ class Console:
             },
             "latest_check": _run_summary(latest) if latest else None,
             "checks": [_run_summary(r) for r in full[-30:]],
-            "freshness": self.freshness(runs),
+            "freshness": self.freshness(runs, principal),
             "usage": {
                 "available": self.service.audit_path is not None,
                 "queries_30d": len(recent),
@@ -740,12 +748,17 @@ class Console:
         report = usage_report(self.service.audit_path, self.service.engine.connections, self.graph)
         return {"available": True, **report}
 
-    def runs(self, *, limit: int = 30, offset: int = 0) -> dict[str, Any]:
-        """Check runs, newest first, one page at a time; ``total`` counts every run."""
+    def runs(
+        self, principal: Principal | None = None, *, limit: int = 30, offset: int = 0
+    ) -> dict[str, Any]:
+        """Check runs, newest first, one page at a time; ``total`` counts every run. Freshness
+        entries are scoped for ``principal`` (``_scoped_freshness``)."""
         runs = list(reversed(self._runs()))
         limit, offset = max(limit, 1), max(offset, 0)
         page = [
-            {**r, "freshness": self._scoped_freshness(r["freshness"])} if r.get("freshness") else r
+            {**r, "freshness": self._scoped_freshness(r["freshness"], principal)}
+            if r.get("freshness")
+            else r
             for r in runs[offset : offset + limit]
         ]
         return {
