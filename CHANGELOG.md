@@ -17,6 +17,23 @@ format or the API; such changes are listed under **Changed**.
   `X-Cosmos-Truncated: true` when the row limit cut the answer. The values come from the same
   call as the JSON answer, so row filters and personal-data rules apply unchanged. JSON stays
   the default, and errors stay JSON. The quickstart has a Power Query example.
+- Stale data in `cosmos check` and on the console Checks page (DEC-90). With a data source,
+  `cosmos check` checks each model that declares `freshness` with the query an answer's evidence
+  already runs (DEC-64): it prints and records `data_through`, its age and whether it is stale.
+  A stale model, or one whose freshness cannot be checked, fails the check; `--freshness warn`
+  only reports it, `--freshness off` skips it, and `--freshness fail|warn` alone opens the data
+  source for freshness only. `--github` annotates a stale model on its time dimension. A model
+  whose row filters need a user attribute is skipped. `GET /v1/console/overview` adds
+  `freshness`, the latest measurement per model, and each run summary counts them; the Checks
+  page lists them next to the reconciliations, and withholds the day of a model whose freshness
+  depends on the user. See [Stale data](docs/ci.md#stale-data).
+  **This changes existing CI jobs:** a `cosmos check --cases` or `--run-questions` job against
+  a data source now measures freshness and, by default, fails on stale data; add
+  `--freshness warn` or `--freshness off` to keep the previous exit code. Under `fail`, a model
+  with no row left after its row filters counts as `error` and fails the run too. A personal
+  or sensitive time dimension is skipped (`reason: sensitive`), and a model refused for another
+  reason, such as a row filter on an undeclared `$user` field, is an error
+  (`reason: model_error`). Only console admins see a freshness entry's `detail`.
 - `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`
   business rule (DEC-93, first slice); until now they were refused as "not exported yet". The
   filter carries the rule's **current version**, expanded through its `applies_to` binding, with

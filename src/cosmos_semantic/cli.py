@@ -10,7 +10,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated, Literal, NoReturn
 
 import typer
 
@@ -1142,12 +1142,24 @@ def check(
             "expected rows; without it (or --cases) they are only planned.",
         ),
     ] = False,
+    freshness: Annotated[
+        Literal["fail", "warn", "off"] | None,
+        typer.Option(
+            "--freshness",
+            help="The freshness of each model that declares it, checked on the data source "
+            "(always with --cases or --run-questions): `fail` (the default) fails the check "
+            "when a model is stale, `warn` only reports it, `off` skips it. `fail` or `warn` "
+            "alone opens the data source for it.",
+        ),
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
     github: GithubOpt = False,
 ) -> None:
     """Runs the rule tests, the reconciliation cases and the verified questions and records
     the run, so the console shows health over time. Exits with 1 when a test, a
     reconciliation or a verified question fails (for CI).
+    With a data source it also checks the freshness of each model that declares it (DEC-90):
+    a stale model fails the check, or only warns with --freshness warn.
     Risky data source settings, such as a BigQuery source without a byte cap, and risky
     identity settings, such as COSMOS_OIDC_ISSUER without COSMOS_OIDC_AUDIENCE, are warnings on
     standard error (with --github, annotations on standard output)."""
@@ -1165,9 +1177,12 @@ def check(
         loaded, cases_hash = cases_from_bytes(cases.read_bytes()) if cases else ([], None)
         # The values behind a failing verified question: printed here, never logged.
         details: dict[str, str] = {}
+        fresh_details: dict[str, str] = {}
         name = None
+        default = None
         conns = None
-        if loaded or run_questions:
+        measure = freshness in ("fail", "warn")
+        if loaded or run_questions or measure:
             conns = load_connections(connections)
         elif connections.exists():
             # Only for the warnings: without cases the check does not need the connections.
@@ -1183,17 +1198,28 @@ def check(
                 typer.echo(_annotation("warning", warning))
             else:
                 typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
-        if loaded or run_questions:
+        if loaded or run_questions or measure:
             name = source or conns.default or next(iter(conns.data_sources))
+            # The source answers read a model without `data_source` from (Engine).
+            default = conns.default or (
+                next(iter(conns.data_sources)) if len(conns.data_sources) == 1 else None
+            )
             connector = connect(conns.data_sources[name])
         run = run_checks(
             graph,
             model_hash=EvidenceBuilder(graph).model_hash,
-            connector=connector,
+            # --freshness alone opens the data source for freshness only: the verified
+            # questions stay planned, as without it.
+            connector=connector if loaded or run_questions else None,
             source=name,
             cases=loaded,
             verified_questions=True,
             verified_details=details,
+            freshness=freshness != "off",
+            freshness_mode=freshness or "fail",
+            freshness_connector=connector,
+            default_source=default,
+            freshness_details=fresh_details,
         )
         # The cases file this run read: the API and MCP (COSMOS_CHECK_CASES) should read the
         # same one, since health matches cases by id.
@@ -1249,9 +1275,41 @@ def check(
                 if item["outcome"] == "pass"
                 else None,
             )
+        _print_freshness(run, fresh_details, github)
         typer.echo(f"recorded in {path}" if path else "not recorded (set COSMOS_RUNS_LOG or --log)")
     if not run_ok(run):
         raise typer.Exit(1)
+
+
+def _print_freshness(run: dict, details: dict[str, str], github: bool) -> None:
+    """One line per model that declares freshness (DEC-90). With --github, the stale or
+    failed ones are annotations instead."""
+    entries = run.get("freshness", [])
+    if not entries:
+        return
+    measured = [f for f in entries if f["status"] != "skipped"]
+    fresh = sum(1 for f in measured if f["status"] == "ok")
+    typer.echo(
+        f"freshness        {fresh}/{len(measured)} fresh"
+        + (" (stale data only warns)" if run.get("freshness_mode") == "warn" else "")
+    )
+    fail = run.get("freshness_mode") == "fail"
+    for item in entries:
+        status = item["status"]
+        if github and status in ("stale", "error"):
+            continue
+        through = f"data through {item['data_through']}, " if item.get("data_through") else ""
+        age = f"age {item['age_days']} days, " if item.get("age_days") is not None else ""
+        detail = details.get(item["model"], item.get("detail", ""))
+        typer.secho(
+            f"{item['model']:20} {status:7} {through}{age}max_age {item['max_age']}"
+            + (f"; {detail}" if detail else ""),
+            fg=typer.colors.GREEN
+            if status == "ok"
+            else (typer.colors.RED if fail else typer.colors.YELLOW)
+            if status in ("stale", "error")
+            else None,
+        )
 
 
 def _locate_cases(cases: Path) -> dict[str, int]:
@@ -1275,7 +1333,10 @@ def _print_check_annotations(
     run: dict, model: Path, cases: Path | None, details: dict[str, str] | None = None
 ) -> None:
     """A check run's failures as GitHub Actions annotations: each failing rule test on its
-    rule's YAML, each failing or erroring reconciliation case on its case."""
+    rule's YAML, each failing or erroring reconciliation case on its case, and each stale
+    model on the time dimension that declares its freshness (DEC-90; a warning under
+    ``--freshness warn``)."""
+    from cosmos_semantic.checks import freshness_failed
     from cosmos_semantic.loader import locate_members, member_source
 
     failures = run["rule_tests"]["failures"]
@@ -1324,6 +1385,31 @@ def _print_check_annotations(
                 file=source[0] if source else None,
                 line=source[1] if source else None,
                 title=member,
+            )
+        )
+    stale = freshness_failed(run)
+    members = locate_members(model) if stale else {}
+    severity = "error" if run.get("freshness_mode") == "fail" else "warning"
+    for item in stale:
+        model_name, _, dim = item["time_dimension"].partition(".")
+        member = f"semantic_models.{model_name}.dimensions.{dim}"
+        source = member_source(member, members)
+        if item["status"] == "stale":
+            message = (
+                f"data through {item['data_through']}, {item['age_days']} days old; "
+                f"max_age is {item['max_age']}"
+            )
+        else:
+            # The recorded detail only (an error type or a fixed sentence): annotations are
+            # public on a public repository, and a database message may quote the SQL.
+            message = f"freshness could not be checked: {item.get('detail') or 'error'}"
+        typer.echo(
+            _annotation(
+                severity,
+                message,
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=f"freshness {item['model']}",
             )
         )
 

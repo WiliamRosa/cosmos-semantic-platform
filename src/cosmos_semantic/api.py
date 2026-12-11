@@ -430,8 +430,8 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
         )
 
     @app.get("/v1/console/runs", summary="Console: check runs (rule tests, reconciliations)")
-    def console_runs(_user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
-        return console.runs(limit=min(limit, 500), offset=offset)
+    def console_runs(user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
+        return console.runs(user, limit=min(limit, 500), offset=offset)
 
     @app.get(
         "/v1/console/reconciliations/{case}",
