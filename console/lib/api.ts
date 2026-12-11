@@ -285,6 +285,8 @@ export interface AnswerRow {
   error: string | null;
   duration_ms: number | null;
   row_count: number | null;
+  /** Set when the answer was produced under View as (DEC-109): not an ordinary answer. */
+  view_as?: ViewAsMarker | null;
 }
 
 export interface RuleExplained {
@@ -591,6 +593,22 @@ export const endpoints = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
     }),
+  /** View as (DEC-109), admins only: whom the admin can view as. */
+  viewAsOptions: () => api<ViewAsOptions>("/v1/console/view-as"),
+  /** The row filters and personal-data rules that apply to that user; nothing is queried. */
+  viewAsPolicies: (target: ViewAsTarget) =>
+    api<ViewAsPolicies>("/v1/console/view-as/policies", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(target),
+    }),
+  /** An answer as that user would get it, narrowed by the admin's own row filters. */
+  viewAsQuery: (target: ViewAsTarget, request: QueryRequest) =>
+    api<QueryResult>("/v1/console/view-as/query", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ as: target, request }),
+    }),
   // The query explorer uses the public API, with the same credential, row filters and audit.
   members: () => api<Members>("/v1/members"),
   dimensionValues: (name: string) =>
@@ -615,6 +633,51 @@ export const endpoints = {
       body: JSON.stringify(request),
     }),
 };
+
+/** Whom View as shows (DEC-109): a user from the audit log, or claims the admin enters. */
+export interface ViewAsTarget {
+  subject?: string;
+  user?: Record<string, string | number | boolean>;
+  channel: "api" | "mcp";
+}
+
+export interface ViewAsOptions {
+  fields: {
+    name: string;
+    claim: string;
+    required: boolean;
+    description: string | null;
+    values_seen: (string | number | boolean)[];
+  }[];
+  users: {
+    subject: string;
+    channel: string | null;
+    user_context: Record<string, string | number | boolean>;
+    last_seen: string | null;
+  }[];
+  channels: ("api" | "mcp")[];
+  viewer: { subject: string | null; user_context: Record<string, unknown> };
+}
+
+/** `view_as` in the evidence of an answer produced under View as. */
+export interface ViewAsMarker {
+  viewer: string | null;
+  as: { subject: string | null; user_context: Record<string, unknown>; channel: string };
+  viewer_row_filters_applied: boolean;
+}
+
+export interface ViewAsPolicies extends ViewAsMarker {
+  row_filters: {
+    model: string;
+    name: string;
+    filter: string;
+    state: "everyone" | "applies" | "denied" | "beyond_your_access";
+    user_fields: Record<string, unknown>;
+    your_fields: Record<string, unknown>;
+    same_as_yours: boolean;
+  }[];
+  personal_data: { dimension: string; sensitivity: string; denied: boolean }[];
+}
 
 /** `GET /v1/members`: what a request can ask for. */
 export interface Members {
@@ -707,6 +770,8 @@ export interface Evidence {
   }[];
   result: { row_count: number; columns: string[]; hash: string };
   caveats: string[];
+  /** Only for an answer produced under View as (DEC-109). */
+  view_as?: ViewAsMarker;
   [key: string]: unknown;
 }
 

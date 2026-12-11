@@ -9,12 +9,12 @@ that metadata, so clients such as Claude can discover the identity provider and 
 import json
 import os
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import anyio
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from cosmos_semantic.auth import Authenticator, AuthError, ForbiddenError
 from cosmos_semantic.csv_export import EVIDENCE_HEADERS, answer_csv, evidence_headers, wants_csv
@@ -61,6 +61,27 @@ class DraftRequest(BaseModel):
     data_source: str | None = Field(None, max_length=128)
     schema_: str | None = Field(None, alias="schema", max_length=128)
     tables: list[str] = Field(..., min_length=1, max_length=100)
+
+
+class ViewAsTarget(BaseModel):
+    """Whom the console views as (DEC-109): a user from the audit log, or entered claims."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    subject: str | None = Field(None, max_length=256)
+    user: dict[str, StrictStr | StrictBool | StrictInt | StrictFloat] | None = Field(
+        None, max_length=64
+    )
+    channel: Literal["api", "mcp"] = "api"
+
+
+class ViewAsQuery(BaseModel):
+    """The body of `POST /v1/console/view-as/query` (DEC-109)."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    as_: ViewAsTarget = Field(..., alias="as")
+    request: QueryRequest
 
 
 class MCPAuthGate:
@@ -428,6 +449,27 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
         return console.draft_model(
             user, tables=request.tables, data_source=request.data_source, schema=request.schema_
         )
+
+    @app.get("/v1/console/view-as", summary="Console: whom an admin can view as (admins)")
+    def console_view_as(user: User) -> dict[str, Any]:
+        return console.view_as_options(user)
+
+    @app.post(
+        "/v1/console/view-as/policies",
+        summary="Console: the row filters and personal-data rules for a user (admins)",
+    )
+    def console_view_as_policies(target: ViewAsTarget, user: User) -> dict[str, Any]:
+        return console.view_as_policies(user, target.model_dump())
+
+    @app.post(
+        "/v1/console/view-as/query",
+        summary=(
+            "Console: an answer as another user would get it, never more than the admin "
+            "sees, marked as View as in its evidence (admins)"
+        ),
+    )
+    def console_view_as_query(body: ViewAsQuery, user: User) -> dict[str, Any]:
+        return console.view_as_query(user, body.as_.model_dump(), body.request)
 
     @app.get("/v1/console/runs", summary="Console: check runs (rule tests, reconciliations)")
     def console_runs(user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
