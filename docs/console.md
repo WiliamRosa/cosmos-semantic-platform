@@ -125,7 +125,7 @@ when the server does not serve MCP. With the console's dev server on another ori
 | Catalog | What does this metric or rule mean, and can I trust it? Definition, formula, versions, reconciliations, trust badges, what depends on it, recent answers |
 | Answers | Where did this number come from? Formula, rules, user context, SQL and fingerprints, with a button to reproduce it |
 | Query explorer | What does this metric say by these dimensions, and why? A result table, the generated SQL and the evidence envelope, drawn as a chain by "Why this number?". "Why did this change?" splits the change between two periods by dimension values |
-| Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again |
+| Checks | What did each check run find? Rule tests and reconciliations with the likely cause of each divergence; "Details" on a case opens the rows that do not match, the causes and the tolerance, and admins can run it again. "Data freshness" lists each model that declares `freshness` with the latest day `cosmos check` found and whether it is stale (DEC-90) |
 | Usage and cost | Who asks what, and at what estimated cost? Admins only |
 | Create my model | What would a model of these tables look like? A draft from the database catalog, checked by `cosmos validate`, to download and publish through review. Admins only |
 | View as | What does this user or agent see? The row filters and personal-data rules that apply to them, and answers as they would get them, never more than you may see yourself. Admins only |
@@ -217,6 +217,20 @@ Health always uses the same four states:
 
 A metric's page also says when it was last reconciled and when the rule tests last ran. With `health.max_age` in the model (for example `7 days`), a metric whose last reconciliation is older than that needs attention ([member health](architecture.md#member-health)).
 
+## Data freshness on the Checks page
+
+A model that declares `freshness` is checked by `cosmos check` with a data source (DEC-90, see
+[Stale data](ci.md#stale-data)). The Checks page lists, from `GET /v1/console/overview`
+(`freshness`), the latest measurement of each such model: its status (fresh, stale, could not
+check, skipped or not checked yet), the latest day with rows, its age and `max_age`, and when
+the run measured it. Each run's card lists the models that run measured, next to its
+reconciliations; a run where a model was stale fails unless it ran with `--freshness warn`.
+The day is measured with no user context, so it is the same for every viewer. When a model's
+row filters need a user attribute, the check skips it, and the console withholds the day of any
+older record of it (`withheld: row_filters`): each answer's evidence shows the caller's own
+`data_through` instead. Every viewer sees each entry's status and `reason`; only admins
+(`COSMOS_CONSOLE_ADMINS`) see its `detail` (an error type or why it was skipped).
+
 ## Query explorer
 
 The query explorer (`/console/explore/`) asks a governed metric by dimensions, a time grain and filters. It is the read-only first slice of the phase-4 playground (DEC-41).
@@ -240,10 +254,12 @@ The query explorer (`/console/explore/`) asks a governed metric by dimensions, a
 
 An answer has two downloads (DEC-94), both built in the browser from the response the page already has, with no further request:
 
-- **Download CSV**: the rows of the result table, with the column headings shown in the table as the header. The file is UTF-8 with a byte order mark, so Excel reads accents correctly, and fields with a comma, a quote or a line break are quoted (RFC 4180). Numbers are written as numbers. A text cell that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, so a spreadsheet does not run it as a formula; a plain negative number is left as it is.
+- **Download CSV**: the rows of the result table (the same rules as `POST /v1/query` with `Accept: text/csv`, DEC-113), with the column headings shown in the table as the header. The file is UTF-8 with a byte order mark, so Excel reads accents correctly, and fields with a comma, a quote or a line break are quoted (RFC 4180). Numbers are written as numbers. A text cell that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, so a spreadsheet does not run it as a formula; a plain negative number is left as it is.
 - **Download evidence**: the evidence envelope as pretty-printed JSON: the query id, the SQL and its hash, the rules, the row filters applied, the caveats, the reference date and the rest of what the API returned.
 
 The files are named after the metric and the query id (`cosmos-revenue-<query id>.csv`, `cosmos-revenue-<query id>-evidence.json`). They hold only what the API returned to the console's credential, so personal data the API refuses or masks stays refused or masked. The evidence file includes the caller's identity claims (`user_context`) and the SQL, as the page does; it is saved unencrypted, so handle it like the answer itself.
+
+When the server signs its evidence (DEC-101), the two files check each other offline: `cosmos verify cosmos-revenue-<query id>.csv --evidence cosmos-revenue-<query id>-evidence.json --public-key key.pub` (DEC-115) checks the signature and recomputes `result_hash` from the CSV, so an edited cell fails. A CSV of an answer cut at the explorer's row limit is reported as not verified (exit 3). See [Signed evidence](architecture.md#signed-evidence).
 
 ### Why this number?
 

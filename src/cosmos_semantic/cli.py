@@ -10,7 +10,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated, Literal, NoReturn
 
 import typer
 
@@ -825,33 +825,55 @@ def verify(
     answer: Annotated[
         Path,
         typer.Argument(
-            help="An answer (REST, MCP or `cosmos query --json`) or an evidence envelope (JSON)."
+            help=(
+                "An answer (REST, MCP or `cosmos query --json`), an evidence envelope (JSON), "
+                "or an answer CSV (the console's download) with --evidence."
+            )
         ),
     ],
     public_key: Annotated[
         Path,
         typer.Option("--public-key", "-k", help="The server's Ed25519 public key (PEM)."),
     ],
+    evidence: Annotated[
+        Path | None,
+        typer.Option(
+            "--evidence",
+            "-e",
+            help=(
+                "The evidence of an answer CSV: the console's evidence download, or the "
+                "answer as JSON. With it, ANSWER is read as CSV."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Checks a signed answer offline (DEC-101): the evidence signature, and the result hash
     recomputed from the rows when the file has them. Needs no data source.
+
+    A CSV answer (DEC-115), such as the console's "Download CSV", is checked with its evidence
+    file: `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub`.
 
     The public key must come from the server's operator through a channel you trust: the
     command does not compare it with the envelope's `key_id`, which is only a label.
 
     Exit codes: 0 the signature is valid and the rows match the signed `result.hash`;
-    1 the evidence is unsigned, the signature is invalid or the rows do not match;
-    2 the file or the key cannot be read; 3 the signature is valid but the rows are NOT
-    verified (the file has no rows, or not all of them, or they do not match while holding
-    nulls, which may be a NaN or infinity the server hashed: JSON cannot carry those).
+    1 the evidence is unsigned, the signature is invalid or the rows do not match (a CSV
+    whose header, a row or a value was changed); 2 a file or the key cannot be read; 3 the
+    signature is valid but the rows are NOT verified (the file has no rows, or not all of
+    them, such as a CSV cut at the row limit, or they do not match while holding values the
+    file cannot carry exactly: nulls that may be a NaN or infinity the server hashed, which
+    JSON and CSV cannot carry, and, in a CSV, empty cells that may be null or empty text).
 
     Example:
 
         cosmos verify answer.json --public-key key.pub
+        cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub
     """
     from cosmos_semantic.evidence import (
         SignatureError,
+        csv_rows_match_result_hash,
         load_public_key,
+        read_csv_answer,
         rows_match_result_hash,
         signature_valid,
     )
@@ -860,16 +882,38 @@ def verify(
         typer.secho(message, fg=typer.colors.RED, err=True)
         raise typer.Exit(code)
 
-    try:
-        data = json.loads(answer.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
-        stop(f"error: cannot read {answer} as JSON", 2)
-    if isinstance(data, dict) and isinstance(data.get("evidence"), dict):
-        envelope, rows = data["evidence"], data.get("rows")
-    elif isinstance(data, dict) and isinstance(data.get("result"), dict):
-        envelope, rows = data, None  # the console's "Download evidence" file (DEC-94)
+    def load(path: Path) -> tuple[dict, object, dict]:
+        """The envelope, the rows (None when absent) and the whole JSON document."""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            stop(f"error: cannot read {path} as JSON", 2)
+        if isinstance(data, dict) and isinstance(data.get("evidence"), dict):
+            return data["evidence"], data.get("rows"), data
+        if isinstance(data, dict) and isinstance(data.get("result"), dict):
+            return data, None, data  # the console's "Download evidence" file (DEC-94)
+        stop(f"error: {path} is neither an answer nor an evidence envelope", 2)
+
+    if evidence is None and answer.suffix.lower() == ".csv":
+        stop(f"error: {answer} is a CSV; give its evidence with --evidence", 2)
+    if evidence is not None and answer.suffix.lower() == ".json":
+        stop(
+            f"error: with --evidence, {answer} must be the answer CSV; verify a JSON answer "
+            "without --evidence",
+            2,
+        )
+    table: tuple[list[str], list[list[str]]] | None = None
+    if evidence is not None:
+        envelope, _, data = load(evidence)
+        rows = None
+        try:
+            table = read_csv_answer(answer.read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError):
+            stop(f"error: cannot read {answer} as UTF-8 text", 2)
+        except ValueError as exc:
+            stop(f"error: cannot read {answer} as CSV: {exc}", 2)
     else:
-        stop(f"error: {answer} is neither an answer nor an evidence envelope", 2)
+        envelope, rows, data = load(answer)
     try:
         pem = public_key.read_bytes()
     except OSError:
@@ -896,6 +940,27 @@ def verify(
         fg=typer.colors.GREEN,
     )
     signed_hash = _printable(result.get("hash"))[:16]
+    if table is not None:
+        check = csv_rows_match_result_hash(envelope, *table)
+        detail = _printable(check.detail, limit=1000)
+        if check.status == "truncated":
+            stop(
+                f"rows NOT verified: {detail}, so result_hash {signed_hash} was not recomputed",
+                3,
+            )
+        if check.status == "unverifiable":
+            stop(
+                f"rows NOT verified: the CSV does not match the signed result_hash "
+                f"{signed_hash}, and it may have lost what the server hashed: {detail}; a "
+                "change cannot be told apart",
+                3,
+            )
+        if check.status != "match":
+            stop(
+                f"invalid: the CSV does not match the signed result_hash {signed_hash}: {detail}", 1
+            )
+        typer.secho(f"result_hash matches the {check.rows} rows of the CSV", fg=typer.colors.GREEN)
+        return
     if not isinstance(rows, list):
         stop(
             f"rows NOT verified: the file has no rows (an evidence file), so result_hash "
@@ -1142,12 +1207,24 @@ def check(
             "expected rows; without it (or --cases) they are only planned.",
         ),
     ] = False,
+    freshness: Annotated[
+        Literal["fail", "warn", "off"] | None,
+        typer.Option(
+            "--freshness",
+            help="The freshness of each model that declares it, checked on the data source "
+            "(always with --cases or --run-questions): `fail` (the default) fails the check "
+            "when a model is stale, `warn` only reports it, `off` skips it. `fail` or `warn` "
+            "alone opens the data source for it.",
+        ),
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
     github: GithubOpt = False,
 ) -> None:
     """Runs the rule tests, the reconciliation cases and the verified questions and records
     the run, so the console shows health over time. Exits with 1 when a test, a
     reconciliation or a verified question fails (for CI).
+    With a data source it also checks the freshness of each model that declares it (DEC-90):
+    a stale model fails the check, or only warns with --freshness warn.
     Risky data source settings, such as a BigQuery source without a byte cap, and risky
     identity settings, such as COSMOS_OIDC_ISSUER without COSMOS_OIDC_AUDIENCE, are warnings on
     standard error (with --github, annotations on standard output)."""
@@ -1165,9 +1242,12 @@ def check(
         loaded, cases_hash = cases_from_bytes(cases.read_bytes()) if cases else ([], None)
         # The values behind a failing verified question: printed here, never logged.
         details: dict[str, str] = {}
+        fresh_details: dict[str, str] = {}
         name = None
+        default = None
         conns = None
-        if loaded or run_questions:
+        measure = freshness in ("fail", "warn")
+        if loaded or run_questions or measure:
             conns = load_connections(connections)
         elif connections.exists():
             # Only for the warnings: without cases the check does not need the connections.
@@ -1183,17 +1263,28 @@ def check(
                 typer.echo(_annotation("warning", warning))
             else:
                 typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
-        if loaded or run_questions:
+        if loaded or run_questions or measure:
             name = source or conns.default or next(iter(conns.data_sources))
+            # The source answers read a model without `data_source` from (Engine).
+            default = conns.default or (
+                next(iter(conns.data_sources)) if len(conns.data_sources) == 1 else None
+            )
             connector = connect(conns.data_sources[name])
         run = run_checks(
             graph,
             model_hash=EvidenceBuilder(graph).model_hash,
-            connector=connector,
+            # --freshness alone opens the data source for freshness only: the verified
+            # questions stay planned, as without it.
+            connector=connector if loaded or run_questions else None,
             source=name,
             cases=loaded,
             verified_questions=True,
             verified_details=details,
+            freshness=freshness != "off",
+            freshness_mode=freshness or "fail",
+            freshness_connector=connector,
+            default_source=default,
+            freshness_details=fresh_details,
         )
         # The cases file this run read: the API and MCP (COSMOS_CHECK_CASES) should read the
         # same one, since health matches cases by id.
@@ -1249,9 +1340,41 @@ def check(
                 if item["outcome"] == "pass"
                 else None,
             )
+        _print_freshness(run, fresh_details, github)
         typer.echo(f"recorded in {path}" if path else "not recorded (set COSMOS_RUNS_LOG or --log)")
     if not run_ok(run):
         raise typer.Exit(1)
+
+
+def _print_freshness(run: dict, details: dict[str, str], github: bool) -> None:
+    """One line per model that declares freshness (DEC-90). With --github, the stale or
+    failed ones are annotations instead."""
+    entries = run.get("freshness", [])
+    if not entries:
+        return
+    measured = [f for f in entries if f["status"] != "skipped"]
+    fresh = sum(1 for f in measured if f["status"] == "ok")
+    typer.echo(
+        f"freshness        {fresh}/{len(measured)} fresh"
+        + (" (stale data only warns)" if run.get("freshness_mode") == "warn" else "")
+    )
+    fail = run.get("freshness_mode") == "fail"
+    for item in entries:
+        status = item["status"]
+        if github and status in ("stale", "error"):
+            continue
+        through = f"data through {item['data_through']}, " if item.get("data_through") else ""
+        age = f"age {item['age_days']} days, " if item.get("age_days") is not None else ""
+        detail = details.get(item["model"], item.get("detail", ""))
+        typer.secho(
+            f"{item['model']:20} {status:7} {through}{age}max_age {item['max_age']}"
+            + (f"; {detail}" if detail else ""),
+            fg=typer.colors.GREEN
+            if status == "ok"
+            else (typer.colors.RED if fail else typer.colors.YELLOW)
+            if status in ("stale", "error")
+            else None,
+        )
 
 
 def _locate_cases(cases: Path) -> dict[str, int]:
@@ -1275,7 +1398,10 @@ def _print_check_annotations(
     run: dict, model: Path, cases: Path | None, details: dict[str, str] | None = None
 ) -> None:
     """A check run's failures as GitHub Actions annotations: each failing rule test on its
-    rule's YAML, each failing or erroring reconciliation case on its case."""
+    rule's YAML, each failing or erroring reconciliation case on its case, and each stale
+    model on the time dimension that declares its freshness (DEC-90; a warning under
+    ``--freshness warn``)."""
+    from cosmos_semantic.checks import freshness_failed
     from cosmos_semantic.loader import locate_members, member_source
 
     failures = run["rule_tests"]["failures"]
@@ -1324,6 +1450,31 @@ def _print_check_annotations(
                 file=source[0] if source else None,
                 line=source[1] if source else None,
                 title=member,
+            )
+        )
+    stale = freshness_failed(run)
+    members = locate_members(model) if stale else {}
+    severity = "error" if run.get("freshness_mode") == "fail" else "warning"
+    for item in stale:
+        model_name, _, dim = item["time_dimension"].partition(".")
+        member = f"semantic_models.{model_name}.dimensions.{dim}"
+        source = member_source(member, members)
+        if item["status"] == "stale":
+            message = (
+                f"data through {item['data_through']}, {item['age_days']} days old; "
+                f"max_age is {item['max_age']}"
+            )
+        else:
+            # The recorded detail only (an error type or a fixed sentence): annotations are
+            # public on a public repository, and a database message may quote the SQL.
+            message = f"freshness could not be checked: {item.get('detail') or 'error'}"
+        typer.echo(
+            _annotation(
+                severity,
+                message,
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=f"freshness {item['model']}",
             )
         )
 

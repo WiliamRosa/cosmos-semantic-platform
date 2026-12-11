@@ -17,6 +17,8 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from cosmos_semantic.auth import Authenticator, AuthError, ForbiddenError
+from cosmos_semantic.csv_export import EVIDENCE_HEADERS, answer_csv, evidence_headers, wants_csv
+from cosmos_semantic.csv_export import MEDIA_TYPE as CSV_MEDIA_TYPE
 from cosmos_semantic.errors import (
     ConnectorError,
     CosmosError,
@@ -275,9 +277,31 @@ def create_app(
     def impact(name: str, user: User) -> dict[str, Any]:
         return service.impact(name, requester=user)
 
-    @app.post("/v1/query", summary="Run a metrics request on the data source")
-    def query(request: QueryRequest, user: User) -> dict[str, Any]:
-        return service.query(request, user)
+    @app.post(
+        "/v1/query",
+        summary="Run a metrics request on the data source",
+        description=(
+            "Answers in JSON. With `Accept: text/csv` the same answer comes as CSV (UTF-8 with "
+            "a BOM, RFC 4180, formula-guarded text cells) for Excel and Power Query, and the "
+            "evidence moves to the headers `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and "
+            "`X-Cosmos-Result-Hash`, plus `X-Cosmos-Truncated: true` when the row limit cut "
+            "the answer (DEC-113). Errors are JSON either way."
+        ),
+        response_model=None,
+        responses={200: {"content": {"application/json": {}, "text/csv": {}}}},
+    )
+    def query(
+        request: QueryRequest,
+        user: User,
+        accept: Annotated[str | None, Header()] = None,
+    ) -> dict[str, Any] | Response:
+        answer = service.query(request, user)
+        if not wants_csv(accept):
+            return answer
+        # The same service call as JSON: row filters and personal-data rules already applied.
+        return Response(
+            answer_csv(answer), media_type=CSV_MEDIA_TYPE, headers=evidence_headers(answer)
+        )
 
     @app.post(
         "/v1/explain-change",
@@ -448,8 +472,8 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
         return console.view_as_query(user, body.as_.model_dump(), body.request)
 
     @app.get("/v1/console/runs", summary="Console: check runs (rule tests, reconciliations)")
-    def console_runs(_user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
-        return console.runs(limit=min(limit, 500), offset=offset)
+    def console_runs(user: User, limit: int = 30, offset: int = 0) -> dict[str, Any]:
+        return console.runs(user, limit=min(limit, 500), offset=offset)
 
     @app.get(
         "/v1/console/reconciliations/{case}",
@@ -489,6 +513,7 @@ def _add_console(app: FastAPI, service: SemanticService, User: Any) -> Any:
                 "Mcp-Session-Id",
                 "Mcp-Protocol-Version",
             ],
-            expose_headers=["Mcp-Session-Id"],
+            # The MCP session, and the evidence of a CSV answer (DEC-113).
+            expose_headers=["Mcp-Session-Id", *EVIDENCE_HEADERS],
         )
     return console

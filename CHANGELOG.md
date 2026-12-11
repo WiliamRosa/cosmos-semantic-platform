@@ -18,6 +18,47 @@ format or the API; such changes are listed under **Changed**.
   answer does not replay, is marked in the Answers view and is counted apart in usage. New
   endpoints `GET /v1/console/view-as`, `POST /v1/console/view-as/policies` and
   `POST /v1/console/view-as/query`, admins only. See [View as](docs/console.md#view-as).
+- `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub` checks a CSV
+  answer, such as the console's **Download CSV**, against its signed evidence (DEC-115, after
+  DEC-101): it checks the signature, reads the CSV back to the values the server hashed (byte
+  order mark, RFC 4180, member or column names in the header, the formula guard taken off, each
+  column read as the types its cells allow, its declared type first) and recomputes
+  `result_hash`. An edited cell, another header or an extra row fails (exit 1); a CSV with fewer
+  rows than signed, such as one cut at the row limit, is not verified (exit 3); and so is a
+  mismatch the CSV cannot settle, with the column and the reason named: empty cells that may be
+  a NaN or an infinity (which the server hashes, as the docs now state for JSON too), empty
+  cells that may be null or empty text, quoted text that may or may not carry the guard, and
+  integers of 2^53 or more that the browser rounds, and a `0` that may be a -0.0. Only the
+  spellings the console (and the server's CSV, DEC-113) writes are read as numbers and booleans;
+  a cell over 64 characters is read as text only, and the combinations tried are bounded (most
+  likely first, at most 1,024 and 20 million cells hashed), the rest making a mismatch exit 3.
+  The docs state that exit 3 can hide an edit, and what a match does not prove.
+
+- `POST /v1/query` answers as CSV with `Accept: text/csv` (DEC-113), for Excel and Power Query:
+  UTF-8 with a byte order mark, RFC 4180 quoting and the formula guard of the console's CSV
+  download (DEC-94), now also on the server in `cosmos_semantic.csv_export`, with a test that
+  runs both implementations on the same rows. The evidence comes in the headers
+  `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and `X-Cosmos-Result-Hash`, plus
+  `X-Cosmos-Truncated: true` when the row limit cut the answer. The values come from the same
+  call as the JSON answer, so row filters and personal-data rules apply unchanged. JSON stays
+  the default, and errors stay JSON. The quickstart has a Power Query example.
+- Stale data in `cosmos check` and on the console Checks page (DEC-90). With a data source,
+  `cosmos check` checks each model that declares `freshness` with the query an answer's evidence
+  already runs (DEC-64): it prints and records `data_through`, its age and whether it is stale.
+  A stale model, or one whose freshness cannot be checked, fails the check; `--freshness warn`
+  only reports it, `--freshness off` skips it, and `--freshness fail|warn` alone opens the data
+  source for freshness only. `--github` annotates a stale model on its time dimension. A model
+  whose row filters need a user attribute is skipped. `GET /v1/console/overview` adds
+  `freshness`, the latest measurement per model, and each run summary counts them; the Checks
+  page lists them next to the reconciliations, and withholds the day of a model whose freshness
+  depends on the user. See [Stale data](docs/ci.md#stale-data).
+  **This changes existing CI jobs:** a `cosmos check --cases` or `--run-questions` job against
+  a data source now measures freshness and, by default, fails on stale data; add
+  `--freshness warn` or `--freshness off` to keep the previous exit code. Under `fail`, a model
+  with no row left after its row filters counts as `error` and fails the run too. A personal
+  or sensitive time dimension is skipped (`reason: sensitive`), and a model refused for another
+  reason, such as a row filter on an undeclared `$user` field, is an error
+  (`reason: model_error`). Only console admins see a freshness entry's `detail`.
 - `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`
   business rule (DEC-93, first slice); until now they were refused as "not exported yet". The
   filter carries the rule's **current version**, expanded through its `applies_to` binding, with

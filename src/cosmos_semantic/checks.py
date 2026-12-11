@@ -9,6 +9,14 @@ writes to it. A case compares values within the tolerance its metric declares
 
 A run of ``cosmos check`` also checks the model's verified questions (DEC-104): each must plan
 as an agent would ask it and, with a data source, return its expected rows.
+
+With a data source, a run also checks the freshness of each model that declares it (DEC-90,
+recorded as DEC-116 reads it): the same query an answer's evidence runs (DEC-64), at the run's
+``as_of``, under the model's own row filters, as an operator with no user context. Each entry
+keeps the model, the latest day with rows (``data_through``), its age, ``max_age`` and a
+status (``ok``, ``stale``, ``error`` or ``skipped``); never a metric value, the SQL or a
+database message. The run records ``freshness_mode``: under ``fail`` (the default) a stale or
+failed freshness check fails the run; under ``warn`` it is only reported.
 """
 
 from __future__ import annotations
@@ -42,6 +50,12 @@ def run_checks(
     reports: dict[str, dict[str, Any]] | None = None,
     verified_questions: bool = False,
     verified_details: dict[str, str] | None = None,
+    freshness: bool = False,
+    freshness_mode: str = "fail",
+    freshness_connector: Connector | None = None,
+    freshness_details: dict[str, str] | None = None,
+    default_source: str | None = None,
+    as_of: dt.date | None = None,
 ) -> dict[str, Any]:
     """One check run. Reconciliations need a connector; rule tests run on DuckDB alone.
 
@@ -51,7 +65,10 @@ def run_checks(
     ``verified_questions`` also checks the model's verified questions (DEC-104): planned
     without a connector, run and compared with their expected rows with one. The run keeps no
     value of their answers; ``verified_details``, when given, receives each question's full
-    detail (the values that differ) by id, for the terminal."""
+    detail (the values that differ) by id, for the terminal. ``freshness`` also checks the
+    freshness of every model that declares it (see ``check_freshness``), on
+    ``freshness_connector`` when given, else on ``connector``; ``freshness_mode`` (``fail`` or
+    ``warn``, DEC-90) says whether a stale model fails the run."""
     from cosmos_semantic.reconcile import check_zoo_case
 
     started = time.perf_counter()
@@ -125,8 +142,163 @@ def run_checks(
     }
     if verified_questions:
         run["verified_questions"] = _verified(graph, connector, verified_details)
-        run["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    if freshness:
+        if freshness_mode not in FRESHNESS_MODES:
+            raise ValueError(f"freshness_mode must be one of {', '.join(FRESHNESS_MODES)}")
+        entries = check_freshness(
+            graph,
+            freshness_connector or connector,
+            source=source,
+            default_source=default_source,
+            as_of=as_of,
+            details=freshness_details,
+        )
+        if entries:
+            run["freshness"] = entries
+            run["freshness_mode"] = freshness_mode
+    run["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
     return run
+
+
+FRESHNESS_MODES = ("fail", "warn")
+
+
+def check_freshness(
+    graph: SemanticGraph,
+    connector: Connector | None,
+    *,
+    source: str | None = None,
+    default_source: str | None = None,
+    as_of: dt.date | None = None,
+    details: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """The freshness of each model that declares it (DEC-90), for the run and the runs log.
+
+    The query is the one an answer's evidence runs (DEC-64, ``plan_time_range``): the latest
+    local day with rows of the model, under the model's own row filters (DEC-91), reading no
+    day after ``as_of`` (default: today in the project's time zone, as an answer's), and
+    ``age_days`` and ``stale`` come from ``evidence.freshness_entry``, so a check and an
+    answer judge the same day the same way. It runs as an operator with no user context, so a
+    model whose row filters need one is ``skipped`` (``reason: row_filters_need_user``): its
+    freshness differs per user. A personal or sensitive time dimension is ``skipped``
+    (``reason: sensitive``), and a model refused for another reason, such as a row filter on
+    an undeclared ``$user`` field, is an ``error`` (``reason: model_error``). A model runs on its own ``data_source``, or on
+    ``default_source`` when it names none, as answers resolve it; a model on another source
+    than the run's ``source`` is ``skipped``. Without a connector nothing is checked (an empty
+    list). ``status`` is ``ok`` or ``stale`` (``age_days`` above ``max_age``), or ``error``
+    when the query failed or no row passed the filters. The entry keeps the error type only,
+    since a database message may quote the SQL; ``details``, when given, receives the full
+    message by model, for the terminal."""
+    from cosmos_semantic.errors import PolicyError
+    from cosmos_semantic.evidence import freshness_entry
+    from cosmos_semantic.planner import Planner, Principal
+    from cosmos_semantic.service import _iso_day
+
+    out: list[dict[str, Any]] = []
+    if connector is None:
+        return out
+    planner = Planner(graph, connector.dialect, connector.config.schema_map)
+    for name, node in graph.models.items():
+        dim = node.spec.freshness_dimension()
+        if dim is None or dim.freshness is None:
+            continue
+        item: dict[str, Any] = {
+            "model": name,
+            "time_dimension": f"{name}.{dim.name}",
+            "max_age": dim.freshness.max_age,
+            "max_age_days": dim.freshness.max_age_days(),
+        }
+        # The source an answer would read the model from (Engine._source_name).
+        wanted = node.spec.data_source or default_source
+        if source is not None and wanted != source:
+            item["status"] = "skipped"
+            item["detail"] = (
+                f"on data source `{wanted}`, not `{source}`"
+                if wanted
+                else f"no data source named for it, and `{source}` is not the default"
+            )
+            out.append(item)
+            continue
+        if dim.sensitivity:
+            # Personal or sensitive data (LGPD): its range is never listed.
+            item.update(status="skipped", reason="sensitive")
+            out.append(item)
+            continue
+        day = as_of or planner.now().date()
+        item["as_of"] = day.isoformat()
+        try:
+            ranged = planner.plan_time_range(
+                item["time_dimension"], Principal(channel="cli"), as_of=day
+            )
+        except PolicyError as exc:
+            item.update(_policy_cause(planner, item["time_dimension"], day))
+            if item["status"] == "error" and details is not None:
+                details[name] = f"{type(exc).__name__}: {exc}"
+            out.append(item)
+            continue
+        except CosmosError as exc:
+            _freshness_error(item, exc, details)
+            out.append(item)
+            continue
+        try:
+            table = connector.execute(ranged.sql)
+            row = table.to_pylist()[0] if table.num_rows else {}
+            through = _iso_day(row.get("max_day"))
+        except CosmosError as exc:
+            _freshness_error(item, exc, details)
+            out.append(item)
+            continue
+        except ValueError:
+            item.update(status="error", detail="the latest day is not a date")
+            out.append(item)
+            continue
+        entry = freshness_entry(item | {"data_through": through}, day)
+        item.update(data_through=entry["data_through"], age_days=entry["age_days"])
+        if "error" in entry:
+            item.update(status="error", detail=entry["error"])
+        elif entry["data_through"] is None:
+            item.update(status="error", detail="no row passes the model's row filters")
+        else:
+            item["status"] = "stale" if entry["stale"] else "ok"
+        out.append(item)
+    return out
+
+
+def _policy_cause(planner: Any, member: str, day: dt.date) -> dict[str, Any]:
+    """Why the freshness query of ``member`` was refused without a user context: when it
+    plans with every declared user attribute set, a row filter needs a user attribute
+    (``skipped``, ``row_filters_need_user``: one record cannot stand for every user);
+    otherwise the model itself is wrong, such as a row filter on an undeclared ``$user``
+    field (``error``, ``model_error``)."""
+    from cosmos_semantic.errors import PolicyError
+    from cosmos_semantic.planner import Principal
+
+    # Placeholder values, only to plan: this SQL never runs.
+    anyone = Principal(user={f: "x" for f in planner.graph.project.user_context}, channel="cli")
+    try:
+        planner.plan_time_range(member, anyone, as_of=day)
+    except PolicyError:
+        return {"status": "error", "reason": "model_error", "detail": "PolicyError"}
+    except CosmosError as exc:
+        return {"status": "error", "reason": "model_error", "detail": type(exc).__name__}
+    return {
+        "status": "skipped",
+        "reason": "row_filters_need_user",
+        "detail": "a row filter needs a user attribute",
+    }
+
+
+def _freshness_error(
+    item: dict[str, Any], exc: CosmosError, details: dict[str, str] | None
+) -> None:
+    item.update(status="error", detail=type(exc).__name__)
+    if details is not None:
+        details[item["model"]] = f"{type(exc).__name__}: {exc}"
+
+
+def freshness_failed(run: dict[str, Any]) -> list[dict[str, Any]]:
+    """The freshness entries of a run that are stale or failed (DEC-90), whatever its mode."""
+    return [f for f in run.get("freshness") or [] if f.get("status") in ("stale", "error")]
 
 
 def _verified(
@@ -155,9 +327,12 @@ def _verified(
 
 
 def run_ok(run: dict[str, Any]) -> bool:
-    """A run is healthy when every rule test passes and no reconciliation or verified question
-    fails or errors."""
+    """A run is healthy when every rule test passes, no reconciliation or verified question
+    fails or errors and, under ``freshness_mode: fail`` (DEC-90), no model is stale or failed
+    its freshness check. A run recorded without a mode (before DEC-90) is judged as before."""
     bad = {"fail", "error"}
+    if run.get("freshness_mode") == "fail" and freshness_failed(run):
+        return False
     return run["rule_tests"]["failed"] == 0 and not any(
         r["outcome"] in bad for r in run["reconciliations"] + run.get("verified_questions", [])
     )

@@ -11,7 +11,10 @@ them in English or Portuguese.
 Who sees what: any authenticated user sees the model, the graph and the health. The audit
 records (who asked what) and usage per person are shown only to the subjects listed in
 ``COSMOS_CONSOLE_ADMINS``; everyone else sees only their own answers. A reconciliation's
-stored row diff (DEC-65) is shown only to a viewer who could run the case themselves.
+stored row diff (DEC-65) is shown only to a viewer who could run the case themselves. A
+model's freshness from ``cosmos check`` (DEC-90) is metadata measured with no user context;
+its ``data_through`` and age are withheld when the model's row filters now need a user
+attribute, since one record cannot stand for every user.
 
 "Create my model" (DEC-108, ``cosmos_semantic.drafts``) is the one view that queries the data
 source without a governed request: admins only, the catalog and aggregate checks only, and
@@ -33,7 +36,7 @@ from typing import TYPE_CHECKING, Any
 from cosmos_semantic.checks import run_ok
 from cosmos_semantic.errors import CosmosError, NotFoundError, PolicyError, QueryError
 from cosmos_semantic.expressions import USER_RE, describe_filter
-from cosmos_semantic.health import RANK, Health, _latest_cases, _parse_at
+from cosmos_semantic.health import RANK, Health, _latest_cases, _parse_at, latest_freshness
 
 if TYPE_CHECKING:
     from cosmos_semantic.auth import AuthSettings
@@ -110,6 +113,79 @@ class Console:
 
     def _runs(self) -> list[dict[str, Any]]:
         return self.health.runs()
+
+    def _freshness_withheld(self, time_dimension: str) -> bool:
+        """Whether a model's freshness depends on who asks (DEC-90): its freshness query does
+        not compile without a user context, because a row filter needs a user attribute. Any
+        other failure to compile withholds it too."""
+        from cosmos_semantic.planner import Principal
+
+        try:
+            self.service.engine.compile_time_range(time_dimension, Principal(channel="api"))
+        except (CosmosError, KeyError):
+            return True
+        return False
+
+    def _scoped_freshness(
+        self, entries: list[dict[str, Any]], principal: Principal | None = None
+    ) -> list[dict[str, Any]]:
+        """Freshness entries without the day and age of a model whose freshness depends on
+        the user (``withheld: row_filters``). Only admins see an entry's ``detail``; everyone
+        sees its ``status`` and ``reason``."""
+        admin = principal is not None and self.is_admin(principal)
+        out = []
+        cache: dict[str, bool] = {}
+        for entry in entries:
+            if not admin and "detail" in entry:
+                entry = {k: v for k, v in entry.items() if k != "detail"}
+            member = entry.get("time_dimension")
+            if not isinstance(member, str) or entry.get("data_through") is None:
+                out.append(entry)
+                continue
+            if member not in cache:
+                cache[member] = self._freshness_withheld(member)
+            if cache[member]:
+                entry = {**entry, "data_through": None, "age_days": None, "withheld": "row_filters"}
+            out.append(entry)
+        return out
+
+    def freshness(
+        self, runs: list[dict[str, Any]] | None = None, principal: Principal | None = None
+    ) -> list[dict[str, Any]]:
+        """The latest freshness of each model that declares it (DEC-90), for the Checks page:
+        one row per model, ``not_checked`` when no check run has measured it."""
+        latest = latest_freshness(self._runs() if runs is None else runs)
+        rows = []
+        for name in sorted(self.graph.models):
+            dim = self.graph.models[name].spec.freshness_dimension()
+            if dim is None or dim.freshness is None:
+                continue
+            row = {
+                "model": name,
+                "time_dimension": f"{name}.{dim.name}",
+                "max_age": dim.freshness.max_age,
+            }
+            record = latest.get(name)
+            if record is None:
+                row["status"] = "not_checked"
+            else:
+                row |= {
+                    k: record.get(k)
+                    for k in (
+                        "status",
+                        "as_of",
+                        "data_through",
+                        "age_days",
+                        "at",
+                        "run_id",
+                        "freshness_mode",
+                    )
+                }
+                for key in ("reason", "detail"):
+                    if key in record:
+                        row[key] = record[key]
+            rows.append(row)
+        return self._scoped_freshness(rows, principal)
 
     # -- health ----------------------------------------------------------------------
 
@@ -193,6 +269,7 @@ class Console:
             },
             "latest_check": _run_summary(latest) if latest else None,
             "checks": [_run_summary(r) for r in full[-30:]],
+            "freshness": self.freshness(runs, principal),
             "usage": {
                 "available": self.service.audit_path is not None,
                 "queries_30d": len(recent),
@@ -675,13 +752,22 @@ class Console:
         report = usage_report(self.service.audit_path, self.service.engine.connections, self.graph)
         return {"available": True, **report}
 
-    def runs(self, *, limit: int = 30, offset: int = 0) -> dict[str, Any]:
-        """Check runs, newest first, one page at a time; ``total`` counts every run."""
+    def runs(
+        self, principal: Principal | None = None, *, limit: int = 30, offset: int = 0
+    ) -> dict[str, Any]:
+        """Check runs, newest first, one page at a time; ``total`` counts every run. Freshness
+        entries are scoped for ``principal`` (``_scoped_freshness``)."""
         runs = list(reversed(self._runs()))
         limit, offset = max(limit, 1), max(offset, 0)
+        page = [
+            {**r, "freshness": self._scoped_freshness(r["freshness"], principal)}
+            if r.get("freshness")
+            else r
+            for r in runs[offset : offset + limit]
+        ]
         return {
             "available": self.runs_path is not None,
-            "runs": runs[offset : offset + limit],
+            "runs": page,
             "total": len(runs),
             "offset": offset,
             "limit": limit,
@@ -1018,6 +1104,7 @@ def _answer_row(record: dict[str, Any]) -> dict[str, Any]:
 
 def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
     outcomes = Counter(r["outcome"] for r in run["reconciliations"])
+    fresh = Counter(f.get("status") for f in run.get("freshness") or [])
     return {
         "run_id": run["run_id"],
         "at": run["at"],
@@ -1026,6 +1113,9 @@ def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
         "data_source": run.get("data_source"),
         "rule_tests": {k: run["rule_tests"][k] for k in ("total", "passed", "failed")},
         "reconciliations": {k: outcomes.get(k, 0) for k in ("pass", "fail", "error", "skipped")},
+        # DEC-90: models checked for freshness, by status; `mode` says whether stale fails.
+        "freshness": {k: fresh.get(k, 0) for k in ("ok", "stale", "error", "skipped")}
+        | {"mode": run.get("freshness_mode")},
         "duration_ms": run.get("duration_ms"),
     }
 
