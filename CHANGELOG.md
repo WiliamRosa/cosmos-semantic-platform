@@ -215,6 +215,18 @@ format or the API; such changes are listed under **Changed**.
   as do tables more than one relationship away and relationships Power BI may carry the filter
   across further. Checked against hand-written SQL on every available database. See
   [docs/interoperability.md](docs/interoperability.md#row-level-security).
+- Power BI row-level security through more than one relationship (DEC-118, second slice of
+  DEC-89). `cosmos import powerbi` now also filters the tables that reach the role's table
+  through a chain of many-to-one relationships (`order_lines -> orders -> sellers`), which the
+  first slice left unrestricted with a warning: each gets `{sellers.email} = $user.email`, and
+  the engine adds the joins, so every user sees the rows Power BI shows them. A table that
+  reaches the role's table through more than one path is filtered through the shortest, the one
+  Cosmos joins, with a warning naming the paths; two paths of the same length are reported as
+  an ambiguous join path, which `cosmos validate` refuses and queries fail on. The unqualified
+  form `[c] = USERPRINCIPALNAME()` is translated too, and a role without `modelPermission` is
+  read as `read` with a warning naming it. Several roles and many-to-many, one-to-one and
+  bidirectional security paths stay warnings. Checked against hand-written SQL over two hops on
+  every available database.
 - Console: trust badges per metric and measure in the catalog (DEC-105): verified (a
   reconciliation case with hand-written SQL covers it), reconciled (the latest result of every
   covering case matched; attention when a covering case was skipped or never ran, when older
