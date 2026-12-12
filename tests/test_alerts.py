@@ -226,8 +226,10 @@ def test_periods_are_the_complete_ones_before_as_of():
     assert request.dimensions == ["orders.ordered_at__day"] and request.fill_periods
     assert request.as_of == day
     assert request.filters[0] == COMPLETED
-    bounds = [(f.op, f.value) for f in request.filters[1:]]
-    assert bounds == [(">=", "2026-03-01"), ("<", "2026-03-04")]
+    assert request.filters[1:] == [
+        "{orders.ordered_at} >= DATE '2026-03-01'",
+        "{orders.ordered_at} < DATE '2026-03-04'",
+    ]
 
 
 def test_the_condition_is_strict_and_needs_a_value():

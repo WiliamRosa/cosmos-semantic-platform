@@ -83,17 +83,20 @@ def alert_periods(as_of: dt.date, grain: str, count: int) -> list[dt.date]:
 def alert_request(alert: Alert, as_of: dt.date) -> QueryRequest:
     """The request an alert asks: its metric at its grain over its periods, every period
     returned (``fill_periods``), under the alert's filters, at ``as_of``."""
-    from cosmos_semantic.planner import Filter, QueryRequest
+    from cosmos_semantic.planner import QueryRequest
 
     periods = alert_periods(as_of, alert.grain, alert.for_periods)
     end = period_start(as_of, alert.grain)
+    # The bounds are typed date literals, as in reference cases A85 to A87: Trino does not
+    # compare a timestamp with a text value. Both are ISO dates the engine computed.
+    ref = "{" + alert.time_dimension + "}"
     return QueryRequest(
         metrics=[alert.metric],
         dimensions=[f"{alert.time_dimension}__{alert.grain}"],
         filters=[
             *alert.filters,
-            Filter(dimension=alert.time_dimension, op=">=", value=periods[0].isoformat()),
-            Filter(dimension=alert.time_dimension, op="<", value=end.isoformat()),
+            f"{ref} >= DATE '{periods[0].isoformat()}'",
+            f"{ref} < DATE '{end.isoformat()}'",
         ],
         fill_periods=True,
         as_of=as_of,
