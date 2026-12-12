@@ -18,6 +18,24 @@ format or the API; such changes are listed under **Changed**.
   round trip with the same definitions and numbers; after it the e-commerce example answers 5
   more reference queries (R11, R12, A05, A85, A87). A ratio with a filter, and every metric with
   `--yaml-version 0.1` (unchanged), are still written inline.
+- Threshold alerts on metrics in `cosmos check` (DEC-110, first slice). A model declares
+  `alerts` (name, metric, time dimension, `grain` day, week or month, optional `filters`,
+  `below` or `above` a number, `for` N consecutive periods, optional owner and description),
+  validated by the JSON Schema and `cosmos validate`. With a data source, `cosmos check` asks
+  for the metric over the last N complete periods before `as_of` through the planner, with
+  `fill_periods`, and reports each alert with its values per period and the answer's evidence
+  hashes; an alert fires when every period is strictly below (or above) the threshold, and a
+  period with no value does not count. An alert whose time dimension or filters reference a
+  dimension with a `sensitivity` is refused (`cosmos validate`, drafts and `cosmos check`). `--alerts warn` (the default) only reports, `--alerts
+  fail` fails the check, `--alerts off` skips them. `--alerts-webhook` (or
+  `COSMOS_ALERTS_WEBHOOK`) POSTs the firing alerts as JSON: https only (http to localhost with
+  `--alerts-webhook-allow-local-http`), no redirect followed, a 10-second timeout, the URL
+  never printed or recorded beyond its host, and a failed delivery is a warning that never
+  changes the exit code; the request honours `HTTP(S)_PROXY` and `NO_PROXY`. The runs log
+  keeps no metric value, but the terminal, and so a CI job log, shows the values: the docs say
+  to run alerts where the logs are private and to keep the webhook secret away from fork
+  pull requests. Alerts notify and never act;
+  email delivery is a later slice. The example model has two alerts.
 - `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub` checks a CSV
   answer, such as the console's **Download CSV**, against its signed evidence (DEC-115, after
   DEC-101): it checks the signature, reads the CSV back to the values the server hashed (byte
@@ -206,6 +224,18 @@ format or the API; such changes are listed under **Changed**.
   as do tables more than one relationship away and relationships Power BI may carry the filter
   across further. Checked against hand-written SQL on every available database. See
   [docs/interoperability.md](docs/interoperability.md#row-level-security).
+- Power BI row-level security through more than one relationship (DEC-118, second slice of
+  DEC-89). `cosmos import powerbi` now also filters the tables that reach the role's table
+  through a chain of many-to-one relationships (`order_lines -> orders -> sellers`), which the
+  first slice left unrestricted with a warning: each gets `{sellers.email} = $user.email`, and
+  the engine adds the joins, so every user sees the rows Power BI shows them. A table that
+  reaches the role's table through more than one path is filtered through the shortest, the one
+  Cosmos joins, with a warning naming the paths; two paths of the same length are reported as
+  an ambiguous join path, which `cosmos validate` refuses and queries fail on. The unqualified
+  form `[c] = USERPRINCIPALNAME()` is translated too, and a role without `modelPermission` is
+  read as `read` with a warning naming it. Several roles and many-to-many, one-to-one and
+  bidirectional security paths stay warnings. Checked against hand-written SQL over two hops on
+  every available database.
 - Console: trust badges per metric and measure in the catalog (DEC-105): verified (a
   reconciliation case with hand-written SQL covers it), reconciled (the latest result of every
   covering case matched; attention when a covering case was skipped or never ran, when older

@@ -524,6 +524,50 @@ verified_questions:
   signed-in user, and the values were computed under the question's own `user` context. The
   values that differ appear only in the terminal and the CI annotations of `cosmos check`.
 
+## Threshold alerts
+
+A threshold alert watches a metric and notifies when it stays below or above a number for a
+number of periods in a row (DEC-110), such as "daily net revenue below 5,000 for 3 days". It
+never acts on another system. `cosmos check` evaluates the alerts on the data source and
+reports, and optionally POSTs to a webhook, the ones that fire; see
+[CI: threshold alerts](ci.md#threshold-alerts) and
+[examples/ecommerce/semantic/alerts.yml](../examples/ecommerce/semantic/alerts.yml).
+
+```yaml
+alerts:
+  - name: daily_net_revenue_low
+    description: Net revenue of completed orders below 5,000 a day for 3 days in a row
+    owner: controllership          # optional: who is notified and acts on it
+    metric: net_revenue            # a metric or a measure
+    time_dimension: orders.ordered_at
+    grain: day                     # day (default), week (from Monday) or month
+    filters: ["{orders.status} = 'completed'"]   # optional, as `query` takes them
+    below: 5000                    # or `above:`; exactly one
+    for: 3                         # consecutive periods; default 1
+```
+
+- **The periods** are the last `for` complete periods before the check's `as_of` (today in the
+  project's time zone): the current, partial period is left out. With `grain: week` and `for: 2`
+  on a Wednesday, they are the two weeks before the current one.
+- **The numbers** come from the request the alert stands for: the metric at the grain, under
+  its `filters`, between the bounds of those periods, with `fill_periods`, planned and run as
+  any answer, so they are the numbers a query returns, with the same evidence.
+- **The condition is strict**: `below: 5000` fires on 4,999.99, not on 5,000. The alert fires
+  when every one of the `for` periods meets it.
+- **A period with no value does not meet it.** A period without facts is still returned: a
+  `count` or `count_distinct` metric is 0 there (so `below: 1` fires on days without orders),
+  while a sum, an average or a minimum is NULL and does not meet the condition, nor does a
+  NULL value. The run records how many periods had no value (`periods_without_value`).
+- **No personal or sensitive data.** An alert whose `time_dimension` or `filters` reference a
+  dimension with a `sensitivity` is refused by `cosmos validate`, draft validation and
+  `cosmos check` (which runs nothing for it): the check runs as an operator, and a value per
+  period filtered on one person's e-mail or tax id would describe that person and could leave
+  for a webhook.
+- **Not yet supported** (`cosmos validate` says so): cumulative metrics and metrics that read
+  an earlier period (offsets), which `fill_periods` does not take; hour, quarter and year
+  grains; an alert per value of a dimension (one alert per region, say); a user context for
+  row filters; and email delivery.
+
 ### Ready for agents
 
 Each metric gets a readiness score from five checks, computed from the model and never set by
@@ -735,6 +779,7 @@ Whatever Cube does not represent the same way produces a warning on export:
 - A decision table without `otherwise`.
 - A rule test whose result differs from the expected one (`cosmos test`).
 - A verified question with a duplicate id, an invalid request or one an agent cannot ask (`cosmos validate`, `cosmos check`).
+- A threshold alert with a duplicate name, an unknown metric, a `time_dimension` that is not a time dimension (or is written with a grain), both or neither of `below` and `above`, a `time_dimension` or a filter on a dimension with a `sensitivity`, or a request the planner refuses, such as one on a cumulative metric (`cosmos validate`).
 
 ## Not in the MVP
 
