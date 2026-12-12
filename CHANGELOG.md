@@ -9,6 +9,15 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos export databricks` writes ratio and derived metrics with `MEASURE()` in metric view
+  YAML 1.1 (DEC-117): `CAST(MEASURE(`revenue`) AS DOUBLE) / NULLIF(MEASURE(`order_count`), 0)`
+  and `MEASURE(`revenue`) - MEASURE(`discounts`)` instead of their measures' aggregates inline,
+  each metric after the measures it refers to and every name quoted. `cosmos import databricks`
+  reads the cast numerator and `NULLIF(..., 0)` denominator back as a plain division (real and
+  null on zero in Cosmos), so a model's ratio and derived metrics survive an export and import
+  round trip with the same definitions and numbers; after it the e-commerce example answers 5
+  more reference queries (R11, R12, A05, A85, A87). A ratio with a filter, and every metric with
+  `--yaml-version 0.1` (unchanged), are still written inline.
 - `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub` checks a CSV
   answer, such as the console's **Download CSV**, against its signed evidence (DEC-115, after
   DEC-101): it checks the signature, reads the CSV back to the values the server hashed (byte
