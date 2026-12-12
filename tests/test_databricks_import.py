@@ -298,17 +298,17 @@ def test_round_trip_same_numbers(project, tmp_path, source, request, version):
 
 
 # Ratio and derived metrics over measures and over each other, for the 1.1 round trip
-# (DEC-117), with what each comes back as. `order` is a reserved word, which the export quotes
-# in `MEASURE()`.
+# (DEC-117), with what each comes back as. The numbers run on every database, so no name here
+# is a reserved word; quoting one in `MEASURE()` is checked in test_databricks_export.py.
 COMPOSED_METRICS = [
-    ({"name": "order", "type": "simple", "measure": "revenue"}, None),
+    ({"name": "gross", "type": "simple", "measure": "revenue"}, None),
     (
-        {"name": "margin", "type": "derived", "expr": "{order} - {discounts}"},
-        {"type": "derived", "expr": "{order} - {discounts}"},
+        {"name": "margin", "type": "derived", "expr": "{gross} - {discounts}"},
+        {"type": "derived", "expr": "{gross} - {discounts}"},
     ),
     (
-        {"name": "margin_share", "type": "derived", "expr": "{margin} / ({order} + 1)"},
-        {"type": "derived", "expr": "{margin} / ({order} + 1)"},
+        {"name": "margin_share", "type": "derived", "expr": "{margin} / ({gross} + 1)"},
+        {"type": "derived", "expr": "{margin} / ({gross} + 1)"},
     ),
     (
         {"name": "growth", "type": "derived", "expr": "({revenue} - {discounts}) / {revenue}"},
@@ -367,7 +367,7 @@ def test_round_trip_ratio_and_derived(project, tmp_path, source, request):
         assert got == {"name": metric["name"], **expected}
     # A simple metric without a label comes back as a measure.
     measures = {x.name: x for m in result.project.semantic_models for x in m.measures}
-    assert (measures["order"].agg, measures["order"].expr) == ("sum", "amount")
+    assert (measures["gross"].agg, measures["gross"].expr) == ("sum", "amount")
     assert any(
         w.startswith("views.orders.measures.discounted_aov: its expression is not")
         for w in result.warnings
