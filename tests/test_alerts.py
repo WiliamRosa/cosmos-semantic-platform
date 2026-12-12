@@ -142,6 +142,61 @@ def test_validate_reports_alerts_that_cannot_be_checked():
     assert alert_issues(_graph()) == []
 
 
+def _sensitive_graph():
+    """The example model with `orders.ordered_at` marked personal, to test a sensitive time
+    dimension (the example has no sensitive time dimension)."""
+    project = load_project(EXAMPLE)
+    for model in project.semantic_models:
+        for dim in model.dimensions:
+            if (model.name, dim.name) == ("customers", "created_at"):
+                dim.sensitivity = "personal"
+    return project
+
+
+SENSITIVE_ALERTS = [
+    _alert(name="by_email", filters=["{customers.email} = 'ana@example.com'"]),
+    _alert(name="by_tax_id", filters=["{customers.tax_id} IN ('1', '2')", COMPLETED]),
+    _alert(name="by_plan", metric="order_count", filters=["{customers.health_plan} = 'gold'"]),
+    _alert(name="by_signup", time_dimension="customers.created_at", metric="customer_count"),
+]
+
+
+def test_alerts_on_personal_or_sensitive_data_are_refused(duckdb_connector):
+    project = _sensitive_graph()
+    graph = compile_project(project.model_copy(update={"alerts": SENSITIVE_ALERTS}))
+    issues = {i.location: i.message for i in alert_issues(graph)}
+    assert set(issues) == {f"alerts.{a.name}" for a in SENSITIVE_ALERTS}
+    assert "`customers.email`" in issues["alerts.by_email"]
+    assert "`customers.tax_id`" in issues["alerts.by_tax_id"]
+    assert "`customers.health_plan`" in issues["alerts.by_plan"]
+    assert "`customers.created_at`" in issues["alerts.by_signup"]
+    assert all("personal or sensitive data" in m for m in issues.values())
+    # `cosmos check` refuses them too: nothing runs, no value is computed.
+    values: dict = {}
+    entries = check_alerts(graph, duckdb_connector, values=values)
+    assert {e["status"] for e in entries} == {"error"}
+    assert {e["reason"] for e in entries} == {"model_error"}
+    assert all("evidence" not in e for e in entries) and values == {}
+    # A non-sensitive dimension of the same model is fine.
+    ok = _alert(name="by_segment", filters=["{customers.segment} = 'SMB'"])
+    assert alert_issues(_graph(ok)) == []
+
+
+def test_drafts_refuse_an_alert_on_personal_data():
+    import yaml
+
+    from cosmos_semantic.drafts import validate_text
+
+    project = load_project(EXAMPLE).model_copy(update={"alerts": SENSITIVE_ALERTS[:1]})
+    text = yaml.safe_dump(project.model_dump(mode="json", exclude_none=True), sort_keys=False)
+    report = validate_text(text)
+    assert not report["ok"]
+    assert any(
+        i["member"] == "alerts.by_email" and "personal or sensitive" in i["message"]
+        for i in report["issues"]
+    )
+
+
 def test_the_example_alerts_are_valid():
     graph = compile_project(load_project(EXAMPLE))
     assert {a.name for a in graph.project.alerts} == {

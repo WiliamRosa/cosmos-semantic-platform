@@ -113,6 +113,18 @@ weekly_orders_spike      ok      order_count above 200 for 2 weeks: 2026-11-23 9
 
 Alerts notify; they never act on another system.
 
+> **The values reach the CI log.** `cosmos check` prints each alert's values per period in the
+> terminal, so in CI they are in the job log: anyone who can read the repository's Actions logs
+> sees them, which on a public repository is everyone. Run alerts in a job whose logs only
+> people allowed to see those numbers can read (a private repository, or a scheduled job in a
+> private one), or use `--alerts off` in jobs with public logs.
+>
+> **Keep the webhook URL away from forks.** Store it as a repository or environment secret and
+> pass it as `COSMOS_ALERTS_WEBHOOK` only to jobs that run trusted code: a scheduled job, or a
+> `push` to the default branch. Never expose it to `pull_request` jobs from forks (and never use
+> `pull_request_target` to run a fork's code with it): a fork's change could read the secret or
+> send fabricated alerts with it.
+
 - **`--alerts warn`** (the default): a firing alert is printed (with `--github`, a warning
   annotation) and sent to the webhook; the exit code ignores alerts, so existing jobs do not
   start failing.
@@ -179,6 +191,9 @@ at least one alert fires; nothing is sent otherwise.
 - **A failed delivery is a warning**, recorded in the run as `alerts_webhook.status: failed`
   with the HTTP status or the kind of connection error; it never changes the exit code.
 - The payload carries the metric values: send it only to a receiver allowed to see them.
+- **The request honours `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`**, as Python's `urllib`
+  does, also in the local-http test mode: with a proxy set, add `localhost,127.0.0.1` to
+  `NO_PROXY` to reach a local receiver directly.
 
 Email delivery is planned for a later slice; today, point the webhook at a service that
 forwards it (a chat incoming webhook, an incident tool, an automation flow).

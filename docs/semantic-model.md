@@ -558,6 +558,11 @@ alerts:
   `count` or `count_distinct` metric is 0 there (so `below: 1` fires on days without orders),
   while a sum, an average or a minimum is NULL and does not meet the condition, nor does a
   NULL value. The run records how many periods had no value (`periods_without_value`).
+- **No personal or sensitive data.** An alert whose `time_dimension` or `filters` reference a
+  dimension with a `sensitivity` is refused by `cosmos validate`, draft validation and
+  `cosmos check` (which runs nothing for it): the check runs as an operator, and a value per
+  period filtered on one person's e-mail or tax id would describe that person and could leave
+  for a webhook.
 - **Not yet supported** (`cosmos validate` says so): cumulative metrics and metrics that read
   an earlier period (offsets), which `fill_periods` does not take; hour, quarter and year
   grains; an alert per value of a dimension (one alert per region, say); a user context for
@@ -774,7 +779,7 @@ Whatever Cube does not represent the same way produces a warning on export:
 - A decision table without `otherwise`.
 - A rule test whose result differs from the expected one (`cosmos test`).
 - A verified question with a duplicate id, an invalid request or one an agent cannot ask (`cosmos validate`, `cosmos check`).
-- A threshold alert with a duplicate name, an unknown metric, a `time_dimension` that is not a time dimension (or is written with a grain), both or neither of `below` and `above`, or a request the planner refuses, such as one on a cumulative metric (`cosmos validate`).
+- A threshold alert with a duplicate name, an unknown metric, a `time_dimension` that is not a time dimension (or is written with a grain), both or neither of `below` and `above`, a `time_dimension` or a filter on a dimension with a `sensitivity`, or a request the planner refuses, such as one on a cumulative metric (`cosmos validate`).
 
 ## Not in the MVP
 

@@ -176,7 +176,37 @@ def _shape_problem(graph: SemanticGraph, alert: Alert) -> str | None:
         return f"unknown time dimension `{alert.time_dimension}`"
     if dim.type != "time" or getattr(ref, "grain", None):
         return f"`{alert.time_dimension}` is not a time dimension (write it without a grain)"
+    sensitive = _sensitive_refs(graph, [alert.time_dimension, *_filter_members(alert)])
+    if sensitive:
+        # The check runs as an operator, whom the planner lets filter by personal data; the
+        # values per period could then describe one person and reach an off-box webhook.
+        return (
+            f"an alert cannot read personal or sensitive data (LGPD): {', '.join(sensitive)} "
+            "has a `sensitivity`"
+        )
     return None
+
+
+def _filter_members(alert: Alert) -> list[str]:
+    from cosmos_semantic.expressions import filter_refs
+
+    return [ref for item in alert.filters for ref in filter_refs(item)]
+
+
+def _sensitive_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
+    """The members among ``members`` that are dimensions with a ``sensitivity``, as
+    ``model.dimension``. A reference that does not resolve is left to the planner."""
+    found: list[str] = []
+    for member in members:
+        try:
+            ref = graph.resolve_dimension(member)
+            level = graph.dimension(ref).sensitivity
+        except (CosmosError, KeyError, ValueError, AttributeError):
+            continue
+        name = f"`{ref.model}.{ref.name}`"
+        if level and name not in found:
+            found.append(name)
+    return found
 
 
 # -- evaluation --------------------------------------------------------------------------------
