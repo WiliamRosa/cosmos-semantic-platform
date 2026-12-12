@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../../schema/cosmos-semantic.v1.schema.json
+#
+# Threshold alerts (DEC-110): `cosmos check` evaluates them on the data source and reports the
+# ones that fire, with their values and the evidence hashes of the answer, and can POST them
+# to a webhook (`--alerts-webhook`). They notify and never act.
+version: 1
+
+alerts:
+  - name: daily_net_revenue_low
+    description: Net revenue of completed orders below 5,000 a day for 3 days in a row
+    owner: controllership
+    metric: net_revenue
+    time_dimension: orders.ordered_at
+    grain: day
+    filters: ["{orders.status} = 'completed'"]
+    below: 5000
+    for: 3
+
+  - name: weekly_orders_spike
+    description: More than 200 orders a week, twice in a row
+    owner: digital-commerce
+    metric: order_count
+    time_dimension: orders.ordered_at
+    grain: week
+    above: 200
+    for: 2

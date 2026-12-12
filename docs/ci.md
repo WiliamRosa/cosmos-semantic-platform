@@ -18,6 +18,7 @@ failing rule test shows on the line of the YAML file that caused it.
 | `cosmos check -m semantic -c connections.yml --run-questions` | Also runs the verified questions on the data source and compares their `expect` rows | A verified question fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --cases reconciliations.yml` | Also the reconciliation cases against the legacy reports | A case fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --freshness fail` | Also the freshness of each model that declares `freshness` (done anyway with `--cases` or `--run-questions`) | A model is stale or its freshness cannot be checked; with `--freshness warn`, never |
+| `cosmos check -m semantic -c connections.yml --alerts warn` | Also the threshold alerts the model declares (done anyway whenever the check opens the data source), with an optional webhook | Never with `--alerts warn` (the default); with `--alerts fail`, an alert fires or cannot be checked |
 
 Both commands take two output formats for CI. The exit codes are the same in every format.
 
@@ -95,6 +96,92 @@ another reason, such as a row filter on an undeclared `$user` field, is an `erro
 keeps the day, the age, `max_age` and the status, never a value, the SQL or a database message.
 An error's full message is printed in the terminal only; a `--github` annotation carries the
 error type, since annotations are public on a public repository.
+
+## Threshold alerts
+
+A model can declare threshold alerts on its metrics, such as "daily net revenue below 5,000 for
+3 days" (`alerts`, DEC-110, see [the semantic model](semantic-model.md#threshold-alerts)). With
+a data source, `cosmos check` evaluates each one through the same planner and evidence as any
+answer, prints one line per alert with its values per period and the answer's `result_hash`,
+and records it in the run (`alerts`):
+
+```text
+alerts           1/2 firing (alerts only warn)
+daily_net_revenue_low    firing  net_revenue below 5000 for 3 days: 2026-12-09 4,210.5, 2026-12-10 3,880.74, 2026-12-11 4,117.43; result_hash 7423ba271af7
+weekly_orders_spike      ok      order_count above 200 for 2 weeks: 2026-11-23 91, 2026-11-30 67; result_hash b514a1314165
+```
+
+Alerts notify; they never act on another system.
+
+- **`--alerts warn`** (the default): a firing alert is printed (with `--github`, a warning
+  annotation) and sent to the webhook; the exit code ignores alerts, so existing jobs do not
+  start failing.
+- **`--alerts fail`**: a firing alert, or one that cannot be checked, also fails the check.
+- **`--alerts off`**: alerts are not evaluated.
+
+Alerts are evaluated whenever the check opens the data source (`--cases`, `--run-questions`,
+`--freshness fail|warn`); `--alerts fail` or `warn` alone opens it for the alerts only. The
+check runs as an operator, with no user: an alert whose metric reads a model with row filters
+that need a user attribute is `skipped` (`reason: row_filters_need_user`), and an alert on a
+metric of another data source than the check's is `skipped`.
+
+**The runs log keeps no value.** An entry keeps the alert, its condition, the periods checked,
+how many of the latest ones in a row meet the condition (`periods_met`), the status (`firing`,
+`ok`, `skipped` or `error`) and the evidence hashes of the answer (`query_id`, `model_hash`,
+`sql_hash`, `result_hash`). The values per period appear only in the terminal, in
+`cosmos check --json` (`values`) and in the webhook's payload. A `--github` annotation names the
+alert and its condition, never a value.
+
+### The webhook
+
+`--alerts-webhook URL` (or `COSMOS_ALERTS_WEBHOOK`) sends one HTTP POST of a JSON payload when
+at least one alert fires; nothing is sent otherwise.
+
+```json
+{
+  "event": "cosmos.alerts.firing",
+  "run_id": "run_3f2a9c1d0b7e4a65",
+  "at": "2026-12-12T21:00:03+00:00",
+  "model_hash": "23560f56…",
+  "data_source": "local",
+  "alerts": [
+    {
+      "name": "daily_net_revenue_low",
+      "summary": "net_revenue below 5000 for 3 days",
+      "description": "Net revenue of completed orders below 5,000 a day for 3 days in a row",
+      "owner": "controllership",
+      "metric": "net_revenue",
+      "time_dimension": "orders.ordered_at",
+      "grain": "day",
+      "filters": ["{orders.status} = 'completed'"],
+      "condition": "below",
+      "threshold": 5000.0,
+      "for": 3,
+      "as_of": "2026-12-12",
+      "periods": [
+        {"period": "2026-12-09", "value": 4210.5, "met": true},
+        {"period": "2026-12-10", "value": 3880.74, "met": true},
+        {"period": "2026-12-11", "value": 4117.43, "met": true}
+      ],
+      "evidence": {"query_id": "q_…", "model_hash": "…", "sql_hash": "…", "result_hash": "…"}
+    }
+  ]
+}
+```
+
+- **https only.** An `http` URL is refused, except to `localhost` or a loopback address with
+  `--alerts-webhook-allow-local-http` (for testing).
+- **No redirect is followed**, so the payload never reaches a host nobody configured; the
+  request times out after 10 seconds.
+- **The URL is never printed or recorded in full**, since it often carries a secret token: the
+  terminal, the annotations and the runs log (`alerts_webhook`) show its scheme and host only.
+  Keep it in a CI secret and pass it as `COSMOS_ALERTS_WEBHOOK`.
+- **A failed delivery is a warning**, recorded in the run as `alerts_webhook.status: failed`
+  with the HTTP status or the kind of connection error; it never changes the exit code.
+- The payload carries the metric values: send it only to a receiver allowed to see them.
+
+Email delivery is planned for a later slice; today, point the webhook at a service that
+forwards it (a chat incoming webhook, an incident tool, an automation flow).
 
 ## A workflow for a model repository
 

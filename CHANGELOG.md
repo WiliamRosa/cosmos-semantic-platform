@@ -9,6 +9,20 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Threshold alerts on metrics in `cosmos check` (DEC-110, first slice). A model declares
+  `alerts` (name, metric, time dimension, `grain` day, week or month, optional `filters`,
+  `below` or `above` a number, `for` N consecutive periods, optional owner and description),
+  validated by the JSON Schema and `cosmos validate`. With a data source, `cosmos check` asks
+  for the metric over the last N complete periods before `as_of` through the planner, with
+  `fill_periods`, and reports each alert with its values per period and the answer's evidence
+  hashes; an alert fires when every period is strictly below (or above) the threshold, and a
+  period with no value does not count. `--alerts warn` (the default) only reports, `--alerts
+  fail` fails the check, `--alerts off` skips them. `--alerts-webhook` (or
+  `COSMOS_ALERTS_WEBHOOK`) POSTs the firing alerts as JSON: https only (http to localhost with
+  `--alerts-webhook-allow-local-http`), no redirect followed, a 10-second timeout, the URL
+  never printed or recorded beyond its host, and a failed delivery is a warning that never
+  changes the exit code. The runs log keeps no metric value. Alerts notify and never act;
+  email delivery is a later slice. The example model has two alerts.
 - `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub` checks a CSV
   answer, such as the console's **Download CSV**, against its signed evidence (DEC-115, after
   DEC-101): it checks the signature, reads the CSV back to the values the server hashed (byte
