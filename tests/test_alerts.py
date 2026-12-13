@@ -254,10 +254,10 @@ def test_an_ambiguous_or_rule_filter_cannot_bypass_the_personal_data_check(duckd
     # Named on the model that is not personal, the same filters are fine.
     fine = [
         _alert(name="by_seller_state", filters=["{sellers.state} = 'SP'"]),
-        _alert(name="by_region", filters=["{region} = 'Midwest'"]),
+        _alert(name="by_region", filters=["{customers.region} = 'Midwest'"]),
     ]
     graph = compile_project(project.model_copy(update={"alerts": fine}))
-    assert not any("personal" in i.message for i in alert_issues(graph))
+    assert alert_issues(graph) == []
 
 
 def test_drafts_refuse_an_alert_on_personal_data():
