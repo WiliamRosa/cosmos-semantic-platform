@@ -364,6 +364,11 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- `cosmos import powerbi` lists the row-level security warnings first, before the DAX and
+  translation warnings, so the security-relevant ones are not lost among them (DEC-118 review
+  notes). When a table has more paths to the role's table than the search follows (20), the
+  warning listing them says the search stopped there. The set of warnings and the imported
+  model are unchanged.
 - Console sign-in requires an audience (DEC-112): `cosmos serve` refuses to start when
   `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set and `COSMOS_OIDC_AUDIENCE` is not, with a message
   saying why. Without an audience the server accepts any token the issuer signs, including one
