@@ -1,5 +1,117 @@
 {
   "$defs": {
+    "Alert": {
+      "additionalProperties": false,
+      "description": "A threshold alert on a metric (DEC-110): it notifies and never acts.\n\n``cosmos check`` asks for the metric at ``grain`` over the last ``for`` complete periods\nbefore the run's ``as_of`` (the current, partial period is left out), through the same\nplanner as any answer, and the alert fires when every one of those periods is strictly\n``below`` or ``above`` the threshold. A period with no value (no facts, or NULL) does not\nmeet the condition.",
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "pattern": "^[a-z_][a-z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is notified and acts on it.",
+          "title": "Owner"
+        },
+        "metric": {
+          "description": "The metric (or measure) watched.",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Metric",
+          "type": "string"
+        },
+        "time_dimension": {
+          "description": "The time dimension whose periods are checked, such as `orders.ordered_at`.",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Time Dimension",
+          "type": "string"
+        },
+        "grain": {
+          "default": "day",
+          "description": "The period: `day` (the default), `week` (from Monday) or `month`.",
+          "enum": [
+            "day",
+            "week",
+            "month"
+          ],
+          "title": "Grain",
+          "type": "string"
+        },
+        "filters": {
+          "default": [],
+          "description": "Conditions on dimensions, as `query` takes them, such as `{orders.status} = 'completed'`.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Filters",
+          "type": "array"
+        },
+        "below": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fires when the metric is strictly below this number.",
+          "title": "Below"
+        },
+        "above": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fires when the metric is strictly above this number.",
+          "title": "Above"
+        },
+        "for": {
+          "default": 1,
+          "description": "How many consecutive complete periods, the latest ones before `as_of`, must meet the condition. Default: 1.",
+          "maximum": 366,
+          "minimum": 1,
+          "title": "For",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "metric",
+        "time_dimension"
+      ],
+      "title": "Alert",
+      "type": "object"
+    },
     "BusinessRule": {
       "additionalProperties": false,
       "properties": {
@@ -1616,6 +1728,15 @@
         "$ref": "#/$defs/VerifiedQuestion"
       },
       "title": "Verified Questions",
+      "type": "array"
+    },
+    "alerts": {
+      "default": [],
+      "description": "Threshold alerts on metrics, checked by `cosmos check` (DEC-110). They notify and never act.",
+      "items": {
+        "$ref": "#/$defs/Alert"
+      },
+      "title": "Alerts",
       "type": "array"
     },
     "custom_extensions": {

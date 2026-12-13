@@ -23,11 +23,14 @@ by quarter or year, period shifts over the fact table's own date column; ``FILTE
 variables, calculated columns and tables, calculation groups) is reported as a warning;
 nothing is dropped silently. No DAX is ever executed.
 
-Row-level security (DEC-89): when the model has a single role, each of its table filters of
-the exact form ``T[c] = USERPRINCIPALNAME()`` (or ``USERNAME()``) becomes the row filter
-``{c} = $user.<claim>`` on ``T`` and ``{t.c} = $user.<claim>`` on every model with a direct
-many-to-one join to ``T``. Everything else (static roles, several roles, ``LOOKUPVALUE``, other
-functions, longer relationship paths) is a warning.
+Row-level security (DEC-89, DEC-118): when the model has a single role, each of its table
+filters of the exact form ``T[c] = USERPRINCIPALNAME()`` (or ``USERNAME()``, or the unqualified
+``[c] = USERPRINCIPALNAME()``) becomes the row filter ``{c} = $user.<claim>`` on ``T`` and
+``{t.c} = $user.<claim>`` on every model that reaches ``T`` through a chain of many-to-one
+joins (``order_lines -> orders -> sellers``), as Power BI carries the filter along them; the
+engine adds the joins. Everything else (static roles, several roles, ``LOOKUPVALUE``, other
+functions, many-to-many, one-to-one and bidirectional security paths) is a warning, and so is
+a table that reaches ``T`` through more than one path.
 """
 
 from __future__ import annotations
@@ -1455,16 +1458,19 @@ def _user_column(text: str, table: str) -> str:
         raise _Unsupported("a static role (it compares with fixed values, not with the user)")
     if tree[0] == "bin" and tree[1] == "=":
         left, right = tree[2], tree[3]
-        if right[0] == "col":
+        if right[0] in ("col", "mref"):
             left, right = right, left
-        if left[0] == "col" and right[0] == "call" and right[1] in _USER_FUNCTIONS:
+        if left[0] in ("col", "mref") and right[0] == "call" and right[1] in _USER_FUNCTIONS:
             if right[2]:
                 raise _Unsupported(f"{right[1]} with arguments is not translated")
+            if left[0] == "mref":  # `[c]`: a column of the role's own table
+                return left[1]
             if left[1] != table:
                 raise _Unsupported(f"it reads `{left[1]}`, not the role's table `{table}`")
             return left[2]
     raise _Unsupported(
-        f"only `{table}[column] = USERPRINCIPALNAME()` (or `USERNAME()`) is translated"
+        f"only `{table}[column] = USERPRINCIPALNAME()` (or `USERNAME()`, or `[column]`) "
+        "is translated"
     )
 
 
@@ -1480,6 +1486,27 @@ def _many_sides(edges: list[tuple[str, str]], one: str) -> list[str]:
     return sorted({m for m, o in edges if o == one and m != one})
 
 
+_MAX_PATHS = 20
+
+
+def _paths_to(edges: list[tuple[str, str]], start: str, target: str) -> list[list[str]]:
+    """The simple many-to-one paths from ``start`` to ``target`` (each a list of tables, both
+    ends included), shortest first; at most ``_MAX_PATHS``."""
+    out: list[list[str]] = []
+
+    def walk(path: list[str]) -> None:
+        if len(out) >= _MAX_PATHS:
+            return
+        for one in sorted({o for m, o in edges if m == path[-1] and o != m}):
+            if one == target:
+                out.append([*path, one])
+            elif one not in path:
+                walk([*path, one])
+
+    walk([start])
+    return sorted(out, key=lambda p: (len(p), p))
+
+
 def _row_level_security(
     roles: list[dict[str, Any]],
     relationships: list[dict[str, Any]],
@@ -1489,9 +1516,10 @@ def _row_level_security(
     warnings: list[str],
 ) -> dict[str, dict[str, Any]]:
     """Translates the one dynamic pattern Power BI models use most, ``T[c] =
-    USERPRINCIPALNAME()``, into row filters on ``T`` and on the models with a direct many-to-one
-    join to it. Fails closed: whatever is not exactly that pattern stays a warning. Returns
-    the ``user_context`` the filters read."""
+    USERPRINCIPALNAME()``, into row filters on ``T`` and on every model that reaches it through
+    a chain of many-to-one joins, the tables Power BI carries the filter to. Fails closed:
+    whatever is not exactly that pattern stays a warning. Returns the ``user_context`` the
+    filters read."""
     field = ident(claim)[:64]
     permissions = []
     for role in roles:
@@ -1523,6 +1551,10 @@ def _row_level_security(
             )
         return {}
     mode = roles[0].get("modelPermission")
+    if mode is None:
+        warnings.append(
+            f"role `{roles[0]['name']}` has no modelPermission; treated as `read`, as Power BI does"
+        )
     used = False
     for role, table, text in permissions:
         if mode not in _READ_PERMISSIONS:
@@ -1555,34 +1587,53 @@ def _row_level_security(
                 "filter": "{" + info["dimension"] + "} = " + user,
             }
         )
-        direct = _many_sides(edges, table)
-        for many in direct:
-            model = tables[many].model
+        # Power BI carries the filter from `T` to every table that reaches it through a chain
+        # of many-to-one relationships; each gets the filter, and the engine adds the joins.
+        seen, todo = {table}, [table]
+        while todo:
+            for many in _many_sides(edges, todo.pop()):
+                if many not in seen:
+                    seen.add(many)
+                    todo.append(many)
+        where = f"role `{role['name']}`: the filter on `{table}`"
+        routes = {m: _paths_to(edges, m, table) for m in seen - {table}}
+        reached = sorted(routes, key=lambda m: (len(routes[m][0]), tables[m].model["name"]))
+        shown = []
+
+        def route(path: list[str]) -> str:
+            return " -> ".join(tables[t].model["name"] for t in path)
+
+        for many in reached:
+            model, paths = tables[many].model, routes[many]
             model.setdefault("row_filters", []).append(
                 {
                     "name": _unique_filter_name(model, f"rls_{rname}_{tname}"[:64]),
                     "filter": "{" + f"{tname}.{info['dimension']}" + "} = " + user,
                 }
             )
-        # Power BI carries the filter on, to the tables that reach `T` through one of the
-        # direct ones; those are reported, not filtered.
-        seen, todo, longer = {table, *direct}, list(direct), []
-        while todo:
-            for many in _many_sides(edges, todo.pop()):
-                if many not in seen:
-                    seen.add(many)
-                    longer.append(many)
-                    todo.append(many)
-        where = f"role `{role['name']}`: the filter on `{table}`"
-        for many in sorted(longer):
-            warnings.append(
-                f"{where} also restricts `{many}` in Power BI, through a path of more than one "
-                f"relationship; not imported, so `{tables[many].model['name']}` is not "
-                "restricted: add a row_filter to it"
-            )
+            name = model["name"]
+            shown.append(f"`{name}`" if len(paths[0]) == 2 else f"`{name}` ({route(paths[0])})")
+            if len(paths) == 1:
+                continue
+            listed = " | ".join(route(p) for p in paths)
+            if len(paths[1]) > len(paths[0]):
+                warnings.append(
+                    f"{where} reaches `{many}` through more than one path ({listed}); the row "
+                    f"filter on `{name}` reads `{tname}` through the shortest, "
+                    f"{route(paths[0])}, as Cosmos joins. Power BI keeps only one of these "
+                    "paths active: check it is the same one"
+                )
+            else:
+                warnings.append(
+                    f"{where} reaches `{many}` through more than one path of the same length "
+                    f"({listed}); Cosmos cannot choose between them, so `cosmos validate` "
+                    f"reports an ambiguous join path and the row filter on `{name}` does not "
+                    "apply until one of those relationships is removed: keep the one Power BI "
+                    "has active"
+                )
         for reason in _security_paths_not_followed(relationships, seen, edges):
             warnings.append(f"{where} may also reach another table across {reason}; check it")
-        joined = ", ".join(f"`{tables[m].model['name']}`" for m in direct) or "no other model"
+        joined = ", ".join(shown) or "no other model"
         warnings.append(
             f"{where} ({' '.join(text.split())}) imported as row filters on `{tname}` and "
             f"{joined}, reading `$user.{field}` (claim `{claim}`). Differences: they apply to "
