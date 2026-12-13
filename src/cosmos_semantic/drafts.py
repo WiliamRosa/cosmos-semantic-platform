@@ -149,6 +149,7 @@ def catalog(
 def validate_text(text: str) -> dict[str, Any]:
     """`cosmos validate` on one draft file's text: the same checks, the same report shape
     (`ok`, counts and issues), without a model directory."""
+    from cosmos_semantic.alerts import alert_issues
     from cosmos_semantic.compiler import compile_project
     from cosmos_semantic.evidence import row_filter_gaps
     from cosmos_semantic.readiness import verified_question_issues
@@ -162,6 +163,7 @@ def validate_text(text: str) -> dict[str, Any]:
     graph.issues.extend(row_filter_gaps(graph))
     if not any(i.severity == "error" for i in graph.issues):
         graph.issues.extend(verified_question_issues(graph))
+        graph.issues.extend(alert_issues(graph))
     return {
         "ok": not any(i.severity == "error" for i in graph.issues),
         "models": len(graph.models),

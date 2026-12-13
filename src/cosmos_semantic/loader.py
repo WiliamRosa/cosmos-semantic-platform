@@ -19,6 +19,7 @@ _LIST_KEYS = (
     "systems",
     "processes",
     "verified_questions",
+    "alerts",
 )
 
 

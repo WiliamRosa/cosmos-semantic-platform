@@ -303,14 +303,17 @@ def validate(
                 raise typer.Exit(1) from exc
             _print_annotations(issues)
         _fail(exc)
+    from cosmos_semantic.alerts import alert_issues
     from cosmos_semantic.evidence import row_filter_gaps
     from cosmos_semantic.readiness import verified_question_issues
 
     # Row filters a model with measures does not reach (DEC-83): warnings, never errors.
     graph.issues.extend(row_filter_gaps(graph))
-    # Verified questions an agent could not ask (DEC-104); planned only on a valid model.
+    # Verified questions an agent could not ask (DEC-104) and alerts that cannot be checked
+    # (DEC-110); planned only on a valid model.
     if not any(i.severity == "error" for i in graph.issues):
         graph.issues.extend(verified_question_issues(graph))
+        graph.issues.extend(alert_issues(graph))
     ok = not any(i.severity == "error" for i in graph.issues)
     if as_json:
         report = {
@@ -1217,6 +1220,32 @@ def check(
             "alone opens the data source for it.",
         ),
     ] = None,
+    alerts: Annotated[
+        Literal["fail", "warn", "off"] | None,
+        typer.Option(
+            "--alerts",
+            help="The threshold alerts of the model (DEC-110), evaluated on the data source "
+            "whenever the check opens it: `warn` (the default) reports a firing alert, `fail` "
+            "also fails the check, `off` skips them. `fail` or `warn` alone opens the data "
+            "source for them.",
+        ),
+    ] = None,
+    alerts_webhook: Annotated[
+        str | None,
+        typer.Option(
+            "--alerts-webhook",
+            help="An https URL that receives a JSON POST when an alert fires; default: "
+            "COSMOS_ALERTS_WEBHOOK. Only its host is ever printed or recorded.",
+            show_default=False,
+        ),
+    ] = None,
+    alerts_webhook_allow_local_http: Annotated[
+        bool,
+        typer.Option(
+            "--alerts-webhook-allow-local-http",
+            help="Accept an http webhook URL to localhost or a loopback address (testing).",
+        ),
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
     github: GithubOpt = False,
 ) -> None:
@@ -1224,7 +1253,9 @@ def check(
     the run, so the console shows health over time. Exits with 1 when a test, a
     reconciliation or a verified question fails (for CI).
     With a data source it also checks the freshness of each model that declares it (DEC-90):
-    a stale model fails the check, or only warns with --freshness warn.
+    a stale model fails the check, or only warns with --freshness warn. It also evaluates the
+    model's threshold alerts (DEC-110): a firing alert is reported and sent to the webhook, and
+    fails the check only with --alerts fail. Alerts notify; they never act.
     Risky data source settings, such as a BigQuery source without a byte cap, and risky
     identity settings, such as COSMOS_OIDC_ISSUER without COSMOS_OIDC_AUDIENCE, are warnings on
     standard error (with --github, annotations on standard output)."""
@@ -1247,7 +1278,22 @@ def check(
         default = None
         conns = None
         measure = freshness in ("fail", "warn")
-        if loaded or run_questions or measure:
+        alerting = alerts in ("fail", "warn")
+        # Each alert's values per period: printed, sent to the webhook, never logged.
+        alert_values: dict[str, list[dict]] = {}
+        alert_details: dict[str, str] = {}
+        webhook = alerts_webhook or os.environ.get("COSMOS_ALERTS_WEBHOOK") or None
+        if webhook and alerts != "off":
+            from cosmos_semantic.alerts import redact_url, webhook_problem
+
+            problem = webhook_problem(webhook, allow_local_http=alerts_webhook_allow_local_http)
+            if problem:
+                message = f"{problem} ({redact_url(webhook)}); alerts will not be sent"
+                if github:
+                    typer.echo(_annotation("warning", message))
+                else:
+                    typer.secho(f"warning: {message}", fg=typer.colors.YELLOW, err=True)
+        if loaded or run_questions or measure or alerting:
             conns = load_connections(connections)
         elif connections.exists():
             # Only for the warnings: without cases the check does not need the connections.
@@ -1263,7 +1309,7 @@ def check(
                 typer.echo(_annotation("warning", warning))
             else:
                 typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
-        if loaded or run_questions or measure:
+        if loaded or run_questions or measure or alerting:
             name = source or conns.default or next(iter(conns.data_sources))
             # The source answers read a model without `data_source` from (Engine).
             default = conns.default or (
@@ -1282,9 +1328,15 @@ def check(
             verified_details=details,
             freshness=freshness != "off",
             freshness_mode=freshness or "fail",
-            freshness_connector=connector,
+            # --alerts alone opens the data source for the alerts only, as --freshness does.
+            freshness_connector=connector if loaded or run_questions or measure else None,
             default_source=default,
             freshness_details=fresh_details,
+            alerts=alerts != "off",
+            alerts_mode=alerts or "warn",
+            alerts_connector=connector,
+            alert_values=alert_values,
+            alert_details=alert_details,
         )
         # The cases file this run read: the API and MCP (COSMOS_CHECK_CASES) should read the
         # same one, since health matches cases by id.
@@ -1296,11 +1348,34 @@ def check(
     finally:
         if connector is not None:
             connector.close()
+    if webhook and any(a["status"] == "firing" for a in run.get("alerts", [])):
+        from cosmos_semantic.alerts import alert_payload, send_webhook
+
+        delivery = send_webhook(
+            webhook,
+            alert_payload(run, alert_values, graph),
+            allow_local_http=alerts_webhook_allow_local_http,
+        )
+        run["alerts_webhook"] = delivery
+        if delivery["status"] != "sent":
+            # A warning: a failed delivery never changes the exit code.
+            message = f"alerts webhook {delivery['target']} failed: {delivery['detail']}"
+            if github:
+                typer.echo(_annotation("warning", message))
+            else:
+                typer.secho(f"warning: {message}", fg=typer.colors.YELLOW, err=True)
     path = log or os.environ.get("COSMOS_RUNS_LOG")
     if path:
         append_run(path, run)
     if as_json:
-        typer.echo(json.dumps(run, default=str, ensure_ascii=False, indent=2))
+        # The values of the alerts reach the person who ran the check, never the runs log.
+        shown = dict(run)
+        if "alerts" in run:
+            shown["alerts"] = [
+                a | ({"values": alert_values[a["name"]]} if a["name"] in alert_values else {})
+                for a in run["alerts"]
+            ]
+        typer.echo(json.dumps(shown, default=str, ensure_ascii=False, indent=2))
     else:
         tests = run["rule_tests"]
         typer.echo(f"rule tests       {tests['passed']}/{tests['total']} pass")
@@ -1341,6 +1416,7 @@ def check(
                 else None,
             )
         _print_freshness(run, fresh_details, github)
+        _print_alerts(run, alert_values, alert_details, github)
         typer.echo(f"recorded in {path}" if path else "not recorded (set COSMOS_RUNS_LOG or --log)")
     if not run_ok(run):
         raise typer.Exit(1)
@@ -1377,6 +1453,53 @@ def _print_freshness(run: dict, details: dict[str, str], github: bool) -> None:
         )
 
 
+def _print_alerts(
+    run: dict, values: dict[str, list[dict]], details: dict[str, str], github: bool
+) -> None:
+    """One line per threshold alert (DEC-110), with its values per period and the answer's
+    result hash. With --github, the firing or failed ones are annotations instead."""
+    from cosmos_semantic.alerts import describe
+
+    entries = run.get("alerts", [])
+    if not entries:
+        return
+    firing = sum(1 for a in entries if a["status"] == "firing")
+    fail = run.get("alerts_mode") == "fail"
+    typer.echo(
+        f"alerts           {firing}/{len(entries)} firing" + ("" if fail else " (alerts only warn)")
+    )
+    for item in entries:
+        status = item["status"]
+        if github and status in ("firing", "error"):
+            continue
+        shown = ", ".join(
+            f"{v['period']} {_alert_value(v['value'])}" for v in values.get(item["name"], [])
+        )
+        evidence = item.get("evidence") or {}
+        detail = details.get(item["name"], item.get("detail", ""))
+        typer.secho(
+            f"{item['name']:24} {status:7} {describe(item)}"
+            + (f": {shown}" if shown else "")
+            + (f"; result_hash {evidence['result_hash'][:12]}" if evidence else "")
+            + (f"; {detail}" if detail else ""),
+            fg=(typer.colors.RED if fail else typer.colors.YELLOW)
+            if status in ("firing", "error")
+            else typer.colors.GREEN
+            if status == "ok"
+            else None,
+        )
+    delivery = run.get("alerts_webhook")
+    if delivery and delivery["status"] == "sent":
+        typer.echo(f"alerts webhook   sent {delivery['alerts']} to {delivery['target']}")
+
+
+def _alert_value(value: float | None) -> str:
+    """A period's value for the terminal: `-` for none, a whole number without decimals."""
+    if value is None:
+        return "-"
+    return f"{int(value):,}" if float(value).is_integer() else f"{round(value, 4):,}"
+
+
 def _locate_cases(cases: Path) -> dict[str, int]:
     """The 1-based line of each reconciliation case in its file, by case id."""
     import yaml
@@ -1401,6 +1524,7 @@ def _print_check_annotations(
     rule's YAML, each failing or erroring reconciliation case on its case, and each stale
     model on the time dimension that declares its freshness (DEC-90; a warning under
     ``--freshness warn``)."""
+    from cosmos_semantic.alerts import alerts_failed, describe
     from cosmos_semantic.checks import freshness_failed
     from cosmos_semantic.loader import locate_members, member_source
 
@@ -1447,6 +1571,27 @@ def _print_check_annotations(
                 "error",
                 f"{item['question']}: "
                 f"{(details or {}).get(item['id'], item.get('detail', item['outcome']))}",
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=member,
+            )
+        )
+    fired = alerts_failed(run)
+    members = locate_members(model) if fired else {}
+    severity = "error" if run.get("alerts_mode") == "fail" else "warning"
+    for item in fired:
+        member = f"alerts.{item['name']}"
+        source = member_source(member, members)
+        # No value of the metric: annotations are public on a public repository.
+        message = (
+            f"alert firing: {describe(item)} ({item['periods'][0]} to {item['periods'][-1]})"
+            if item["status"] == "firing"
+            else f"alert could not be checked: {item.get('detail') or 'error'}"
+        )
+        typer.echo(
+            _annotation(
+                severity,
+                message,
                 file=source[0] if source else None,
                 line=source[1] if source else None,
                 title=member,
