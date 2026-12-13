@@ -1246,6 +1246,55 @@ def check(
             help="Accept an http webhook URL to localhost or a loopback address (testing).",
         ),
     ] = False,
+    alerts_email: Annotated[
+        str | None,
+        typer.Option(
+            "--alerts-email",
+            metavar="TO[,TO...]",
+            help="Addresses that receive one plain-text email when an alert fires; default: "
+            "COSMOS_ALERTS_EMAIL. Sent over SMTP with STARTTLS or TLS; the password is read "
+            "from COSMOS_SMTP_PASSWORD only. No address is ever printed or recorded.",
+            show_default=False,
+        ),
+    ] = None,
+    alerts_smtp_host: Annotated[
+        str | None,
+        typer.Option("--alerts-smtp-host", help="SMTP server; default: COSMOS_SMTP_HOST."),
+    ] = None,
+    alerts_smtp_port: Annotated[
+        int | None,
+        typer.Option(
+            "--alerts-smtp-port",
+            help="SMTP port; default: COSMOS_SMTP_PORT, else 587 (STARTTLS) or 465 (TLS).",
+        ),
+    ] = None,
+    alerts_smtp_from: Annotated[
+        str | None,
+        typer.Option("--alerts-smtp-from", help="Sender address; default: COSMOS_SMTP_FROM."),
+    ] = None,
+    alerts_smtp_user: Annotated[
+        str | None,
+        typer.Option(
+            "--alerts-smtp-user",
+            help="SMTP user, if the server needs a login; default: COSMOS_SMTP_USER. The "
+            "password comes from COSMOS_SMTP_PASSWORD only.",
+        ),
+    ] = None,
+    alerts_smtp_security: Annotated[
+        Literal["starttls", "tls"] | None,
+        typer.Option(
+            "--alerts-smtp-security",
+            help="`starttls` (required, the default) or `tls` (implicit TLS, the default on "
+            "port 465); default: COSMOS_SMTP_SECURITY.",
+        ),
+    ] = None,
+    alerts_email_allow_local_plaintext: Annotated[
+        bool,
+        typer.Option(
+            "--alerts-email-allow-local-plaintext",
+            help="Send without TLS to an SMTP server on localhost or a loopback address (testing).",
+        ),
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
     github: GithubOpt = False,
 ) -> None:
@@ -1254,8 +1303,9 @@ def check(
     reconciliation or a verified question fails (for CI).
     With a data source it also checks the freshness of each model that declares it (DEC-90):
     a stale model fails the check, or only warns with --freshness warn. It also evaluates the
-    model's threshold alerts (DEC-110): a firing alert is reported and sent to the webhook, and
-    fails the check only with --alerts fail. Alerts notify; they never act.
+    model's threshold alerts (DEC-110): a firing alert is reported, sent to the webhook and
+    emailed when they are set, and fails the check only with --alerts fail. Alerts notify;
+    they never act.
     Risky data source settings, such as a BigQuery source without a byte cap, and risky
     identity settings, such as COSMOS_OIDC_ISSUER without COSMOS_OIDC_AUDIENCE, are warnings on
     standard error (with --github, annotations on standard output)."""
@@ -1289,6 +1339,26 @@ def check(
             problem = webhook_problem(webhook, allow_local_http=alerts_webhook_allow_local_http)
             if problem:
                 message = f"{problem} ({redact_url(webhook)}); alerts will not be sent"
+                if github:
+                    typer.echo(_annotation("warning", message))
+                else:
+                    typer.secho(f"warning: {message}", fg=typer.colors.YELLOW, err=True)
+        email = None
+        if alerts != "off":
+            from cosmos_semantic.alerts import email_problem, email_settings
+
+            email = email_settings(
+                alerts_email,
+                host=alerts_smtp_host,
+                port=alerts_smtp_port,
+                sender=alerts_smtp_from,
+                user=alerts_smtp_user,
+                security=alerts_smtp_security,
+                allow_local_plaintext=alerts_email_allow_local_plaintext,
+            )
+            problem = email_problem(email) if email else None
+            if problem:
+                message = f"{problem} ({email.target}); alerts will not be emailed"
                 if github:
                     typer.echo(_annotation("warning", message))
                 else:
@@ -1360,6 +1430,20 @@ def check(
         if delivery["status"] != "sent":
             # A warning: a failed delivery never changes the exit code.
             message = f"alerts webhook {delivery['target']} failed: {delivery['detail']}"
+            if github:
+                typer.echo(_annotation("warning", message))
+            else:
+                typer.secho(f"warning: {message}", fg=typer.colors.YELLOW, err=True)
+    if email and any(a["status"] == "firing" for a in run.get("alerts", [])):
+        from cosmos_semantic.alerts import alert_payload, send_email
+
+        delivery = send_email(
+            email, alert_payload(run, alert_values, graph), project=_project_label(model)
+        )
+        run["alerts_email"] = delivery
+        if delivery["status"] != "sent":
+            # A warning, as for the webhook: a failed delivery never changes the exit code.
+            message = f"alerts email {delivery['target']} failed: {delivery['detail']}"
             if github:
                 typer.echo(_annotation("warning", message))
             else:
@@ -1491,6 +1575,19 @@ def _print_alerts(
     delivery = run.get("alerts_webhook")
     if delivery and delivery["status"] == "sent":
         typer.echo(f"alerts webhook   sent {delivery['alerts']} to {delivery['target']}")
+    delivery = run.get("alerts_email")
+    if delivery and delivery["status"] == "sent":
+        refused = f", {delivery['refused']} refused" if delivery.get("refused") else ""
+        typer.echo(f"alerts email     sent {delivery['alerts']} to {delivery['target']}{refused}")
+
+
+def _project_label(model: Path) -> str:
+    """A name for the project in an email's subject: the model folder, or the folder that
+    holds it when the model folder is the usual ``semantic``."""
+    path = Path(model).resolve()
+    if path.is_file():
+        path = path.parent
+    return path.parent.name if path.name == "semantic" and path.parent.name else path.name
 
 
 def _alert_value(value: float | None) -> str:
