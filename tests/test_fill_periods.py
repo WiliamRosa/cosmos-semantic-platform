@@ -266,7 +266,9 @@ def test_reference_cases_hold_periods_with_and_without_facts(graph, duckdb_conne
 def test_random_draws_keep_the_numbers_of_the_periods_with_facts(graph, duckdb_connector):
     """The cross-database draws (DEC-72), on DuckDB: every row the request returns without
     `fill_periods` is returned with it, with the same numbers, and every other row is a period
-    without facts, whose count measures are 0."""
+    without facts, whose count measures are 0. As documented, a count from a model with no facts
+    in a period that has facts in another model is 0 with `fill_periods`, where the request
+    without it returns NULL; which draws hit that depends on the day the suite runs."""
     from .test_cross_db import FILL_PERIODS_PER_RUN, _fill_period_requests
 
     draws = _fill_period_requests(graph, FILL_PERIODS_PER_RUN * 3, seed=72)
@@ -290,7 +292,10 @@ def test_random_draws_keep_the_numbers_of_the_periods_with_facts(graph, duckdb_c
         for key, row in kept.items():
             if key is not None:
                 got = [by_period[key][name] for name in request.metrics]
-                want = [row[name] for name in request.metrics]
+                want = [
+                    0 if row[name] is None and name in counted else row[name]
+                    for name in request.metrics
+                ]
                 assert got == pytest.approx(want, rel=1e-9), (request, key)
         for key, row in by_period.items():
             if key not in kept:
