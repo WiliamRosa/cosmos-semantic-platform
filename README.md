@@ -59,7 +59,7 @@ rules, row filters, personal data and connecting an AI agent over MCP. Extras: `
 - every audited answer, with a button to reproduce it;
 - usage and cost per agent.
 
-`cosmos check` records rule tests and reconciliations against legacy reports, so the console shows health over time. With `--github`, `cosmos validate` and `cosmos check` report each problem as an annotation on its line of a pull request, and `cosmos diff` shows what a model change does to metrics, SQL and owners; see [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md).
+`cosmos check` records rule tests and reconciliations against legacy reports, so the console shows health over time. It also evaluates threshold alerts on metrics, such as "daily revenue below X for 3 days", and can send the ones that fire to a webhook; alerts notify and never act. With `--github`, `cosmos validate` and `cosmos check` report each problem as an annotation on its line of a pull request, and `cosmos diff` shows what a model change does to metrics, SQL and owners; see [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md).
 
 ## Development
 
@@ -277,6 +277,7 @@ src/cosmos_semantic/
   csv_export.py      answers as CSV (BOM, RFC 4180, formula guard) for `Accept: text/csv`
   console.py         read-only console views: health, process graphs, catalog, answers
   checks.py          `cosmos check` runs (rule tests, reconciliations) and their log
+  alerts.py          threshold alerts on metrics in `cosmos check`, and their webhook
   mcp_server.py      MCP server
   interchange/       dbt, Ossie and Cube import; Ossie and SKOS export
   demo_data.py       synthetic data (en_US default, pt_BR optional)

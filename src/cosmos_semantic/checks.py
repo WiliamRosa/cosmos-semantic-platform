@@ -17,6 +17,12 @@ keeps the model, the latest day with rows (``data_through``), its age, ``max_age
 status (``ok``, ``stale``, ``error`` or ``skipped``); never a metric value, the SQL or a
 database message. The run records ``freshness_mode``: under ``fail`` (the default) a stale or
 failed freshness check fails the run; under ``warn`` it is only reported.
+
+With a data source, a run also evaluates the model's threshold alerts (DEC-110, see
+``alerts``): each entry keeps the alert, the periods checked, its status (``firing``, ``ok``,
+``skipped`` or ``error``) and the evidence hashes of its answer; never a metric value. The run
+records ``alerts_mode``: under ``warn`` (the default) a firing alert is only reported; under
+``fail`` it fails the run.
 """
 
 from __future__ import annotations
@@ -56,6 +62,11 @@ def run_checks(
     freshness_details: dict[str, str] | None = None,
     default_source: str | None = None,
     as_of: dt.date | None = None,
+    alerts: bool = False,
+    alerts_mode: str = "warn",
+    alerts_connector: Connector | None = None,
+    alert_values: dict[str, list[dict[str, Any]]] | None = None,
+    alert_details: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """One check run. Reconciliations need a connector; rule tests run on DuckDB alone.
 
@@ -68,7 +79,11 @@ def run_checks(
     detail (the values that differ) by id, for the terminal. ``freshness`` also checks the
     freshness of every model that declares it (see ``check_freshness``), on
     ``freshness_connector`` when given, else on ``connector``; ``freshness_mode`` (``fail`` or
-    ``warn``, DEC-90) says whether a stale model fails the run."""
+    ``warn``, DEC-90) says whether a stale model fails the run. ``alerts`` also evaluates the
+    model's threshold alerts (DEC-110, ``alerts.check_alerts``) on ``alerts_connector`` when
+    given, else on ``connector``; ``alerts_mode`` (``warn`` or ``fail``) says whether a firing
+    alert fails the run. ``alert_values`` receives each alert's values per period, which the
+    run never keeps."""
     from cosmos_semantic.reconcile import check_zoo_case
 
     started = time.perf_counter()
@@ -156,6 +171,23 @@ def run_checks(
         if entries:
             run["freshness"] = entries
             run["freshness_mode"] = freshness_mode
+    if alerts:
+        from cosmos_semantic.alerts import ALERT_MODES, check_alerts
+
+        if alerts_mode not in ALERT_MODES:
+            raise ValueError(f"alerts_mode must be one of {', '.join(ALERT_MODES)}")
+        evaluated = check_alerts(
+            graph,
+            alerts_connector or connector,
+            source=source,
+            default_source=default_source,
+            as_of=as_of,
+            values=alert_values,
+            details=alert_details,
+        )
+        if evaluated:
+            run["alerts"] = evaluated
+            run["alerts_mode"] = alerts_mode
     run["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
     return run
 
@@ -329,9 +361,14 @@ def _verified(
 def run_ok(run: dict[str, Any]) -> bool:
     """A run is healthy when every rule test passes, no reconciliation or verified question
     fails or errors and, under ``freshness_mode: fail`` (DEC-90), no model is stale or failed
-    its freshness check. A run recorded without a mode (before DEC-90) is judged as before."""
+    its freshness check, and under ``alerts_mode: fail`` (DEC-110), no alert fired or failed to
+    be checked. A run recorded without a mode (before DEC-90) is judged as before."""
+    from cosmos_semantic.alerts import alerts_failed
+
     bad = {"fail", "error"}
     if run.get("freshness_mode") == "fail" and freshness_failed(run):
+        return False
+    if run.get("alerts_mode") == "fail" and alerts_failed(run):
         return False
     return run["rule_tests"]["failed"] == 0 and not any(
         r["outcome"] in bad for r in run["reconciliations"] + run.get("verified_questions", [])
