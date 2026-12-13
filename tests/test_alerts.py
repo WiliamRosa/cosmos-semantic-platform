@@ -4,7 +4,9 @@ An alert asks for its metric at its grain over the last ``for`` complete periods
 ``as_of``, through the planner, and fires when every period is strictly below (or above) the
 threshold. The values are checked here against hand-written SQL on the DuckDB example data,
 and on every other database against DuckDB's. Delivery is a webhook: https only (http to
-localhost with an explicit opt-in), no redirect followed, the URL never printed in full."""
+localhost with an explicit opt-in), no redirect followed, the URL never printed in full; or an
+email over STARTTLS or TLS (plaintext to localhost with an explicit opt-in), the password from
+the environment only and never printed, the addresses never recorded."""
 
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import datetime as dt
 import decimal
 import json
 import shutil
+import smtplib
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -22,6 +25,8 @@ from typer.testing import CliRunner
 
 from cosmos_semantic import demo_data
 from cosmos_semantic.alerts import (
+    EmailSettings,
+    alert_email,
     alert_issues,
     alert_payload,
     alert_periods,
@@ -29,7 +34,10 @@ from cosmos_semantic.alerts import (
     check_alerts,
     condition_met,
     consecutive_met,
+    email_problem,
+    email_settings,
     redact_url,
+    send_email,
     send_webhook,
     webhook_problem,
 )
@@ -624,6 +632,8 @@ def project(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("COSMOS_RUNS_LOG", raising=False)
     monkeypatch.delenv("COSMOS_ALERTS_WEBHOOK", raising=False)
+    for name in _SMTP_ENV:
+        monkeypatch.delenv(name, raising=False)
     return tmp_path
 
 
@@ -715,3 +725,370 @@ def test_cli_validate_reports_a_broken_alert(project):
     result = runner.invoke(app, ["validate", "-m", "semantic"])
     assert result.exit_code == 1
     assert "alerts.no_orders" in result.output and "unknown metric" in result.output
+
+
+# -- the email ---------------------------------------------------------------------------------
+
+_SMTP_ENV = (
+    "COSMOS_ALERTS_EMAIL",
+    "COSMOS_SMTP_HOST",
+    "COSMOS_SMTP_PORT",
+    "COSMOS_SMTP_FROM",
+    "COSMOS_SMTP_USER",
+    "COSMOS_SMTP_PASSWORD",
+    "COSMOS_SMTP_SECURITY",
+)
+PASSWORD = "s3cret-smtp-password"
+
+
+class _FakeSMTP:
+    """Stands for ``smtplib.SMTP`` (and ``SMTP_SSL``): records what it is asked, sends
+    nothing."""
+
+    sessions: list[_FakeSMTP] = []
+    offers_starttls = True
+    fail_with: BaseException | None = None
+    refuse: dict = {}
+
+    def __init__(self, host, port, timeout=None, context=None):
+        self.host, self.port, self.timeout, self.context = host, port, timeout, context
+        self.calls: list[str] = []
+        self.messages: list = []
+        self.login_args = None
+        type(self).sessions.append(self)
+        if type(self).fail_with is not None and "connect" in str(type(self).fail_with):
+            raise type(self).fail_with
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.calls.append("quit")
+
+    def ehlo(self):
+        self.calls.append("ehlo")
+
+    def starttls(self, context=None):
+        if not type(self).offers_starttls:
+            raise smtplib.SMTPNotSupportedError("STARTTLS extension not supported by server.")
+        assert context is not None and context.check_hostname
+        self.calls.append("starttls")
+
+    def login(self, user, password):
+        self.calls.append("login")
+        self.login_args = (user, password)
+        if isinstance(type(self).fail_with, smtplib.SMTPAuthenticationError):
+            raise type(self).fail_with
+
+    def send_message(self, message):
+        if isinstance(type(self).fail_with, smtplib.SMTPRecipientsRefused):
+            raise type(self).fail_with
+        self.calls.append("send")
+        self.messages.append(message)
+        return dict(type(self).refuse)
+
+
+@pytest.fixture
+def fake_smtp(monkeypatch):
+    class Plain(_FakeSMTP):
+        sessions = []
+
+    class Secure(_FakeSMTP):
+        sessions = []
+
+    monkeypatch.setattr(smtplib, "SMTP", Plain)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", Secure)
+    return Plain, Secure
+
+
+def _settings(**kw) -> EmailSettings:
+    base = {
+        "recipients": ("ops@example.com", "finance@example.com"),
+        "host": "smtp.example.com",
+        "port": None,
+        "sender": "cosmos@example.com",
+    }
+    return EmailSettings(**(base | kw))
+
+
+_PAYLOAD = {
+    "event": "cosmos.alerts.firing",
+    "run_id": "run_x",
+    "at": "2026-12-12T21:00:03+00:00",
+    "model_hash": "m",
+    "data_source": "local",
+    "alerts": [
+        {
+            "name": "low",
+            "summary": "net_revenue below 5000 for 2 days",
+            "description": "Too low",
+            "owner": "controllership",
+            "periods": [
+                {"period": "2026-12-10", "value": 4210.5, "met": True},
+                {"period": "2026-12-11", "value": None, "met": False},
+            ],
+            "evidence": {"result_hash": "abc123"},
+        }
+    ],
+}
+
+
+def test_email_settings_come_from_options_or_the_environment():
+    env = {
+        "COSMOS_ALERTS_EMAIL": "a@example.com, b@example.com",
+        "COSMOS_SMTP_HOST": "smtp.example.com",
+        "COSMOS_SMTP_PORT": "465",
+        "COSMOS_SMTP_FROM": "cosmos@example.com",
+        "COSMOS_SMTP_USER": "bot",
+        "COSMOS_SMTP_PASSWORD": PASSWORD,
+    }
+    settings = email_settings(None, env=env)
+    assert settings.recipients == ("a@example.com", "b@example.com")
+    assert (settings.host, settings.port, settings.user) == ("smtp.example.com", 465, "bot")
+    # Implicit TLS on 465, STARTTLS otherwise; the password from the environment only.
+    assert settings.security == "tls" and settings.password == PASSWORD
+    assert PASSWORD not in repr(settings) and "bot" not in settings.target
+    assert settings.target == "smtp+tls://smtp.example.com:465 (2 recipients)"
+    settings = email_settings("x@example.com", host="mail.local", port=2525, env=env)
+    assert settings.recipients == ("x@example.com",) and settings.security == "starttls"
+    assert email_settings(None, env={}) is None
+    assert email_settings(" ", env={}) is None
+    assert email_problem(email_settings(None, env=env | {"COSMOS_SMTP_PORT": "x"})) is not None
+
+
+def test_email_recipients_and_sender_must_be_plain_addresses():
+    assert email_problem(_settings()) is None
+    for bad in (
+        "not-an-address",
+        "a@b",
+        "Ops <ops@example.com>",
+        "a@example.com\r\nBcc: x@y.z",
+        "",
+    ):
+        problem = email_problem(_settings(recipients=("ops@example.com", bad)))
+        assert problem == "1 of the alerts email recipients is not a valid address"
+    assert "sender" in email_problem(_settings(sender=None))
+    assert "sender" in email_problem(_settings(sender="nobody"))
+    assert "SMTP host" in email_problem(_settings(host=None))
+    assert "port" in email_problem(_settings(port=70000))
+    assert "starttls" in email_problem(_settings(security="none"))
+    assert "COSMOS_SMTP_PASSWORD" in email_problem(_settings(user="bot"))
+    assert email_problem(_settings(user="bot", password=PASSWORD)) is None
+
+
+def test_email_requires_tls_and_plaintext_only_to_localhost_with_the_opt_in():
+    assert _settings().mode == "starttls"
+    assert _settings(security="tls").mode == "tls"
+    # Without the opt-in, even localhost gets STARTTLS.
+    assert _settings(host="localhost").mode == "starttls"
+    assert _settings(host="127.0.0.1", allow_local_plaintext=True).mode == "plain"
+    assert _settings(host="::1", allow_local_plaintext=True).mode == "plain"
+    problem = email_problem(_settings(allow_local_plaintext=True))
+    assert "plaintext is accepted only to localhost" in problem
+
+
+def test_send_email_uses_starttls_and_logs_in_with_the_password(fake_smtp):
+    plain, secure = fake_smtp
+    settings = _settings(user="bot", password=PASSWORD)
+    result = send_email(settings, _PAYLOAD, project="shop")
+    assert result == {
+        "target": "smtp+starttls://smtp.example.com:587 (2 recipients)",
+        "alerts": 1,
+        "status": "sent",
+    }
+    [session] = plain.sessions
+    assert not secure.sessions
+    assert (session.host, session.port, session.timeout) == ("smtp.example.com", 587, 10.0)
+    # The login and the message only after STARTTLS.
+    assert session.calls == ["ehlo", "starttls", "ehlo", "login", "send", "quit"]
+    assert session.login_args == ("bot", PASSWORD)
+    [message] = session.messages
+    assert message["Subject"] == "[cosmos] 1 alert firing in shop"
+    assert message["To"] == "ops@example.com, finance@example.com"
+    assert message["From"] == "cosmos@example.com"
+    assert message.get_content_type() == "text/plain"
+    body = message.get_content()
+    assert "- low: net_revenue below 5000 for 2 days" in body
+    assert "2026-12-10: 4,210.5" in body and "2026-12-11: -" in body
+    assert '"event": "cosmos.alerts.firing"' in body
+    assert PASSWORD not in body and PASSWORD not in json.dumps(result)
+
+
+def test_email_values_read_as_on_the_terminal():
+    """The email's per-period lines show the same number as the terminal, never rounded to six
+    significant digits (the JSON below them keeps the exact value)."""
+    from cosmos_semantic.alerts import alert_email, format_alert_value
+
+    values = [1234567.0, 12345678901, 98765.4321, 1e16, 4210.5]
+    payload = json.loads(json.dumps(_PAYLOAD))
+    payload["alerts"][0]["periods"] = [
+        {"period": f"2026-12-{10 + i:02d}", "value": v, "met": True} for i, v in enumerate(values)
+    ]
+    settings = email_settings(
+        "ops@example.com", host="smtp.example.com", sender="cosmos@example.com", env={}
+    )
+    body = alert_email(settings, payload, project="shop").get_content()
+    for i, v in enumerate(values):
+        assert f"2026-12-{10 + i:02d}: {format_alert_value(v)}" in body
+    assert "2026-12-10: 1,234,567" in body and "2026-12-12: 98,765.4321" in body
+    assert "e+" not in body.split('"event"')[0]
+
+
+def test_send_email_over_implicit_tls(fake_smtp):
+    plain, secure = fake_smtp
+    result = send_email(_settings(security="tls"), _PAYLOAD)
+    assert result["status"] == "sent"
+    [session] = secure.sessions
+    assert not plain.sessions
+    assert session.port == 465 and session.context.check_hostname
+    assert session.calls == ["send", "quit"]
+    assert session.messages[0]["Subject"] == "[cosmos] 1 alert firing"
+
+
+def test_send_email_never_falls_back_to_plaintext(fake_smtp):
+    plain, _ = fake_smtp
+    plain.offers_starttls = False
+    result = send_email(_settings(user="bot", password=PASSWORD), _PAYLOAD)
+    assert result["status"] == "failed"
+    assert result["detail"] == "could not send (SMTPNotSupportedError)"
+    [session] = plain.sessions
+    assert "login" not in session.calls and "send" not in session.calls
+
+
+def test_send_email_plaintext_to_localhost_only_with_the_opt_in(fake_smtp):
+    plain, _ = fake_smtp
+    plain.offers_starttls = False
+    result = send_email(
+        _settings(host="127.0.0.1", port=1025, allow_local_plaintext=True), _PAYLOAD
+    )
+    assert result["status"] == "sent" and result["target"].startswith("smtp+plain://127.0.0.1:1025")
+    assert plain.sessions[-1].calls == ["send", "quit"]
+    # Refused before connecting: the opt-in does not reach another host.
+    count = len(plain.sessions)
+    result = send_email(_settings(allow_local_plaintext=True), _PAYLOAD)
+    assert result["status"] == "failed" and "plaintext" in result["detail"]
+    assert len(plain.sessions) == count
+
+
+def test_send_email_failures_never_quote_the_server_or_a_secret(fake_smtp):
+    plain, _ = fake_smtp
+    settings = _settings(user="bot", password=PASSWORD)
+    plain.fail_with = smtplib.SMTPAuthenticationError(
+        535, f"bad password {PASSWORD} for bot".encode()
+    )
+    result = send_email(settings, _PAYLOAD)
+    assert result["detail"] == "SMTP 535 (SMTPAuthenticationError)"
+    plain.fail_with = smtplib.SMTPRecipientsRefused(
+        {"ops@example.com": (550, b"no"), "finance@example.com": (550, b"no")}
+    )
+    result = send_email(settings, _PAYLOAD)
+    assert result["detail"] == "every recipient was refused (2)"
+    plain.fail_with = ConnectionRefusedError("connect to smtp.example.com refused")
+    result = send_email(settings, _PAYLOAD)
+    assert result["detail"] == "could not send (ConnectionRefusedError)"
+    plain.fail_with = None
+    plain.refuse = {"finance@example.com": (550, b"no")}
+    result = send_email(settings, _PAYLOAD)
+    assert result["status"] == "sent" and result["refused"] == 1
+    text = json.dumps(result)
+    assert PASSWORD not in text and 'example.com"' not in text and "@" not in text
+
+
+def test_the_email_subject_cannot_inject_a_header():
+    message = alert_email(_settings(), _PAYLOAD, project="shop\r\nBcc: x@evil.test")
+    assert message["Subject"] == "[cosmos] 1 alert firing in shop Bcc: x@evil.test"
+    assert message["Bcc"] is None
+
+
+def _smtp_env(monkeypatch, **extra):
+    monkeypatch.setenv("COSMOS_ALERTS_EMAIL", "ops@example.com")
+    monkeypatch.setenv("COSMOS_SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("COSMOS_SMTP_FROM", "cosmos@example.com")
+    monkeypatch.setenv("COSMOS_SMTP_USER", "bot-user")
+    monkeypatch.setenv("COSMOS_SMTP_PASSWORD", PASSWORD)
+    for name, value in extra.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_cli_check_emails_a_firing_alert_and_never_prints_a_secret(project, monkeypatch, fake_smtp):
+    plain, _ = fake_smtp
+    _smtp_env(monkeypatch)
+    result = _check("--alerts", "warn")
+    assert result.exit_code == 0, result.output
+    [session] = plain.sessions
+    assert session.calls[:3] == ["ehlo", "starttls", "ehlo"]
+    assert session.login_args == ("bot-user", PASSWORD)
+    [message] = session.messages
+    assert message["Subject"] == f"[cosmos] 1 alert firing in {project.name}"
+    assert "no_orders: order_count below 1 for 2 days" in message.get_content()
+    assert "alerts email     sent 1 to smtp+starttls://smtp.example.com:587 (1 recipient)" in (
+        result.output
+    )
+    delivery = _last_run(project)["alerts_email"]
+    assert delivery["status"] == "sent"
+    log = (project / "runs.jsonl").read_text(encoding="utf-8")
+    for text in (result.output, log):
+        assert PASSWORD not in text and "bot-user" not in text and "ops@example.com" not in text
+
+
+def test_cli_check_sends_no_email_when_nothing_fires(project, monkeypatch, fake_smtp):
+    plain, _ = fake_smtp
+    _smtp_env(monkeypatch)
+    path = project / "semantic" / "alerts.yml"
+    path.write_text(path.read_text().replace("below: 1", "above: 1"), encoding="utf-8")
+    result = _check("--alerts", "warn")
+    assert result.exit_code == 0, result.output
+    assert not plain.sessions
+    assert "alerts_email" not in _last_run(project)
+    # --alerts off: nothing is evaluated, nothing is sent.
+    path.write_text(path.read_text().replace("above: 1", "below: 1"), encoding="utf-8")
+    result = _check("--alerts", "off", "--run-questions")
+    assert not plain.sessions
+
+
+def test_cli_check_a_failed_email_is_a_warning_only(project, monkeypatch, fake_smtp):
+    plain, _ = fake_smtp
+    # Plaintext to a remote host is refused before connecting.
+    _smtp_env(monkeypatch)
+    result = _check("--alerts", "warn", "--alerts-email-allow-local-plaintext")
+    assert result.exit_code == 0, result.output
+    assert "plaintext is accepted only to localhost" in result.output
+    assert not plain.sessions
+    delivery = _last_run(project)["alerts_email"]
+    assert delivery["status"] == "failed"
+    # A server that refuses the login: a warning; --alerts fail fails on the alert, not on it.
+    plain.fail_with = smtplib.SMTPAuthenticationError(535, PASSWORD.encode())
+    result = _check("--alerts", "warn", "--github")
+    assert result.exit_code == 0, result.output
+    assert "alerts email smtp+starttls://smtp.example.com:587 (1 recipient) failed: SMTP 535" in (
+        result.output
+    )
+    assert PASSWORD not in result.output
+    result = _check("--alerts", "fail")
+    assert result.exit_code == 1
+
+
+def test_cli_check_email_options_and_local_plaintext(project, monkeypatch, fake_smtp):
+    plain, secure = fake_smtp
+    plain.offers_starttls = False
+    result = _check(
+        "--alerts",
+        "warn",
+        "--alerts-email",
+        "a@example.com,b@example.com",
+        "--alerts-smtp-host",
+        "localhost",
+        "--alerts-smtp-port",
+        "1025",
+        "--alerts-smtp-from",
+        "cosmos@example.com",
+        "--alerts-email-allow-local-plaintext",
+    )
+    assert result.exit_code == 0, result.output
+    [session] = plain.sessions
+    assert (session.host, session.port) == ("localhost", 1025)
+    assert session.calls == ["send", "quit"] and session.login_args is None
+    assert "smtp+plain://localhost:1025 (2 recipients)" in result.output
+    # There is no option for the password.
+    result = _check("--alerts", "warn", "--alerts-smtp-password", PASSWORD)
+    assert result.exit_code == 2
