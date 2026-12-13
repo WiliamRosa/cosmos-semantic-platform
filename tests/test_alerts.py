@@ -831,9 +831,29 @@ def test_send_email_uses_starttls_and_logs_in_with_the_password(fake_smtp):
     assert message.get_content_type() == "text/plain"
     body = message.get_content()
     assert "- low: net_revenue below 5000 for 2 days" in body
-    assert "2026-12-10: 4210.5" in body and "2026-12-11: -" in body
+    assert "2026-12-10: 4,210.5" in body and "2026-12-11: -" in body
     assert '"event": "cosmos.alerts.firing"' in body
     assert PASSWORD not in body and PASSWORD not in json.dumps(result)
+
+
+def test_email_values_read_as_on_the_terminal():
+    """The email's per-period lines show the same number as the terminal, never rounded to six
+    significant digits (the JSON below them keeps the exact value)."""
+    from cosmos_semantic.alerts import alert_email, format_alert_value
+
+    values = [1234567.0, 12345678901, 98765.4321, 1e16, 4210.5]
+    payload = json.loads(json.dumps(_PAYLOAD))
+    payload["alerts"][0]["periods"] = [
+        {"period": f"2026-12-{10 + i:02d}", "value": v, "met": True} for i, v in enumerate(values)
+    ]
+    settings = email_settings(
+        "ops@example.com", host="smtp.example.com", sender="cosmos@example.com", env={}
+    )
+    body = alert_email(settings, payload, project="shop").get_content()
+    for i, v in enumerate(values):
+        assert f"2026-12-{10 + i:02d}: {format_alert_value(v)}" in body
+    assert "2026-12-10: 1,234,567" in body and "2026-12-12: 98,765.4321" in body
+    assert "e+" not in body.split('"event"')[0]
 
 
 def test_send_email_over_implicit_tls(fake_smtp):

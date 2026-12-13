@@ -1542,7 +1542,7 @@ def _print_alerts(
 ) -> None:
     """One line per threshold alert (DEC-110), with its values per period and the answer's
     result hash. With --github, the firing or failed ones are annotations instead."""
-    from cosmos_semantic.alerts import describe
+    from cosmos_semantic.alerts import describe, format_alert_value
 
     entries = run.get("alerts", [])
     if not entries:
@@ -1557,7 +1557,7 @@ def _print_alerts(
         if github and status in ("firing", "error"):
             continue
         shown = ", ".join(
-            f"{v['period']} {_alert_value(v['value'])}" for v in values.get(item["name"], [])
+            f"{v['period']} {format_alert_value(v['value'])}" for v in values.get(item["name"], [])
         )
         evidence = item.get("evidence") or {}
         detail = details.get(item["name"], item.get("detail", ""))
@@ -1588,13 +1588,6 @@ def _project_label(model: Path) -> str:
     if path.is_file():
         path = path.parent
     return path.parent.name if path.name == "semantic" and path.parent.name else path.name
-
-
-def _alert_value(value: float | None) -> str:
-    """A period's value for the terminal: `-` for none, a whole number without decimals."""
-    if value is None:
-        return "-"
-    return f"{int(value):,}" if float(value).is_integer() else f"{round(value, 4):,}"
 
 
 def _locate_cases(cases: Path) -> dict[str, int]:

@@ -386,6 +386,14 @@ def describe(item: dict[str, Any]) -> str:
     return f"{item['metric']} {item['condition']} {item['threshold']:g} for {count} {unit}"
 
 
+def format_alert_value(value: float | None) -> str:
+    """A period's value as people read it, the same on the terminal and in the email: `-` for
+    none, a whole number without decimals, otherwise up to four decimals."""
+    if value is None:
+        return "-"
+    return f"{int(value):,}" if float(value).is_integer() else f"{round(value, 4):,}"
+
+
 # -- delivery: a webhook -----------------------------------------------------------------------
 
 
@@ -654,7 +662,7 @@ def _email_text(payload: dict[str, Any], project: str | None) -> str:
         if item.get("owner"):
             lines.append(f"  owner: {item['owner']}")
         for period in item.get("periods", []):
-            value = "-" if period.get("value") is None else f"{period['value']:g}"
+            value = format_alert_value(period.get("value"))
             lines.append(f"  {period['period']}: {value}")
         evidence = item.get("evidence") or {}
         if evidence.get("result_hash"):

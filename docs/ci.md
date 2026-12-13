@@ -243,7 +243,9 @@ JSON payload.
   user or an address); it never changes the exit code. When the server refuses only some
   recipients, the delivery is `sent` with the number `refused`. The connection times out after
   10 seconds.
-- The email carries the metric values: send it only to people allowed to see them.
+- The email carries the metric values, the alert's filters, owner and description, and the
+  webhook's JSON. Mail is stored and forwarded: send it only to an internal list of people
+  allowed to see those values. Its values read as on the terminal (`1,234,567.5`).
 
 ## A workflow for a model repository
 
