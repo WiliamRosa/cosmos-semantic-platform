@@ -182,6 +182,84 @@ def test_alerts_on_personal_or_sensitive_data_are_refused(duckdb_connector):
     assert alert_issues(_graph(ok)) == []
 
 
+def _with_rules_and_personal_state():
+    """The example model with `customers.state` personal (`sellers.state` is not) and two
+    rules: `in_southeast` on the state of customers and of sellers, and `has_email` on the
+    personal `customers.email` alone."""
+    from cosmos_semantic.spec import BusinessRule
+
+    project = load_project(EXAMPLE)
+    for model in project.semantic_models:
+        for dim in model.dimensions:
+            if (model.name, dim.name) == ("customers", "state"):
+                dim.sensitivity = "personal"
+    rules = [
+        BusinessRule.model_validate(
+            {
+                "name": "in_southeast",
+                "kind": "predicate",
+                "owner": "sales",
+                "effective_from": "2026-01-01",
+                "inputs": {"state": "categorical"},
+                "logic": "{state} IN ('SP', 'RJ', 'MG', 'ES')",
+                "applies_to": [
+                    {"model": "customers", "bind": {"state": "state"}},
+                    {"model": "sellers", "bind": {"state": "state"}},
+                ],
+            }
+        ),
+        BusinessRule.model_validate(
+            {
+                "name": "has_email",
+                "kind": "predicate",
+                "owner": "sales",
+                "effective_from": "2026-01-01",
+                "inputs": {"email": "categorical"},
+                "logic": "{email} IS NOT NULL",
+                "applies_to": [{"model": "customers", "bind": {"email": "email"}}],
+            }
+        ),
+    ]
+    return project.model_copy(update={"business_rules": [*project.business_rules, *rules]})
+
+
+def test_an_ambiguous_or_rule_filter_cannot_bypass_the_personal_data_check(duckdb_connector):
+    """A filter member that does not resolve on its own (a bare name on several models, a
+    rule on several models) counts every dimension it may mean: one personal is enough."""
+    project = _with_rules_and_personal_state()
+    alerts = [
+        # A bare name on customers and sellers: ambiguous, and `customers.state` is personal.
+        _alert(name="by_state", filters=["{state} = 'SP'"]),
+        # The same, with a grain suffix.
+        _alert(name="by_state_month", filters=["{state__month} = 'SP'"]),
+        # A rule on both models, one binding is personal.
+        _alert(name="by_southeast", filters=["{rule.in_southeast}"]),
+        # A rule on one model, bound to a personal dimension.
+        _alert(name="by_has_email", filters=["{rule.has_email}"]),
+    ]
+    graph = compile_project(project.model_copy(update={"alerts": alerts}))
+    issues = {i.location: i.message for i in alert_issues(graph)}
+    assert set(issues) == {f"alerts.{a.name}" for a in alerts}
+    assert all("personal or sensitive data" in m for m in issues.values())
+    assert "`customers.state`" in issues["alerts.by_state"]
+    assert "`sellers.state`" not in issues["alerts.by_state"]
+    assert "`customers.state`" in issues["alerts.by_state_month"]
+    assert "`customers.in_southeast`" in issues["alerts.by_southeast"]
+    assert "`customers.has_email`" in issues["alerts.by_has_email"]
+    # `cosmos check` refuses them before planning: nothing runs.
+    values: dict = {}
+    entries = check_alerts(graph, duckdb_connector, values=values)
+    assert {(e["status"], e.get("reason")) for e in entries} == {("error", "model_error")}
+    assert all("personal or sensitive" in e["detail"] for e in entries) and values == {}
+    # Named on the model that is not personal, the same filters are fine.
+    fine = [
+        _alert(name="by_seller_state", filters=["{sellers.state} = 'SP'"]),
+        _alert(name="by_region", filters=["{region} = 'Midwest'"]),
+    ]
+    graph = compile_project(project.model_copy(update={"alerts": fine}))
+    assert not any("personal" in i.message for i in alert_issues(graph))
+
+
 def test_drafts_refuse_an_alert_on_personal_data():
     import yaml
 

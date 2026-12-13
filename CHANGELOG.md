@@ -361,6 +361,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- A threshold alert can no longer read personal or sensitive data through a filter member
+  that does not resolve on its own (DEC-110, after #228). The check skipped a bare dimension
+  name declared on several models and a `{rule.name}` that applies to several models, which
+  the planner then resolved by the query's models, so `{rule.in_region}` bound to a personal
+  column on one of them passed. Such a member now counts every dimension it may mean, and the
+  alert is refused when any one has a `sensitivity` (`cosmos validate`, drafts and
+  `cosmos check`). The CI docs also say plainly that `cosmos check` evaluates alerts in `warn`
+  mode whenever it opens the data source, and that `--alerts off` turns them off.
 - Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
   bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
   customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:

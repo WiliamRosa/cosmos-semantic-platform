@@ -562,7 +562,9 @@ alerts:
   dimension with a `sensitivity` is refused by `cosmos validate`, draft validation and
   `cosmos check` (which runs nothing for it): the check runs as an operator, and a value per
   period filtered on one person's e-mail or tax id would describe that person and could leave
-  for a webhook.
+  for a webhook. A filter member that could mean several dimensions, such as a bare name
+  declared on two models or a `{rule.name}` that applies to several models, counts all of
+  them: if any one has a `sensitivity`, the alert is refused.
 - **Not yet supported** (`cosmos validate` says so): cumulative metrics and metrics that read
   an earlier period (offsets), which `fill_periods` does not take; hour, quarter and year
   grains; an alert per value of a dimension (one alert per region, say); a user context for

@@ -35,7 +35,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from cosmos_semantic.compiler import Issue
+from cosmos_semantic.compiler import TIME_GRAINS, Issue
 from cosmos_semantic.errors import CosmosError, PolicyError
 
 if TYPE_CHECKING:
@@ -197,19 +197,35 @@ def _filter_members(alert: Alert) -> list[str]:
 
 
 def _sensitive_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
-    """The members among ``members`` that are dimensions with a ``sensitivity``, as
-    ``model.dimension``. A reference that does not resolve is left to the planner."""
+    """The dimensions with a ``sensitivity`` that ``members`` may read, as
+    ``model.dimension``. A member that could mean several dimensions (a bare name on several
+    models, a rule that applies to several) counts every one of them, so an ambiguous
+    reference fails closed. A reference that matches nothing is left to the planner."""
     found: list[str] = []
     for member in members:
-        try:
-            ref = graph.resolve_dimension(member)
-            level = graph.dimension(ref).sensitivity
-        except (CosmosError, KeyError, ValueError, AttributeError):
-            continue
-        name = f"`{ref.model}.{ref.name}`"
-        if level and name not in found:
-            found.append(name)
+        for model, name in _candidates(graph, member):
+            node = graph.models.get(model)
+            dim = node.dimensions.get(name) if node is not None else None
+            label = f"`{model}.{name}`"
+            if dim is not None and dim.sensitivity and label not in found:
+                found.append(label)
     return found
+
+
+def _candidates(graph: SemanticGraph, member: str) -> list[tuple[str, str]]:
+    """Every ``(model, dimension)`` that ``member`` can resolve to, whatever the context:
+    the planner resolves a rule per model and a bare name by the query's models, so the
+    personal-data check must not depend on which one it picks."""
+    head, _, tail = member.rpartition("__")
+    if head and tail in TIME_GRAINS:
+        member = head
+    if member.startswith("rule."):
+        name = member[5:]
+        return [(m, name) for m in graph.rule_models.get(name, [])]
+    if "." in member:
+        model, name = member.split(".", 1)
+        return [(model, name)]
+    return [(m, member) for m, node in graph.models.items() if member in node.dimensions]
 
 
 # -- evaluation --------------------------------------------------------------------------------
