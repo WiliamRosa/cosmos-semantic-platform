@@ -170,7 +170,7 @@ OIDC provider instead of development keys.
 
 ### Excel and Power Query
 
-The REST API returns an answer as CSV when asked with `Accept: text/csv` (DEC-113): UTF-8 with a byte order mark, so accents survive, and text cells that would start a formula are prefixed with `'`. The evidence comes in the headers `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and `X-Cosmos-Result-Hash`.
+The REST API returns an answer as CSV when asked with `Accept: text/csv` (DEC-113): UTF-8 with a byte order mark, so accents survive, and text cells that would start a formula are prefixed with `'`. The evidence comes in the headers `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and `X-Cosmos-Result-Hash`. A number can read differently from the JSON answer (`1234` for `1234.0`); the value, and the result hash, are the same.
 
 ```bash
 curl -X POST localhost:8080/v1/query -H "Authorization: Bearer <token>" \
