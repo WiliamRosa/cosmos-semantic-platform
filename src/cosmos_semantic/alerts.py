@@ -16,8 +16,11 @@ The runs log reaches every console user, so an entry keeps the alert's status, i
 the evidence hashes (``sql_hash``, ``result_hash``) but never a metric value. The values go to
 the terminal of the person who ran the check, to ``--json`` and to the webhook.
 
-Delivery, in this first slice, is a webhook only: one HTTP POST of a JSON payload when at
-least one alert fires (``send_webhook``). Email is a later slice.
+Delivery is a webhook, an email, or both, and happens once per run when at least one alert
+fires: one HTTP POST of a JSON payload (``send_webhook``), and one plain-text email over SMTP
+with the same payload (``send_email``), through STARTTLS or implicit TLS; plaintext only to
+this machine, with an explicit opt-in. The SMTP password is read from ``COSMOS_SMTP_PASSWORD``
+only, and neither the password, the user nor the recipients are ever printed or recorded.
 """
 
 from __future__ import annotations
@@ -27,15 +30,20 @@ import decimal
 import ipaddress
 import json
 import math
+import smtplib
+import ssl
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from cosmos_semantic.compiler import Issue
+from cosmos_semantic.compiler import TIME_GRAINS, Issue
 from cosmos_semantic.errors import CosmosError, PolicyError
 
 if TYPE_CHECKING:
@@ -48,6 +56,9 @@ ALERT_MODES = ("fail", "warn")
 # Statuses of an evaluated alert.
 FIRING, OK, SKIPPED, ERROR = "firing", "ok", "skipped", "error"
 WEBHOOK_TIMEOUT = 10.0
+EMAIL_TIMEOUT = 10.0
+SMTP_SECURITY = ("starttls", "tls")
+_DEFAULT_PORTS = {"starttls": 587, "tls": 465, "plain": 25}
 _PLAN_DIALECT = "duckdb"
 _LOCAL_HOSTS = ("localhost",)
 
@@ -197,19 +208,35 @@ def _filter_members(alert: Alert) -> list[str]:
 
 
 def _sensitive_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
-    """The members among ``members`` that are dimensions with a ``sensitivity``, as
-    ``model.dimension``. A reference that does not resolve is left to the planner."""
+    """The dimensions with a ``sensitivity`` that ``members`` may read, as
+    ``model.dimension``. A member that could mean several dimensions (a bare name on several
+    models, a rule that applies to several) counts every one of them, so an ambiguous
+    reference fails closed. A reference that matches nothing is left to the planner."""
     found: list[str] = []
     for member in members:
-        try:
-            ref = graph.resolve_dimension(member)
-            level = graph.dimension(ref).sensitivity
-        except (CosmosError, KeyError, ValueError, AttributeError):
-            continue
-        name = f"`{ref.model}.{ref.name}`"
-        if level and name not in found:
-            found.append(name)
+        for model, name in _candidates(graph, member):
+            node = graph.models.get(model)
+            dim = node.dimensions.get(name) if node is not None else None
+            label = f"`{model}.{name}`"
+            if dim is not None and dim.sensitivity and label not in found:
+                found.append(label)
     return found
+
+
+def _candidates(graph: SemanticGraph, member: str) -> list[tuple[str, str]]:
+    """Every ``(model, dimension)`` that ``member`` can resolve to, whatever the context:
+    the planner resolves a rule per model and a bare name by the query's models, so the
+    personal-data check must not depend on which one it picks."""
+    head, _, tail = member.rpartition("__")
+    if head and tail in TIME_GRAINS:
+        member = head
+    if member.startswith("rule."):
+        name = member[5:]
+        return [(m, name) for m in graph.rule_models.get(name, [])]
+    if "." in member:
+        model, name = member.split(".", 1)
+        return [(model, name)]
+    return [(m, member) for m, node in graph.models.items() if member in node.dimensions]
 
 
 # -- evaluation --------------------------------------------------------------------------------
@@ -375,6 +402,14 @@ def describe(item: dict[str, Any]) -> str:
     return f"{item['metric']} {item['condition']} {item['threshold']:g} for {count} {unit}"
 
 
+def format_alert_value(value: float | None) -> str:
+    """A period's value as people read it, the same on the terminal and in the email: `-` for
+    none, a whole number without decimals, otherwise up to four decimals."""
+    if value is None:
+        return "-"
+    return f"{int(value):,}" if float(value).is_integer() else f"{round(value, 4):,}"
+
+
 # -- delivery: a webhook -----------------------------------------------------------------------
 
 
@@ -510,3 +545,240 @@ def send_webhook(
     if not 200 <= status < 300:
         return result | {"status": "failed", "detail": f"HTTP {status}"}
     return result | {"status": "sent", "http_status": status}
+
+
+# -- delivery: an email ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EmailSettings:
+    """Where and how a run's firing alerts are emailed. ``password`` comes from
+    ``COSMOS_SMTP_PASSWORD`` only and is left out of ``repr``."""
+
+    recipients: tuple[str, ...]
+    host: str | None
+    port: int | None
+    sender: str | None
+    user: str | None = None
+    password: str | None = field(default=None, repr=False)
+    security: str = "starttls"
+    allow_local_plaintext: bool = False
+
+    @property
+    def mode(self) -> str:
+        """``starttls``, ``tls`` or, only to this machine with the opt-in, ``plain``."""
+        if self.allow_local_plaintext and self.host and _is_local(self.host):
+            return "plain"
+        return self.security
+
+    @property
+    def target(self) -> str:
+        """The server and the number of recipients, never an address, the user or the
+        password: the runs log reaches every console user."""
+        host = self.host or "?"
+        if ":" in host:
+            host = f"[{host}]"
+        port = self.port or _DEFAULT_PORTS.get(self.mode, 587)
+        count = len(self.recipients)
+        return f"smtp+{self.mode}://{host}:{port} ({count} recipient{'' if count == 1 else 's'})"
+
+
+def email_settings(
+    recipients: str | None,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    sender: str | None = None,
+    user: str | None = None,
+    security: str | None = None,
+    allow_local_plaintext: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> EmailSettings | None:
+    """The email settings from the options, falling back on ``COSMOS_ALERTS_EMAIL``,
+    ``COSMOS_SMTP_HOST``, ``COSMOS_SMTP_PORT``, ``COSMOS_SMTP_FROM``, ``COSMOS_SMTP_USER`` and
+    ``COSMOS_SMTP_SECURITY``; the password only from ``COSMOS_SMTP_PASSWORD``. None when no
+    recipient is named. A port that is not a number is kept as 0, which ``email_problem``
+    refuses."""
+    import os
+
+    env = os.environ if env is None else env
+    to = recipients or env.get("COSMOS_ALERTS_EMAIL") or ""
+    if not to.strip():
+        return None
+    raw_port: Any = port if port is not None else env.get("COSMOS_SMTP_PORT") or None
+    try:
+        number = int(raw_port) if raw_port is not None else None
+    except ValueError:
+        number = 0
+    mode = (security or env.get("COSMOS_SMTP_SECURITY") or "").strip().lower()
+    if not mode:
+        mode = "tls" if number == 465 else "starttls"
+    return EmailSettings(
+        recipients=tuple(r.strip() for r in to.split(",")),
+        host=(host or env.get("COSMOS_SMTP_HOST") or "").strip() or None,
+        port=number,
+        sender=(sender or env.get("COSMOS_SMTP_FROM") or "").strip() or None,
+        user=(user or env.get("COSMOS_SMTP_USER") or "").strip() or None,
+        password=env.get("COSMOS_SMTP_PASSWORD") or None,
+        security=mode,
+        allow_local_plaintext=allow_local_plaintext,
+    )
+
+
+def _address_problem(address: str) -> bool:
+    """Whether ``address`` is not one plain ``local@domain`` address."""
+    if not address or any(c in address for c in '\r\n\0,;<>"() \t'):
+        return True
+    name, addr = parseaddr(address)
+    if name or addr != address:
+        return True
+    local, _, domain = address.rpartition("@")
+    return not local or not domain or "@" in local or "." not in domain.strip(".")
+
+
+def email_problem(settings: EmailSettings) -> str | None:
+    """Why the email settings are refused, or None. The recipients and the sender must be
+    plain addresses; the server needs a host and a valid port; the connection uses STARTTLS
+    or implicit TLS, and plaintext only to localhost or a loopback address with the opt-in;
+    a user needs ``COSMOS_SMTP_PASSWORD``. The message never quotes an address or a secret."""
+    bad = sum(1 for r in settings.recipients if _address_problem(r))
+    if bad:
+        return f"{bad} of the alerts email recipients {'is' if bad == 1 else 'are'} not a valid address"
+    if not settings.host:
+        return "the alerts email needs an SMTP host (--alerts-smtp-host or COSMOS_SMTP_HOST)"
+    if settings.port is not None and not 0 < settings.port < 65536:
+        return "the SMTP port is not a valid port number"
+    if not settings.sender or _address_problem(settings.sender):
+        return (
+            "the alerts email needs a valid sender address (--alerts-smtp-from or COSMOS_SMTP_FROM)"
+        )
+    if settings.security not in SMTP_SECURITY:
+        return "the SMTP security must be `starttls` or `tls`"
+    if settings.allow_local_plaintext and not _is_local(settings.host):
+        return (
+            "the alerts email must use STARTTLS or TLS; plaintext is accepted only to "
+            "localhost, with --alerts-email-allow-local-plaintext"
+        )
+    if settings.user and not settings.password:
+        return "an SMTP user needs its password in COSMOS_SMTP_PASSWORD"
+    return None
+
+
+def _email_text(payload: dict[str, Any], project: str | None) -> str:
+    lines = [
+        f"{len(payload.get('alerts', []))} threshold alert(s) fired"
+        + (f" in {project}" if project else "")
+        + ". Cosmos Semantic alerts notify; they never act.",
+        "",
+    ]
+    for item in payload.get("alerts", []):
+        lines.append(f"- {item['name']}: {item['summary']}")
+        if item.get("description"):
+            lines.append(f"  {item['description']}")
+        if item.get("owner"):
+            lines.append(f"  owner: {item['owner']}")
+        for period in item.get("periods", []):
+            value = format_alert_value(period.get("value"))
+            lines.append(f"  {period['period']}: {value}")
+        evidence = item.get("evidence") or {}
+        if evidence.get("result_hash"):
+            lines.append(f"  result_hash {evidence['result_hash']}")
+        lines.append("")
+    lines += [
+        f"run {payload.get('run_id')} at {payload.get('at')}, data source "
+        f"{payload.get('data_source')}, model_hash {payload.get('model_hash')}",
+        "",
+        "The payload, as the webhook receives it:",
+        "",
+        json.dumps(payload, ensure_ascii=False, default=str, indent=2),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def alert_email(
+    settings: EmailSettings, payload: dict[str, Any], project: str | None = None
+) -> EmailMessage:
+    """The plain-text email of a run: the subject names how many alerts fire and the
+    project; the body lists them with their values and carries the webhook's payload."""
+    from cosmos_semantic.evidence import engine_version
+
+    count = len(payload.get("alerts", []))
+    message = EmailMessage()
+    message["Subject"] = _one_line(
+        f"[cosmos] {count} alert{'' if count == 1 else 's'} firing"
+        + (f" in {project}" if project else "")
+    )
+    message["From"] = settings.sender
+    message["To"] = ", ".join(settings.recipients)
+    message["Date"] = formatdate(localtime=False)
+    message["Message-ID"] = make_msgid(domain=(settings.sender or "@cosmos").rpartition("@")[2])
+    message["X-Mailer"] = f"cosmos-semantic/{engine_version()}"
+    message["Auto-Submitted"] = "auto-generated"
+    message.set_content(_email_text(payload, project), charset="utf-8")
+    return message
+
+
+def send_email(
+    settings: EmailSettings,
+    payload: dict[str, Any],
+    *,
+    project: str | None = None,
+    timeout: float = EMAIL_TIMEOUT,
+    smtp: type[smtplib.SMTP] | None = None,
+    smtp_ssl: type[smtplib.SMTP_SSL] | None = None,
+) -> dict[str, Any]:
+    """Sends one email of the firing alerts. Never raises: the result says ``sent`` or
+    ``failed`` with a detail that names the SMTP status or the kind of error, never a server
+    message, an address, the user or the password. STARTTLS is required unless the
+    connection is implicit TLS, or plaintext to this machine with the opt-in; the server's
+    certificate is verified. ``smtp`` and ``smtp_ssl`` replace the classes for tests."""
+    result: dict[str, Any] = {
+        "target": settings.target,
+        "alerts": len(payload.get("alerts", [])),
+    }
+    problem = email_problem(settings)
+    if problem:
+        return result | {"status": "failed", "detail": problem}
+    mode = settings.mode
+    port = settings.port or _DEFAULT_PORTS[mode]
+    context = ssl.create_default_context()
+    try:
+        message = alert_email(settings, payload, project)
+        if mode == "tls":
+            client = (smtp_ssl or smtplib.SMTP_SSL)(
+                settings.host, port, timeout=timeout, context=context
+            )
+        else:
+            client = (smtp or smtplib.SMTP)(settings.host, port, timeout=timeout)
+        with client:
+            if mode == "starttls":
+                client.ehlo()
+                # Raises SMTPNotSupportedError when the server does not offer it: the
+                # message and the password never go out in the clear.
+                client.starttls(context=context)
+                client.ehlo()
+            if settings.user:
+                client.login(settings.user, settings.password or "")
+            refused = client.send_message(message) or {}
+    except smtplib.SMTPRecipientsRefused as exc:
+        return result | {
+            "status": "failed",
+            "detail": f"every recipient was refused ({len(exc.recipients)})",
+        }
+    except smtplib.SMTPResponseException as exc:
+        # The code and the type only: the server's text may quote the user or an address.
+        return result | {
+            "status": "failed",
+            "detail": f"SMTP {exc.smtp_code} ({type(exc).__name__})",
+        }
+    except (smtplib.SMTPException, OSError, ValueError) as exc:
+        return result | {"status": "failed", "detail": f"could not send ({type(exc).__name__})"}
+    out = result | {"status": "sent"}
+    if refused:
+        out["refused"] = len(refused)
+    return out
