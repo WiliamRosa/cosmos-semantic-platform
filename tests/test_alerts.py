@@ -268,38 +268,69 @@ def test_an_ambiguous_or_rule_filter_cannot_bypass_the_personal_data_check(duckd
     assert alert_issues(graph) == []
 
 
-def test_a_rule_input_bound_to_a_sql_expression_is_refused(duckdb_connector):
-    """A rule input bound to a SQL expression, not a dimension, gets no `sensitivity`, so an
-    alert cannot tell whether the rule reads personal data: it is refused (fail closed)."""
-    from cosmos_semantic.spec import BusinessRule
+def test_a_rule_input_bound_to_a_personal_column_is_refused(duckdb_connector):
+    """A rule input bound to a column or SQL expression, not a dimension, gets no
+    `sensitivity`: the alert is refused when that binding reads the column of a dimension
+    that has one, and accepted otherwise."""
+    from cosmos_semantic.spec import BusinessRule, Dimension
 
     project = load_project(EXAMPLE)
-    rule = BusinessRule.model_validate(
-        {
-            "name": "corporate_email",
-            "kind": "predicate",
-            "owner": "sales",
-            "effective_from": "2026-01-01",
-            "inputs": {"address": "categorical"},
-            "logic": "{address} NOT LIKE '%@gmail.com'",
-            # `lower(email)` reads the personal `customers.email`, but is not a dimension.
-            "applies_to": [{"model": "customers", "bind": {"address": "lower(email)"}}],
-        }
-    )
+    for model in project.semantic_models:
+        if model.name == "customers":
+            model.dimensions.append(
+                Dimension.model_validate(
+                    {
+                        "name": "phone",
+                        "type": "categorical",
+                        "expr": "phone_number",
+                        "sensitivity": "personal",
+                    }
+                )
+            )
+
+    def rule(name: str, target: str) -> BusinessRule:
+        return BusinessRule.model_validate(
+            {
+                "name": name,
+                "kind": "predicate",
+                "owner": "sales",
+                "effective_from": "2026-01-01",
+                "inputs": {"value": "categorical"},
+                "logic": "{value} IS NOT NULL",
+                "applies_to": [{"model": "customers", "bind": {"value": target}}],
+            }
+        )
+
+    rules = [
+        # An expression over the personal `customers.email`.
+        rule("corporate_email", "lower(email)"),
+        # The bare column behind the personal `customers.phone`, not its dimension name.
+        rule("has_phone", "phone_number"),
+        # An expression over a column that is not personal.
+        rule("upper_state", "upper(state)"),
+    ]
     alerts = [
         _alert(name="by_rule", filters=["{rule.corporate_email}"]),
         _alert(name="by_model_rule", filters=["{customers.corporate_email}"]),
+        _alert(name="by_bare_column", filters=["{rule.has_phone}"]),
+        # The documented example: `order_net_value` binds `amount` and `discount` to columns.
+        _alert(name="net_value", filters=["{orders.order_net_value} > 3000"]),
+        _alert(name="state", filters=["{rule.upper_state}"]),
     ]
     project = project.model_copy(
-        update={"business_rules": [*project.business_rules, rule], "alerts": alerts}
+        update={"business_rules": [*project.business_rules, *rules], "alerts": alerts}
     )
     graph = compile_project(project)
     issues = {i.location: i.message for i in alert_issues(graph)}
-    assert set(issues) == {"alerts.by_rule", "alerts.by_model_rule"}
-    assert all("bound to a SQL expression" in m for m in issues.values())
-    assert all("`customers.corporate_email`" in m for m in issues.values())
+    assert set(issues) == {"alerts.by_rule", "alerts.by_model_rule", "alerts.by_bare_column"}
+    assert all("personal or sensitive data" in m for m in issues.values())
+    assert "`customers.corporate_email`" in issues["alerts.by_rule"]
+    assert "`lower(email)`" in issues["alerts.by_rule"]
+    assert "`customers.email`" in issues["alerts.by_model_rule"]
+    assert "`customers.phone`" in issues["alerts.by_bare_column"]
     values: dict = {}
-    entries = check_alerts(graph, duckdb_connector, values=values)
+    refused = graph.project.model_copy(update={"alerts": alerts[:3]})
+    entries = check_alerts(compile_project(refused), duckdb_connector, values=values)
     assert {(e["status"], e.get("reason")) for e in entries} == {("error", "model_error")}
     assert values == {}
 

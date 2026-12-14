@@ -192,15 +192,11 @@ def _shape_problem(graph: SemanticGraph, alert: Alert) -> str | None:
     if dim.type != "time" or getattr(ref, "grain", None):
         return f"`{alert.time_dimension}` is not a time dimension (write it without a grain)"
     members = [alert.time_dimension, *_filter_members(alert), *_metric_filter_members(graph, alert)]
-    unchecked = _raw_rule_refs(graph, members)
-    if unchecked:
-        # A rule input bound to a SQL expression rather than a dimension has no
-        # `sensitivity` of its own, so whether it reads personal data cannot be told: refused.
-        return (
-            f"an alert cannot use a business rule with an input bound to a SQL expression: "
-            f"{', '.join(unchecked)} (whether it reads personal or sensitive data cannot be "
-            "checked; bind the input to a dimension)"
-        )
+    bound = _rule_binding_refs(graph, members)
+    if bound:
+        # A rule input bound to a column or SQL expression rather than a dimension has no
+        # `sensitivity` of its own: it is refused when it reads the column of one that has.
+        return f"an alert cannot read personal or sensitive data (LGPD): {'; '.join(bound)}"
     sensitive = list(
         dict.fromkeys(
             _sensitive_refs(graph, members) + _measure_sensitive_refs(graph, alert.metric)
@@ -249,22 +245,30 @@ def _sensitive_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
     return found
 
 
-def _raw_rule_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
-    """The business rules among ``members`` with an input bound, on a model the member may
-    mean, to a SQL expression instead of a dimension of that model, as ``model.rule``."""
+def _rule_binding_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
+    """For the business rules among ``members``, on every model the member may mean: each
+    input bound to a column or SQL expression (not a dimension) that reads the column of a
+    dimension with a ``sensitivity``, described for the message."""
     found: list[str] = []
     for member in members:
         for ref in _candidates(graph, member):
             rule = graph.rules.get(ref.name)
             if rule is None:
                 continue
-            dims = graph.models[ref.model].dimensions
-            label = f"`{ref.model}.{ref.name}`"
+            node = graph.models[ref.model]
             for binding in rule.applies_to:
                 if binding.model != ref.model:
                     continue
-                if any(t not in dims for t in binding.bind.values()) and label not in found:
-                    found.append(label)
+                for name, target in binding.bind.items():
+                    if target in node.dimensions:
+                        continue  # the rule dimension already carries its sensitivity
+                    personal = _sensitive_dims(graph, ref.model, _columns(target))
+                    text = (
+                        f"the rule `{ref.model}.{ref.name}` binds `{name}` to `{target}`, which "
+                        f"reads {', '.join(personal)} (with a `sensitivity`)"
+                    )
+                    if personal and text not in found:
+                        found.append(text)
     return found
 
 
@@ -307,12 +311,20 @@ def _measure_sensitive_refs(graph: SemanticGraph, metric: str) -> list[str]:
         node, spec = graph.measure(measure)
         if spec.expr is None and spec.agg == "count":
             continue  # counts rows, reads no column
-        read = _columns(spec.expr or spec.name)
-        for dim in node.dimensions.values():
-            label = f"`{node.name}.{dim.name}`"
-            if dim.sensitivity and read & _columns(dim.expr or dim.name) and label not in found:
+        for label in _sensitive_dims(graph, node.name, _columns(spec.expr or spec.name)):
+            if label not in found:
                 found.append(label)
     return found
+
+
+def _sensitive_dims(graph: SemanticGraph, model: str, read: set[str]) -> list[str]:
+    """The dimensions of ``model`` with a ``sensitivity`` whose columns are among ``read``,
+    as ``model.dimension``."""
+    return [
+        f"`{model}.{dim.name}`"
+        for dim in graph.models[model].dimensions.values()
+        if dim.sensitivity and read & _columns(dim.expr or dim.name)
+    ]
 
 
 def _columns(sql: str) -> set[str]:

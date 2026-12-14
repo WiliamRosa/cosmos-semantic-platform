@@ -380,14 +380,16 @@ format or the API; such changes are listed under **Changed**.
 ### Fixed
 
 - A threshold alert can no longer read personal or sensitive data through its metric or
-  through a business rule bound to a SQL expression (DEC-110, the security review of #232).
-  The check looked only at the alert's time dimension and filters: an alert is now also
-  refused when a measure its metric aggregates (directly or through the metrics it uses)
-  reads the column of a dimension with a `sensitivity`, or when one of those metrics' filters
-  references one; and when a rule it uses has an input bound to a SQL expression instead of a
-  dimension, which carries no `sensitivity` to check (fail closed). Refused by
+  through a business rule input bound to a column or SQL expression (DEC-110, the security
+  review of #232). The check looked only at the alert's time dimension and filters: an alert
+  is now also refused when a measure its metric aggregates (directly or through the metrics
+  it uses) reads the column of a dimension with a `sensitivity`, or when one of those
+  metrics' filters references one; and when a rule it uses has an input bound, instead of to
+  a dimension, to a column or expression that reads the column of a dimension with a
+  `sensitivity` (an expression that does not parse counts every identifier in it). Refused by
   `cosmos validate`, draft validation and `cosmos check`, which runs nothing for it. The
-  example model's alerts and their values are unchanged.
+  example model's alerts and their values are unchanged, and a filter such as
+  `{orders.order_net_value} > 3000`, whose rule binds plain columns, is still accepted.
 - A threshold alert can no longer read personal or sensitive data through a filter member
   that does not resolve on its own (DEC-110, after #228). The check skipped a bare dimension
   name declared on several models and a `{rule.name}` that applies to several models, which
