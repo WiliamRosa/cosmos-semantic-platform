@@ -474,6 +474,79 @@ def test_two_paths_of_the_same_length_are_reported_and_fail_closed(tmp_path):
         )
 
 
+def test_more_paths_than_the_cap_say_the_search_stopped(tmp_path):
+    # `Lines` -> X1..X5 -> Y1..Y5 -> `Sellers`: 25 paths of the same length, over the cap of 20.
+    hub = [f"X{i}" for i in range(1, 6)]
+    mid = [f"Y{i}" for i in range(1, 6)]
+    tables = [
+        _table("Sellers", "public.s", [("seller_id", "int64", True), ("email", "string", True)]),
+        *[
+            _table(y, f"public.{y}", [(f"{y}_id", "int64", True), ("seller_id", "int64", True)])
+            for y in mid
+        ],
+        *[
+            _table(
+                x,
+                f"public.{x}",
+                [(f"{x}_id", "int64", True)] + [(f"{y}_id", "int64", True) for y in mid],
+            )
+            for x in hub
+        ],
+        _table(
+            "Lines",
+            "public.lines",
+            [("line_id", "int64", True)] + [(f"{x}_id", "int64", True) for x in hub],
+            {"Line Count": "COUNTROWS(Lines)"},
+        ),
+    ]
+    relationships = [_relationship(y, "seller_id", "Sellers", "seller_id") for y in mid]
+    relationships += [_relationship(x, f"{y}_id", y, f"{y}_id") for x in hub for y in mid]
+    relationships += [_relationship("Lines", f"{x}_id", x, f"{x}_id") for x in hub]
+    model = {
+        "model": {"tables": tables, "relationships": relationships, "roles": [_role("Own", RLS)]}
+    }
+    path = tmp_path / "m.bim"
+    path.write_text(json.dumps(model), encoding="utf-8")
+    result = import_model("powerbi", path)
+    lines = [w for w in result.warnings if "reaches `Lines`" in w]
+    assert len(lines) == 1
+    assert "more than one path of the same length" in lines[0]
+    assert " | ...: the search stopped at 20 paths; there may be more" in lines[0]
+    # Tables with fewer paths than the cap do not say so; the filter still fails closed.
+    assert not [w for w in result.warnings if "stopped" in w and "reaches `Lines`" not in w]
+    assert _filters(result)["lines"] == [("rls_own_sellers", "{sellers.email} = $user.email")]
+
+
+def test_row_level_security_warnings_come_first(tmp_path):
+    # A measure DAX the importer cannot translate and a bidirectional relationship both warn;
+    # the row-level security warnings are listed before them, the set unchanged.
+    path = _bim(
+        tmp_path,
+        relationships=[
+            _relationship("Sales", "seller_id", "Sellers", "seller_id"),
+            _relationship(
+                "Lines", "sale_id", "Sales", "sale_id", crossFilteringBehavior="bothDirections"
+            ),
+        ],
+    )
+    model = json.loads(path.read_text(encoding="utf-8"))
+    model["model"]["tables"][1]["measures"].append(
+        {"name": "Rank", "expression": "RANKX(ALL(Sellers), [Amount])"}
+    )
+    path.write_text(json.dumps(model), encoding="utf-8")
+    result = import_model("powerbi", path)
+    security = [w for w in result.warnings if w.startswith("role `Own sales`")]
+    assert security and len(security) < len(result.warnings)
+    assert result.warnings[: len(security)] == security
+    done = CliRunner().invoke(
+        app, ["import", "powerbi", str(path), "-o", str(tmp_path / "out.yml")]
+    )
+    assert done.exit_code == 0, done.output
+    printed = [line for line in done.output.splitlines() if line.startswith("warning: ")]
+    assert printed[0].startswith("warning: role `Own sales`")
+    assert len(printed) == len(result.warnings)
+
+
 def test_cli_rls_claim(tmp_path):
     runner = CliRunner()
     out = tmp_path / "out.yml"
