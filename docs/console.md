@@ -225,8 +225,13 @@ reconciliations; a run where a model was stale fails unless it ran with `--fresh
 The day is measured with no user context, so it is the same for every viewer. When a model's
 row filters need a user attribute, the check skips it, and the console withholds the day of any
 older record of it (`withheld: row_filters`): each answer's evidence shows the caller's own
-`data_through` instead. Every viewer sees each entry's status and `reason`; only admins
-(`COSMOS_CONSOLE_ADMINS`) see its `detail` (an error type or why it was skipped).
+`data_through` instead. Such a row still shows the status that run measured (fresh or stale, in
+the run's colours), on the overview and on the run's card, with a note that its figures are
+withheld; the day shows "—" and the age only the model's `max_age`. That status was measured as
+the operator, with no user context, so it does not describe what any one viewer sees. A record
+can also be withheld when the model no longer compiles for that check. Every viewer sees each entry's status and
+`reason`; only admins (`COSMOS_CONSOLE_ADMINS`) see its `detail` (an error type or why it was
+skipped).
 
 ## Query explorer
 
@@ -251,7 +256,7 @@ The query explorer (`/console/explore/`) asks a governed metric by dimensions, a
 
 An answer has two downloads (DEC-94), both built in the browser from the response the page already has, with no further request:
 
-- **Download CSV**: the rows of the result table (the same rules as `POST /v1/query` with `Accept: text/csv`, DEC-113), with the column headings shown in the table as the header. The file is UTF-8 with a byte order mark, so Excel reads accents correctly, and fields with a comma, a quote or a line break are quoted (RFC 4180). Numbers are written as numbers. A text cell that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, so a spreadsheet does not run it as a formula; a plain negative number is left as it is.
+- **Download CSV**: the rows of the result table (the same rules as `POST /v1/query` with `Accept: text/csv`, DEC-113), with the column headings shown in the table as the header. The file is UTF-8 with a byte order mark, so Excel reads accents correctly, and fields with a comma, a quote or a line break are quoted (RFC 4180). Numbers are written as numbers, the way JavaScript writes them (`1234` where the JSON answer says `1234.0`: the same value, and the same `result_hash`). A text cell that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, so a spreadsheet does not run it as a formula; a plain negative number is left as it is.
 - **Download evidence**: the evidence envelope as pretty-printed JSON: the query id, the SQL and its hash, the rules, the row filters applied, the caveats, the reference date and the rest of what the API returned.
 
 The files are named after the metric and the query id (`cosmos-revenue-<query id>.csv`, `cosmos-revenue-<query id>-evidence.json`). They hold only what the API returned to the console's credential, so personal data the API refuses or masks stays refused or masked. The evidence file includes the caller's identity claims (`user_context`) and the SQL, as the page does; it is saved unencrypted, so handle it like the answer itself.
