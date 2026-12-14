@@ -18,7 +18,7 @@ failing rule test shows on the line of the YAML file that caused it.
 | `cosmos check -m semantic -c connections.yml --run-questions` | Also runs the verified questions on the data source and compares their `expect` rows | A verified question fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --cases reconciliations.yml` | Also the reconciliation cases against the legacy reports | A case fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --freshness fail` | Also the freshness of each model that declares `freshness` (done anyway with `--cases` or `--run-questions`) | A model is stale or its freshness cannot be checked; with `--freshness warn`, never |
-| `cosmos check -m semantic -c connections.yml --alerts warn` | Also the threshold alerts the model declares (done anyway whenever the check opens the data source), with an optional webhook or email | Never with `--alerts warn` (the default); with `--alerts fail`, an alert fires or cannot be checked |
+| `cosmos check -m semantic -c connections.yml --alerts warn` | Also the threshold alerts the model declares, with an optional webhook or email. On by default in `warn` mode whenever the check opens the data source (with `--cases`, `--run-questions` or `--freshness`); `--alerts off` turns them off | Never with `--alerts warn` (the default); with `--alerts fail`, an alert fires or cannot be checked |
 
 Both commands take two output formats for CI. The exit codes are the same in every format.
 
@@ -131,8 +131,12 @@ Alerts notify; they never act on another system.
 - **`--alerts fail`**: a firing alert, or one that cannot be checked, also fails the check.
 - **`--alerts off`**: alerts are not evaluated.
 
-Alerts are evaluated whenever the check opens the data source (`--cases`, `--run-questions`,
-`--freshness fail|warn`); `--alerts fail` or `warn` alone opens it for the alerts only. The
+**On by default.** You do not need `--alerts` for them to run: whenever `cosmos check` opens
+the data source (`--cases`, `--run-questions`, `--freshness fail|warn`), it also evaluates the
+model's alerts in `warn` mode. The exit code does not change, but the values per period are
+printed and, with a webhook set, sent. Pass `--alerts off` to turn this off, for example in a
+job whose logs are public. `--alerts fail` or `warn` alone opens the data source for the alerts
+only. The
 check runs as an operator, with no user: an alert whose metric reads a model with row filters
 that need a user attribute is `skipped` (`reason: row_filters_need_user`), and an alert on a
 metric of another data source than the check's is `skipped`.
