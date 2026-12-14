@@ -9,6 +9,20 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Email delivery of threshold alerts in `cosmos check` (DEC-110, second slice). `--alerts-email
+  TO[,TO...]` (or `COSMOS_ALERTS_EMAIL`) sends one plain-text email over SMTP when at least one
+  alert fires, with the firing alerts, their values per period, their `result_hash` and the
+  webhook's JSON payload; the subject names the number of firing alerts and the project. The
+  server comes from `--alerts-smtp-host`, `--alerts-smtp-port`, `--alerts-smtp-from`,
+  `--alerts-smtp-user` and `--alerts-smtp-security starttls|tls` (or `COSMOS_SMTP_HOST`,
+  `COSMOS_SMTP_PORT`, `COSMOS_SMTP_FROM`, `COSMOS_SMTP_USER`, `COSMOS_SMTP_SECURITY`), and the
+  password from `COSMOS_SMTP_PASSWORD` only, never an option. STARTTLS (no fallback to
+  plaintext) or implicit TLS is required, with the certificate verified; plaintext only to
+  localhost with `--alerts-email-allow-local-plaintext`. A 10-second timeout; recipients and
+  sender must be plain addresses. The terminal and the runs log (`alerts_email`) show the
+  server and the number of recipients only, never an address, the user or the password, and a
+  failed delivery is a warning with the SMTP code or the error type that never changes the exit
+  code. Standard library only. Alerts still notify and never act.
 - Threshold alerts on metrics in `cosmos check` (DEC-110, first slice). A model declares
   `alerts` (name, metric, time dimension, `grain` day, week or month, optional `filters`,
   `below` or `above` a number, `for` N consecutive periods, optional owner and description),
@@ -25,8 +39,7 @@ format or the API; such changes are listed under **Changed**.
   changes the exit code; the request honours `HTTP(S)_PROXY` and `NO_PROXY`. The runs log
   keeps no metric value, but the terminal, and so a CI job log, shows the values: the docs say
   to run alerts where the logs are private and to keep the webhook secret away from fork
-  pull requests. Alerts notify and never act;
-  email delivery is a later slice. The example model has two alerts.
+  pull requests. Alerts notify and never act. The example model has two alerts.
 - `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub` checks a CSV
   answer, such as the console's **Download CSV**, against its signed evidence (DEC-115, after
   DEC-101): it checks the signature, reads the CSV back to the values the server hashed (byte
@@ -351,6 +364,11 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- `cosmos import powerbi` lists the row-level security warnings first, before the DAX and
+  translation warnings, so the security-relevant ones are not lost among them (DEC-118 review
+  notes). When a table has more paths to the role's table than the search follows (20), the
+  warning listing them says the search stopped there. The set of warnings and the imported
+  model are unchanged.
 - Console sign-in requires an audience (DEC-112): `cosmos serve` refuses to start when
   `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set and `COSMOS_OIDC_AUDIENCE` is not, with a message
   saying why. Without an audience the server accepts any token the issuer signs, including one
@@ -361,6 +379,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- A threshold alert can no longer read personal or sensitive data through a filter member
+  that does not resolve on its own (DEC-110, after #228). The check skipped a bare dimension
+  name declared on several models and a `{rule.name}` that applies to several models, which
+  the planner then resolved by the query's models, so `{rule.in_region}` bound to a personal
+  column on one of them passed. Such a member now counts every dimension it may mean, and the
+  alert is refused when any one has a `sensitivity` (`cosmos validate`, drafts and
+  `cosmos check`). The CI docs also say plainly that `cosmos check` evaluates alerts in `warn`
+  mode whenever it opens the data source, and that `--alerts off` turns them off.
 - SQL Server and DuckDB sources now enforce `timeout_seconds` (DEC-92); they used to ignore it,
   so a runaway query ran on. On SQL Server the driver's query timeout is set before each query
   (pymssql's `query_timeout`, or pyodbc's connection `timeout`), so a connection the pool
