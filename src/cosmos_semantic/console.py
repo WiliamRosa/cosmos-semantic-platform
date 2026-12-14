@@ -41,8 +41,10 @@ if TYPE_CHECKING:
     from cosmos_semantic.trust import TrustBadges
 
 
-# The DuckDB file `cosmos demo-data` fills by default, which the Azure Marketplace image ships.
+# The DuckDB files of the demo projects `cosmos init` writes (DEC-111): `ecommerce.duckdb`, which
+# the Azure Marketplace image also ships, and `tpch.duckdb` for `cosmos init --demo tpch`.
 DEMO_DUCKDB = "ecommerce.duckdb"
+DEMO_DUCKDB_FILES = (DEMO_DUCKDB, "tpch.duckdb")
 
 
 def _worst(*states: str) -> str:
@@ -383,7 +385,7 @@ class Console:
         config = sources[name]
         params: dict[str, Any] = {"source": name, "type": config.type, "sources": len(sources)}
         # The Azure Marketplace image and `cosmos demo-data` load the example into this file.
-        demo = config.type == "duckdb" and Path(config.path or "").name == DEMO_DUCKDB
+        demo = config.type == "duckdb" and Path(config.path or "").name in DEMO_DUCKDB_FILES
         params["demo"] = demo
         if any(r.get("outcome") == "ok" and r.get("data_source") == name for r in audit or []):
             verified = "answers"

@@ -9,6 +9,20 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Start without a database on either bundled demo, with a five-step guided tour (DEC-111, first
+  slice). `cosmos init --demo tpch` writes the TPC-H model (shipped in the package, identical to
+  `examples/tpch/semantic/tpch.yml`) and a `connections.yml` for `data/tpch.duckdb`;
+  `--demo ecommerce` stays the default. `cosmos demo-data --demo tpch [--scale-factor 0.01]`
+  fills a `duckdb` data source with the data of DuckDB's `tpch` extension (downloaded once, so
+  the first run needs network access); it never replaces a same-named table that is not
+  TPC-H's. The console's Get started page opens with a guided tour: pick a metric in the
+  Catalog, ask in the Query explorer, open "Why this number?", connect an AI agent, review
+  Checks. Each step is ticked from `GET /v1/console/onboarding` where the server knows (audited
+  answers, agent answers over MCP, check runs), otherwise from what this browser has seen; the
+  tour can be hidden, and its memory (step names and yes or no only) stays in the browser's
+  `localStorage`. While the data source is missing or a demo file, the tour points at both
+  demos. The onboarding checklist now also treats `tpch.duckdb` as demo data. No new endpoint;
+  strings in English and Portuguese. Not yet: a demo choice inside the console itself.
 - Email delivery of threshold alerts in `cosmos check` (DEC-110, second slice). `--alerts-email
   TO[,TO...]` (or `COSMOS_ALERTS_EMAIL`) sends one plain-text email over SMTP when at least one
   alert fires, with the firing alerts, their values per period, their `result_hash` and the
