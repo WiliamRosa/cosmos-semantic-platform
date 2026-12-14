@@ -79,7 +79,7 @@ from the Azure Marketplace. Each step's state comes from the running server
 
 | Step | Done when |
 | --- | --- |
-| Connect a data source | The default source in `connections.yml` has answered a query or a check run, or is an existing DuckDB file. The bundled demo file (`ecommerce.duckdb`) stays to do, with a pointer to `cosmos bootstrap` |
+| Connect a data source | The default source in `connections.yml` has answered a query or a check run, or is an existing DuckDB file. The bundled demo files (`ecommerce.duckdb`, `tpch.duckdb`) stay to do, with a pointer to `cosmos bootstrap` |
 | Load a semantic model | The model has at least one metric (with the number of models, metrics and rules) |
 | Set up sign-in | The server validates tokens from an identity provider (`COSMOS_OIDC_ISSUER`); development API keys and `--allow-anonymous` stay to do |
 | Get a first audited answer | The audit log has a successful answer (not available without `COSMOS_AUDIT_LOG`) |
@@ -91,6 +91,26 @@ The page never queries a data source: a probe could start a paid warehouse or lo
 file that `cosmos check` needs. It shows counts and yes or no only, never who asked what, and
 nothing about credentials except the identity mode and the issuer URL, which
 `/.well-known/oauth-protected-resource` already publishes. Any signed-in user can open it.
+
+Above the checklist, a **Guided tour** (DEC-111) walks a new user through the console in five
+steps, each with a link to the page where it happens:
+
+| Step | Ticked when |
+| --- | --- |
+| Pick a metric in the Catalog | This browser opened a metric's page in the Catalog |
+| Ask a question in the Query explorer | The audit log has a successful answer; without `COSMOS_AUDIT_LOG`, this browser showed an answer |
+| Open "Why this number?" | This browser showed the chain under an answer |
+| Connect an AI agent | The audit log has a successful answer over MCP |
+| Review the Checks page | This browser opened Checks, or `COSMOS_RUNS_LOG` has a `cosmos check` run |
+
+Each ticked step says whether the server's state or this browser ticked it. The tour reads the
+same `GET /v1/console/onboarding` as the checklist; there is no new endpoint. What this browser
+has seen, and whether the tour is hidden (**Hide the tour**, then **Show the guided tour**),
+stays in its `localStorage` under `cosmos.tour`: step names and a yes or no, never a query, a
+value or a credential. Without storage the tour still shows and only forgets. While the data
+source is missing or is a demo file, the tour points at the two bundled demos:
+`cosmos init --demo ecommerce` or `cosmos init --demo tpch` (see the
+[quickstart](quickstart.md#start-on-tpc-h-instead)).
 
 Below the checklist, **Connect an agent** has copy-paste settings for Claude, VS Code with
 GitHub Copilot, Azure AI Foundry and REST, with this server's MCP and API addresses filled in
@@ -117,7 +137,7 @@ when the server does not serve MCP. With the console's dev server on another ori
 
 | View | Question |
 | --- | --- |
-| Get started | What is set up, and what is the next step? A checklist from the server's state, and the settings to connect an agent |
+| Get started | What is set up, and what is the next step? A five-step guided tour, a checklist from the server's state, and the settings to connect an agent |
 | Overview | Can we trust the numbers? Ownership, tests, metric health, the last check, 30 days of answers by agents and people |
 | Processes | What does this process depend on, and who owns each part? A graph from source systems to metrics and rules, colored by health |
 | Model map | What is in the model, and how does it fit together? Each data model as a box, each join as a line marked many → one, and the metrics, measures and rules of a model in a side panel |
