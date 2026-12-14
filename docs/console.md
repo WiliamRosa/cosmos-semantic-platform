@@ -206,9 +206,10 @@ The day is measured with no user context, so it is the same for every viewer. Wh
 row filters need a user attribute, the check skips it, and the console withholds the day of any
 older record of it (`withheld: row_filters`): each answer's evidence shows the caller's own
 `data_through` instead. Such a row still shows the status that run measured (fresh or stale, in
-the run's colours), on the overview and on the run's card; only the day and the age are blank.
-That status was measured as the operator, before the row filters needed a user attribute, so
-it does not describe what any one viewer sees. Every viewer sees each entry's status and
+the run's colours), on the overview and on the run's card, with a note that its figures are
+withheld; the day shows "—" and the age only the model's `max_age`. That status was measured as
+the operator, with no user context, so it does not describe what any one viewer sees. A record
+can also be withheld when the model no longer compiles for that check. Every viewer sees each entry's status and
 `reason`; only admins (`COSMOS_CONSOLE_ADMINS`) see its `detail` (an error type or why it was
 skipped).
 
