@@ -1369,8 +1369,11 @@ def import_powerbi(
             translator.translate(pbi_name)
     warnings += translator.warnings
 
+    # Row-level security warnings come first, so an admin sees them before the many
+    # translation warnings.
+    security: list[str] = []
     user_context = _row_level_security(
-        model.get("roles", []), model.get("relationships", []), tables, edges, rls_claim, warnings
+        model.get("roles", []), model.get("relationships", []), tables, edges, rls_claim, security
     )
     if model.get("perspectives"):
         warnings.append("perspectives are not imported")
@@ -1384,7 +1387,7 @@ def import_powerbi(
             "custom_extensions": {"powerbi": extensions} if extensions else {},
         }
     )
-    return ImportResult(project, warnings)
+    return ImportResult(project, security + warnings)
 
 
 def _relationships(
@@ -1489,13 +1492,19 @@ def _many_sides(edges: list[tuple[str, str]], one: str) -> list[str]:
 _MAX_PATHS = 20
 
 
-def _paths_to(edges: list[tuple[str, str]], start: str, target: str) -> list[list[str]]:
+def _paths_to(
+    edges: list[tuple[str, str]], start: str, target: str
+) -> tuple[list[list[str]], bool]:
     """The simple many-to-one paths from ``start`` to ``target`` (each a list of tables, both
-    ends included), shortest first; at most ``_MAX_PATHS``."""
+    ends included), shortest first. The search stops once ``_MAX_PATHS`` are found; the flag
+    is true when it stopped there, leaving part of the graph unexplored."""
     out: list[list[str]] = []
+    stopped = False
 
     def walk(path: list[str]) -> None:
+        nonlocal stopped
         if len(out) >= _MAX_PATHS:
+            stopped = True
             return
         for one in sorted({o for m, o in edges if m == path[-1] and o != m}):
             if one == target:
@@ -1504,7 +1513,7 @@ def _paths_to(edges: list[tuple[str, str]], start: str, target: str) -> list[lis
                 walk([*path, one])
 
     walk([start])
-    return sorted(out, key=lambda p: (len(p), p))
+    return sorted(out, key=lambda p: (len(p), p)), stopped
 
 
 def _row_level_security(
@@ -1596,7 +1605,8 @@ def _row_level_security(
                     seen.add(many)
                     todo.append(many)
         where = f"role `{role['name']}`: the filter on `{table}`"
-        routes = {m: _paths_to(edges, m, table) for m in seen - {table}}
+        found = {m: _paths_to(edges, m, table) for m in seen - {table}}
+        routes = {m: paths for m, (paths, _) in found.items()}
         reached = sorted(routes, key=lambda m: (len(routes[m][0]), tables[m].model["name"]))
         shown = []
 
@@ -1616,6 +1626,8 @@ def _row_level_security(
             if len(paths) == 1:
                 continue
             listed = " | ".join(route(p) for p in paths)
+            if found[many][1]:
+                listed += f" | ...: the search stopped at {_MAX_PATHS} paths; there may be more"
             if len(paths[1]) > len(paths[0]):
                 warnings.append(
                     f"{where} reaches `{many}` through more than one path ({listed}); the row "

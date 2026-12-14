@@ -18,7 +18,7 @@ failing rule test shows on the line of the YAML file that caused it.
 | `cosmos check -m semantic -c connections.yml --run-questions` | Also runs the verified questions on the data source and compares their `expect` rows | A verified question fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --cases reconciliations.yml` | Also the reconciliation cases against the legacy reports | A case fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --freshness fail` | Also the freshness of each model that declares `freshness` (done anyway with `--cases` or `--run-questions`) | A model is stale or its freshness cannot be checked; with `--freshness warn`, never |
-| `cosmos check -m semantic -c connections.yml --alerts warn` | Also the threshold alerts the model declares (done anyway whenever the check opens the data source), with an optional webhook | Never with `--alerts warn` (the default); with `--alerts fail`, an alert fires or cannot be checked |
+| `cosmos check -m semantic -c connections.yml --alerts warn` | Also the threshold alerts the model declares, with an optional webhook or email. On by default in `warn` mode whenever the check opens the data source (with `--cases`, `--run-questions` or `--freshness`); `--alerts off` turns them off | Never with `--alerts warn` (the default); with `--alerts fail`, an alert fires or cannot be checked |
 
 Both commands take two output formats for CI. The exit codes are the same in every format.
 
@@ -126,13 +126,17 @@ Alerts notify; they never act on another system.
 > send fabricated alerts with it.
 
 - **`--alerts warn`** (the default): a firing alert is printed (with `--github`, a warning
-  annotation) and sent to the webhook; the exit code ignores alerts, so existing jobs do not
+  annotation) and sent to the webhook and the email; the exit code ignores alerts, so existing jobs do not
   start failing.
 - **`--alerts fail`**: a firing alert, or one that cannot be checked, also fails the check.
 - **`--alerts off`**: alerts are not evaluated.
 
-Alerts are evaluated whenever the check opens the data source (`--cases`, `--run-questions`,
-`--freshness fail|warn`); `--alerts fail` or `warn` alone opens it for the alerts only. The
+**On by default.** You do not need `--alerts` for them to run: whenever `cosmos check` opens
+the data source (`--cases`, `--run-questions`, `--freshness fail|warn`), it also evaluates the
+model's alerts in `warn` mode. The exit code does not change, but the values per period are
+printed and, with a webhook set, sent. Pass `--alerts off` to turn this off, for example in a
+job whose logs are public. `--alerts fail` or `warn` alone opens the data source for the alerts
+only. The
 check runs as an operator, with no user: an alert whose metric reads a model with row filters
 that need a user attribute is `skipped` (`reason: row_filters_need_user`), and an alert on a
 metric of another data source than the check's is `skipped`.
@@ -141,7 +145,7 @@ metric of another data source than the check's is `skipped`.
 how many of the latest ones in a row meet the condition (`periods_met`), the status (`firing`,
 `ok`, `skipped` or `error`) and the evidence hashes of the answer (`query_id`, `model_hash`,
 `sql_hash`, `result_hash`). The values per period appear only in the terminal, in
-`cosmos check --json` (`values`) and in the webhook's payload. A `--github` annotation names the
+`cosmos check --json` (`values`), in the webhook's payload and in the email. A `--github` annotation names the
 alert and its condition, never a value.
 
 ### The webhook
@@ -195,8 +199,57 @@ at least one alert fires; nothing is sent otherwise.
   does, also in the local-http test mode: with a proxy set, add `localhost,127.0.0.1` to
   `NO_PROXY` to reach a local receiver directly.
 
-Email delivery is planned for a later slice; today, point the webhook at a service that
-forwards it (a chat incoming webhook, an incident tool, an automation flow).
+### The email
+
+`--alerts-email TO[,TO...]` (or `COSMOS_ALERTS_EMAIL`) sends one plain-text email over SMTP when
+at least one alert fires; nothing is sent otherwise. It can go with the webhook or alone. The
+subject names how many alerts fire and the project (`[cosmos] 1 alert firing in shop`, from the
+model folder, or the folder that holds it when the model folder is `semantic`); the body lists
+each firing alert with its values per period and its `result_hash`, followed by the webhook's
+JSON payload.
+
+| Option | Environment variable | Default |
+|---|---|---|
+| `--alerts-email TO[,TO...]` | `COSMOS_ALERTS_EMAIL` | none: no email |
+| `--alerts-smtp-host` | `COSMOS_SMTP_HOST` | required |
+| `--alerts-smtp-port` | `COSMOS_SMTP_PORT` | 587 with STARTTLS, 465 with TLS |
+| `--alerts-smtp-from` | `COSMOS_SMTP_FROM` | required |
+| `--alerts-smtp-user` | `COSMOS_SMTP_USER` | none: no login |
+| `--alerts-smtp-security starttls\|tls` | `COSMOS_SMTP_SECURITY` | `tls` on port 465, `starttls` otherwise |
+| none | `COSMOS_SMTP_PASSWORD` | required with a user |
+
+```yaml
+      - run: cosmos check -m semantic -c connections.yml --alerts warn
+        env:
+          COSMOS_ALERTS_EMAIL: controllership@example.com
+          COSMOS_SMTP_HOST: smtp.example.com
+          COSMOS_SMTP_FROM: cosmos@example.com
+          COSMOS_SMTP_USER: ${{ secrets.COSMOS_SMTP_USER }}
+          COSMOS_SMTP_PASSWORD: ${{ secrets.COSMOS_SMTP_PASSWORD }}
+```
+
+- **TLS is required.** With `starttls` the message and the login go out only after STARTTLS
+  succeeds; a server that does not offer it is a failed delivery, never a fallback to
+  plaintext. With `tls` the connection is TLS from the start (SMTPS). The server's certificate
+  and host name are verified. Plaintext is accepted only to `localhost` or a loopback address
+  with `--alerts-email-allow-local-plaintext` (for testing, such as a local mail catcher).
+- **The password has no option.** It is read from `COSMOS_SMTP_PASSWORD` only, so it never
+  appears in a command line or a shell history. Keep it, and the user, in CI secrets, and
+  away from fork pull requests as for the webhook.
+- **No address and no secret is printed or recorded.** The terminal, the annotations and the
+  runs log (`alerts_email`) show the server, the mode and the number of recipients only
+  (`smtp+starttls://smtp.example.com:587 (2 recipients)`), never a recipient, the user or the
+  password.
+- **Recipients and sender are plain addresses** (`name@example.com`, comma separated); a
+  display name, a line break or anything else is refused before connecting.
+- **A failed delivery is a warning**, recorded in the run as `alerts_email.status: failed`
+  with the SMTP status code or the kind of error, never the server's message (it may quote the
+  user or an address); it never changes the exit code. When the server refuses only some
+  recipients, the delivery is `sent` with the number `refused`. The connection times out after
+  10 seconds.
+- The email carries the metric values, the alert's filters, owner and description, and the
+  webhook's JSON. Mail is stored and forwarded: send it only to an internal list of people
+  allowed to see those values. Its values read as on the terminal (`1,234,567.5`).
 
 ## A workflow for a model repository
 
