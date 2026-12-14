@@ -268,6 +268,91 @@ def test_an_ambiguous_or_rule_filter_cannot_bypass_the_personal_data_check(duckd
     assert alert_issues(graph) == []
 
 
+def test_a_rule_input_bound_to_a_sql_expression_is_refused(duckdb_connector):
+    """A rule input bound to a SQL expression, not a dimension, gets no `sensitivity`, so an
+    alert cannot tell whether the rule reads personal data: it is refused (fail closed)."""
+    from cosmos_semantic.spec import BusinessRule
+
+    project = load_project(EXAMPLE)
+    rule = BusinessRule.model_validate(
+        {
+            "name": "corporate_email",
+            "kind": "predicate",
+            "owner": "sales",
+            "effective_from": "2026-01-01",
+            "inputs": {"address": "categorical"},
+            "logic": "{address} NOT LIKE '%@gmail.com'",
+            # `lower(email)` reads the personal `customers.email`, but is not a dimension.
+            "applies_to": [{"model": "customers", "bind": {"address": "lower(email)"}}],
+        }
+    )
+    alerts = [
+        _alert(name="by_rule", filters=["{rule.corporate_email}"]),
+        _alert(name="by_model_rule", filters=["{customers.corporate_email}"]),
+    ]
+    project = project.model_copy(
+        update={"business_rules": [*project.business_rules, rule], "alerts": alerts}
+    )
+    graph = compile_project(project)
+    issues = {i.location: i.message for i in alert_issues(graph)}
+    assert set(issues) == {"alerts.by_rule", "alerts.by_model_rule"}
+    assert all("bound to a SQL expression" in m for m in issues.values())
+    assert all("`customers.corporate_email`" in m for m in issues.values())
+    values: dict = {}
+    entries = check_alerts(graph, duckdb_connector, values=values)
+    assert {(e["status"], e.get("reason")) for e in entries} == {("error", "model_error")}
+    assert values == {}
+
+
+def test_a_metric_that_reads_personal_data_is_refused(duckdb_connector):
+    """The watched metric is checked too: a measure that aggregates a personal column, through
+    any metric that uses it, or a metric whose own filter reads personal data, is refused."""
+    from cosmos_semantic.spec import Measure, SimpleMetric
+
+    project = load_project(EXAMPLE)
+    for model in project.semantic_models:
+        if model.name == "customers":
+            model.measures.append(
+                Measure.model_validate({"name": "emails", "agg": "count_distinct", "expr": "email"})
+            )
+    metrics = [
+        SimpleMetric.model_validate({"name": "email_count", "type": "simple", "measure": "emails"}),
+        SimpleMetric.model_validate(
+            {
+                "name": "revenue_of_one",
+                "type": "simple",
+                "measure": "revenue",
+                "filter": "{customers.email} = 'ana@example.com'",
+            }
+        ),
+    ]
+    alerts = [
+        _alert(name="on_measure", metric="emails", time_dimension="customers.created_at"),
+        _alert(name="on_metric", metric="email_count", time_dimension="customers.created_at"),
+        _alert(name="on_metric_filter", metric="revenue_of_one"),
+    ]
+    project = project.model_copy(update={"metrics": [*project.metrics, *metrics], "alerts": alerts})
+    graph = compile_project(project)
+    issues = {i.location: i.message for i in alert_issues(graph)}
+    assert set(issues) == {f"alerts.{a.name}" for a in alerts}
+    assert all("personal or sensitive data" in m for m in issues.values())
+    assert all("`customers.email`" in m for m in issues.values())
+    values: dict = {}
+    entries = check_alerts(graph, duckdb_connector, values=values)
+    assert {(e["status"], e.get("reason")) for e in entries} == {("error", "model_error")}
+    assert values == {}
+    # Measures on other columns of the same model, and the example's alerts, are fine.
+    fine = [
+        _alert(name="customers", metric="customer_count", time_dimension="customers.created_at"),
+        _alert(name="records", metric="customer_records", time_dimension="customers.created_at"),
+        _alert(name="net", metric="net_revenue", filters=[COMPLETED]),
+        _alert(name="buyers", metric="buyers"),
+    ]
+    graph = compile_project(project.model_copy(update={"alerts": fine}))
+    assert alert_issues(graph) == []
+    assert alert_issues(compile_project(load_project(EXAMPLE))) == []
+
+
 def test_drafts_refuse_an_alert_on_personal_data():
     import yaml
 

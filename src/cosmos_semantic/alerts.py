@@ -30,6 +30,7 @@ import decimal
 import ipaddress
 import json
 import math
+import re
 import smtplib
 import ssl
 import urllib.error
@@ -47,7 +48,7 @@ from cosmos_semantic.compiler import TIME_GRAINS, Issue
 from cosmos_semantic.errors import CosmosError, PolicyError
 
 if TYPE_CHECKING:
-    from cosmos_semantic.compiler import SemanticGraph
+    from cosmos_semantic.compiler import DimensionRef, SemanticGraph
     from cosmos_semantic.connectors import Connector
     from cosmos_semantic.planner import QueryRequest
     from cosmos_semantic.spec import Alert
@@ -190,7 +191,21 @@ def _shape_problem(graph: SemanticGraph, alert: Alert) -> str | None:
         return f"unknown time dimension `{alert.time_dimension}`"
     if dim.type != "time" or getattr(ref, "grain", None):
         return f"`{alert.time_dimension}` is not a time dimension (write it without a grain)"
-    sensitive = _sensitive_refs(graph, [alert.time_dimension, *_filter_members(alert)])
+    members = [alert.time_dimension, *_filter_members(alert), *_metric_filter_members(graph, alert)]
+    unchecked = _raw_rule_refs(graph, members)
+    if unchecked:
+        # A rule input bound to a SQL expression rather than a dimension has no
+        # `sensitivity` of its own, so whether it reads personal data cannot be told: refused.
+        return (
+            f"an alert cannot use a business rule with an input bound to a SQL expression: "
+            f"{', '.join(unchecked)} (whether it reads personal or sensitive data cannot be "
+            "checked; bind the input to a dimension)"
+        )
+    sensitive = list(
+        dict.fromkeys(
+            _sensitive_refs(graph, members) + _measure_sensitive_refs(graph, alert.metric)
+        )
+    )
     if sensitive:
         # The check runs as an operator, whom the planner lets filter by personal data; the
         # values per period could then describe one person and reach an off-box webhook.
@@ -207,6 +222,19 @@ def _filter_members(alert: Alert) -> list[str]:
     return [ref for item in alert.filters for ref in filter_refs(item)]
 
 
+def _metric_filter_members(graph: SemanticGraph, alert: Alert) -> list[str]:
+    """The members the filters of the alert's metric, and of every metric it uses, read."""
+    from cosmos_semantic.compiler import metrics_under
+    from cosmos_semantic.expressions import REF_RE
+
+    out: list[str] = []
+    for name in metrics_under(graph, alert.metric):
+        own = getattr(graph.metrics[name], "filter", None)
+        if own:
+            out += REF_RE.findall(own)
+    return out
+
+
 def _sensitive_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
     """The dimensions with a ``sensitivity`` that ``members`` may read, as
     ``model.dimension``. A member that could mean several dimensions (a bare name on several
@@ -214,29 +242,90 @@ def _sensitive_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
     reference fails closed. A reference that matches nothing is left to the planner."""
     found: list[str] = []
     for member in members:
-        for model, name in _candidates(graph, member):
-            node = graph.models.get(model)
-            dim = node.dimensions.get(name) if node is not None else None
-            label = f"`{model}.{name}`"
-            if dim is not None and dim.sensitivity and label not in found:
+        for ref in _candidates(graph, member):
+            label = f"`{ref.model}.{ref.name}`"
+            if graph.dimension(ref).sensitivity and label not in found:
                 found.append(label)
     return found
 
 
-def _candidates(graph: SemanticGraph, member: str) -> list[tuple[str, str]]:
-    """Every ``(model, dimension)`` that ``member`` can resolve to, whatever the context:
-    the planner resolves a rule per model and a bare name by the query's models, so the
-    personal-data check must not depend on which one it picks."""
+def _raw_rule_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
+    """The business rules among ``members`` with an input bound, on a model the member may
+    mean, to a SQL expression instead of a dimension of that model, as ``model.rule``."""
+    found: list[str] = []
+    for member in members:
+        for ref in _candidates(graph, member):
+            rule = graph.rules.get(ref.name)
+            if rule is None:
+                continue
+            dims = graph.models[ref.model].dimensions
+            label = f"`{ref.model}.{ref.name}`"
+            for binding in rule.applies_to:
+                if binding.model != ref.model:
+                    continue
+                if any(t not in dims for t in binding.bind.values()) and label not in found:
+                    found.append(label)
+    return found
+
+
+def _candidates(graph: SemanticGraph, member: str) -> list[DimensionRef]:
+    """Every dimension that ``member`` can resolve to, whatever the context: the planner
+    resolves a rule per model and a bare name by the query's models, so the personal-data
+    check must not depend on which one it picks. Each is what ``resolve_dimension`` gives in
+    the context of one model; the grain is left out, since any grain reads the same column."""
     head, _, tail = member.rpartition("__")
     if head and tail in TIME_GRAINS:
         member = head
-    if member.startswith("rule."):
-        name = member[5:]
-        return [(m, name) for m in graph.rule_models.get(name, [])]
-    if "." in member:
-        model, name = member.split(".", 1)
-        return [(model, name)]
-    return [(m, member) for m, node in graph.models.items() if member in node.dimensions]
+    found: list[DimensionRef] = []
+    for context in [None, *graph.models]:
+        try:
+            ref = graph.resolve_dimension(member, context=context)
+        except CosmosError:
+            continue
+        if ref not in found:
+            found.append(ref)
+    return found
+
+
+def _measure_sensitive_refs(graph: SemanticGraph, metric: str) -> list[str]:
+    """The dimensions with a ``sensitivity`` whose columns a measure of ``metric`` (directly
+    or through the metrics it uses) aggregates, as ``model.dimension``: a sum or a count of a
+    personal column, filtered down to one person, would describe that person."""
+    from cosmos_semantic.compiler import metric_refs, metrics_under
+
+    if metric in graph.measure_owner:
+        measures = [metric]
+    else:
+        measures = [
+            ref
+            for name in metrics_under(graph, metric)
+            for ref in metric_refs(graph.metrics[name])
+            if ref in graph.measure_owner
+        ]
+    found: list[str] = []
+    for measure in dict.fromkeys(measures):
+        node, spec = graph.measure(measure)
+        if spec.expr is None and spec.agg == "count":
+            continue  # counts rows, reads no column
+        read = _columns(spec.expr or spec.name)
+        for dim in node.dimensions.values():
+            label = f"`{node.name}.{dim.name}`"
+            if dim.sensitivity and read & _columns(dim.expr or dim.name) and label not in found:
+                found.append(label)
+    return found
+
+
+def _columns(sql: str) -> set[str]:
+    """The column names an expression reads, lower case. When the expression does not parse,
+    every identifier in it counts, so the check fails closed."""
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        tree = sqlglot.parse_one(sql)
+    except sqlglot.errors.SqlglotError:
+        return {w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql)}
+    return {c.name.lower() for c in tree.find_all(exp.Column)}
 
 
 # -- evaluation --------------------------------------------------------------------------------
