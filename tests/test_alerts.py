@@ -384,6 +384,124 @@ def test_a_metric_that_reads_personal_data_is_refused(duckdb_connector):
     assert alert_issues(compile_project(load_project(EXAMPLE))) == []
 
 
+def _with_raw_filter_metrics(filters: dict[str, str]):
+    """The example model with one simple metric per entry of ``filters`` on the customers'
+    `customer_records` measure, filtered by the raw SQL given, and a derived metric over each
+    (`<name>_derived`)."""
+    from cosmos_semantic.spec import DerivedMetric, SimpleMetric
+
+    project = load_project(EXAMPLE)
+    metrics = []
+    for name, sql in filters.items():
+        metrics.append(
+            SimpleMetric.model_validate(
+                {"name": name, "type": "simple", "measure": "customer_records", "filter": sql}
+            )
+        )
+        metrics.append(
+            DerivedMetric.model_validate(
+                {"name": f"{name}_derived", "type": "derived", "expr": "{" + name + "} * 2"}
+            )
+        )
+    return project.model_copy(update={"metrics": [*project.metrics, *metrics]})
+
+
+def _on_customers(name: str, metric: str) -> Alert:
+    return _alert(name=name, metric=metric, time_dimension="customers.created_at")
+
+
+def test_a_metric_filter_on_a_personal_column_by_name_is_refused(duckdb_connector):
+    """A metric filter written with column names, not `{member}` references, is read as SQL:
+    it is refused when it reads the column of a dimension with a `sensitivity` on the model of
+    a measure the metric aggregates, directly or through a derived metric that uses it."""
+    project = _with_raw_filter_metrics(
+        {
+            "of_one": "email = 'ana@example.com'",
+            "with_tax_id": "tax_id IS NOT NULL AND {segment} = 'SMB'",
+            "mixed_case": "UPPER(Health_Plan) LIKE 'GOLD%'",
+        }
+    )
+    alerts = [
+        _on_customers("raw_email", "of_one"),
+        _on_customers("raw_tax_id", "with_tax_id"),
+        _on_customers("raw_health_plan", "mixed_case"),
+        _on_customers("nested_email", "of_one_derived"),
+        _on_customers("nested_tax_id", "with_tax_id_derived"),
+    ]
+    graph = compile_project(project.model_copy(update={"alerts": alerts}))
+    issues = {i.location: i.message for i in alert_issues(graph)}
+    assert set(issues) == {f"alerts.{a.name}" for a in alerts}
+    assert all("personal or sensitive data" in m for m in issues.values())
+    assert "`customers.email`" in issues["alerts.raw_email"]
+    assert "`customers.email`" in issues["alerts.nested_email"]
+    assert "`customers.tax_id`" in issues["alerts.raw_tax_id"]
+    assert "`customers.tax_id`" in issues["alerts.nested_tax_id"]
+    assert "`customers.health_plan`" in issues["alerts.raw_health_plan"]
+    values: dict = {}
+    entries = check_alerts(graph, duckdb_connector, values=values)
+    assert {(e["status"], e.get("reason")) for e in entries} == {("error", "model_error")}
+    assert values == {}
+
+
+def test_a_metric_filter_on_other_columns_by_name_is_accepted(duckdb_connector):
+    """A raw filter on a column with no `sensitivity`, a string that only mentions a personal
+    column, or a `{member}` reference named like one on another model, is fine."""
+    project = _with_raw_filter_metrics(
+        {"smb": "segment = 'SMB'", "says_email": "{region} <> 'email' AND state IS NOT NULL"}
+    )
+    alerts = [
+        _on_customers("smb", "smb"),
+        _on_customers("smb_derived", "smb_derived"),
+        _on_customers("says_email", "says_email"),
+    ]
+    graph = compile_project(project.model_copy(update={"alerts": alerts}))
+    assert alert_issues(graph) == []
+    # The customers model's row filter needs a user, so `cosmos check` skips them; it does
+    # not refuse them.
+    entries = check_alerts(graph, duckdb_connector, as_of=_as_of(duckdb_connector))
+    assert {(e["status"], e.get("reason")) for e in entries} == {
+        ("skipped", "row_filters_need_user")
+    }
+
+
+def test_a_quoted_personal_column_in_a_metric_filter_is_refused_in_any_dialect():
+    """A quoted identifier is read as the planner reads it: standard SQL double quotes always,
+    and a MySQL backtick or a T-SQL bracket in the data source's dialect. Without a dialect
+    (`cosmos validate`), such quoting fails closed; a non-personal quoted column is fine."""
+    from cosmos_semantic.alerts import _shape_problem
+
+    project = _with_raw_filter_metrics(
+        {
+            "double_quoted": "\"email\" = 'ana@example.com'",
+            "backticks": "`tax_id` IS NOT NULL",
+            "brackets": "[health_plan] = 'gold'",
+            "quoted_fine": "\"segment\" = 'SMB'",
+            "backticks_fine": "`segment` = 'SMB'",
+            "brackets_fine": "[segment] = 'SMB'",
+        }
+    )
+    graph = compile_project(project)
+    expected = {
+        "double_quoted": "`customers.email`",
+        "backticks": "`customers.tax_id`",
+        "brackets": "`customers.health_plan`",
+    }
+    for dialect in (None, "duckdb", "postgres", "mysql", "tsql"):
+        for metric, label in expected.items():
+            for name in (metric, f"{metric}_derived"):
+                if dialect in ("duckdb", "postgres") and metric != "double_quoted":
+                    continue  # those dialects do not quote that way; the planner refuses it
+                problem = _shape_problem(graph, _on_customers(name, name), dialect)
+                assert problem and label in problem, (dialect, name, problem)
+    for dialect, metric in [
+        (None, "quoted_fine"),
+        ("postgres", "quoted_fine"),
+        ("mysql", "backticks_fine"),
+        ("tsql", "brackets_fine"),
+    ]:
+        assert _shape_problem(graph, _on_customers(metric, metric), dialect) is None
+
+
 def test_drafts_refuse_an_alert_on_personal_data():
     import yaml
 
