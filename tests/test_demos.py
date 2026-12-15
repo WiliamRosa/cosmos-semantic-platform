@@ -77,6 +77,47 @@ def test_tpch_data_needs_duckdb(tmp_path, monkeypatch):
         demos.load_tpch(connector)
 
 
+class _NoExtension:
+    """A DuckDB connection that fails the moment the tpch extension is asked for, as offline."""
+
+    def __init__(self, con):
+        self._con = con
+        self.asked = False
+
+    def execute(self, sql, *args):
+        if "tpch" in sql.lower() and ("LOAD" in sql or "INSTALL" in sql):
+            self.asked = True
+            raise duckdb.IOException("Failed to download extension")
+        return self._con.execute(sql, *args)
+
+
+@pytest.fixture
+def offline(monkeypatch):
+    """A file-less DuckDB connector whose tpch extension cannot load; yields (connector, con)."""
+    connector = connect(DataSourceConfig(type="duckdb"))
+    wrapped = _NoExtension(connector.connection)
+    monkeypatch.setattr(type(connector), "connection", property(lambda self: wrapped))
+    try:
+        yield connector, wrapped
+    finally:
+        connector.close()
+
+
+def _user_orders(connector):
+    """A user's own `orders` table whose columns all carry the TPC-H prefix."""
+    connector.run_script("CREATE TABLE orders (o_orderkey INTEGER, o_totalprice DOUBLE)")
+    connector.run_script("INSERT INTO orders VALUES (1, 9.5)")
+
+
+def _load_or_skip(runner, args):
+    result = runner.invoke(app, args)
+    if result.exit_code != 0 and "tpch` extension" in result.output:
+        if os.environ.get("COSMOS_REQUIRE_TPCH") == "1":
+            pytest.fail(f"{result.output}; COSMOS_REQUIRE_TPCH=1 requires it")
+        pytest.skip("DuckDB's tpch extension is not available (no network?)")
+    return result
+
+
 def test_tpch_data_never_replaces_other_tables(tmp_path):
     """The e-commerce demo has an `orders` table: loading TPC-H beside it must not drop it."""
     connector = connect(DataSourceConfig(type="duckdb", path=str(tmp_path / "shop.duckdb")))
@@ -88,6 +129,74 @@ def test_tpch_data_never_replaces_other_tables(tmp_path):
         assert connector.execute("SELECT COUNT(*) AS n FROM orders").to_pylist() == [{"n": 1}]
     finally:
         connector.close()
+
+
+def test_user_table_with_tpch_columns_is_refused_before_the_extension(offline):
+    """Security review of #236: a user's `orders` with TPC-H-like columns is not demo data.
+
+    The refusal names every such table and comes before DuckDB is asked for the extension, so
+    it holds offline too."""
+    connector, con = offline
+    _user_orders(connector)
+    connector.run_script("CREATE TABLE customer (c_custkey INTEGER)")
+    connector.run_script("CREATE VIEW nation AS SELECT 1 AS n_nationkey")
+    with pytest.raises(CosmosError) as refused:
+        demos.load_tpch(connector)
+    message = str(refused.value)
+    assert message.startswith("refusing to replace customer, nation, orders:")
+    assert "--force" in message
+    assert not con.asked
+    rows = connector.execute("SELECT o_orderkey, o_totalprice FROM orders").to_pylist()
+    assert rows == [{"o_orderkey": 1, "o_totalprice": 9.5}]
+
+
+def test_force_and_own_output_get_past_the_refusal(offline):
+    """With --force, or on tables an earlier load marked, loading goes on to the extension."""
+    connector, con = offline
+    _user_orders(connector)
+    with pytest.raises(CosmosError, match="first run needs network access"):
+        demos.load_tpch(connector, force=True)
+    assert con.asked
+    con.asked = False
+    connector.run_script(f"COMMENT ON TABLE orders IS '{demos.MARKER}'")
+    with pytest.raises(CosmosError, match="first run needs network access"):
+        demos.load_tpch(connector)
+    assert con.asked
+    # Nothing was dropped: the extension failed before any table was touched.
+    assert connector.execute("SELECT COUNT(*) AS n FROM orders").to_pylist() == [{"n": 1}]
+
+
+def test_demo_data_tpch_refuses_a_user_table_unless_forced(tmp_path, monkeypatch):
+    """Through the CLI: refused and untouched without --force; replaced by TPC-H with it."""
+    write_starter(tmp_path, demo="tpch")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("COSMOS_DUCKDB_PATH", raising=False)
+    (tmp_path / "data").mkdir()
+    path = tmp_path / "data" / "tpch.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE TABLE orders (o_orderkey INTEGER, o_totalprice DOUBLE)")
+    con.execute("INSERT INTO orders VALUES (1, 9.5)")
+    con.close()
+    runner = CliRunner()
+
+    refused = runner.invoke(app, ["demo-data", "--demo", "tpch"])
+    assert refused.exit_code == 1
+    assert "refusing to replace orders" in refused.output and "--force" in refused.output
+    con = duckdb.connect(str(path))
+    assert con.execute("SELECT * FROM orders").fetchall() == [(1, 9.5)]
+    con.close()
+
+    forced = _load_or_skip(runner, ["demo-data", "--demo", "tpch", "--force"])
+    assert forced.exit_code == 0, forced.output
+    con = duckdb.connect(str(path))
+    try:
+        assert con.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 15_000
+        marked = con.execute(
+            "SELECT COUNT(*) FROM duckdb_tables() WHERE comment = ?", [demos.MARKER]
+        ).fetchone()[0]
+        assert marked == len(demos.TPCH_TABLES)
+    finally:
+        con.close()
 
 
 def test_scale_factor_is_bounded():
@@ -126,15 +235,11 @@ def test_demo_data_tpch_loads_and_answers(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("COSMOS_DUCKDB_PATH", raising=False)
     runner = CliRunner()
-    loaded = runner.invoke(app, ["demo-data", "--demo", "tpch"])
-    if loaded.exit_code != 0 and "tpch` extension" in loaded.output:
-        if os.environ.get("COSMOS_REQUIRE_TPCH") == "1":
-            pytest.fail(f"{loaded.output}; COSMOS_REQUIRE_TPCH=1 requires it")
-        pytest.skip("DuckDB's tpch extension is not available (no network?)")
+    loaded = _load_or_skip(runner, ["demo-data", "--demo", "tpch"])
     assert loaded.exit_code == 0, loaded.output
     assert "lineitem=" in loaded.output and (tmp_path / "data" / "tpch.duckdb").exists()
 
-    # Loading again replaces the TPC-H tables instead of failing.
+    # Loading again replaces the TPC-H tables it made, without --force.
     again = runner.invoke(app, ["demo-data", "--demo", "tpch"])
     assert again.exit_code == 0, again.output
 

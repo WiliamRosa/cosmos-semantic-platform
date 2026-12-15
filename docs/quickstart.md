@@ -32,9 +32,11 @@ cosmos explain metric:promo_revenue_share
 `cosmos demo-data --demo tpch` fills `data/tpch.duckdb` with the data of DuckDB's `tpch`
 extension (`CALL dbgen`) at scale factor 0.01 (60,000 lines; `--scale-factor` up to 10), the
 same data the TPC-H reference cases run on. DuckDB downloads the extension the first time, so
-that run needs network access. It loads into a `duckdb` data source only, and never replaces a
-table of the same name that is not TPC-H's (the e-commerce demo has an `orders` table). The
-rest of this quickstart uses the e-commerce demo.
+that run needs network access. It loads into a `duckdb` data source only. It marks each table
+it creates (a table comment), so running it again replaces its own tables; it refuses, naming
+them, to replace any other table or view called `lineitem`, `orders`, `customer`, `nation`,
+`region`, `part`, `partsupp` or `supplier` (your own data, or the e-commerce demo's `orders`),
+unless you pass `--force`. The rest of this quickstart uses the e-commerce demo.
 
 ## 2. Ask for a metric
 

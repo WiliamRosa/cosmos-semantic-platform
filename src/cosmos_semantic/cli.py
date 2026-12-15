@@ -1046,6 +1046,14 @@ def demo_data_cmd(
     scale_factor: Annotated[
         float, typer.Option(help="TPC-H scale factor (--demo tpch); 0.01 is 60,000 lines.")
     ] = 0.01,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="--demo tpch: drop tables of a TPC-H name (orders, customer, ...) that an "
+            "earlier `demo-data --demo tpch` did not make.",
+        ),
+    ] = False,
 ) -> None:
     """Generates the demo data (e-commerce or TPC-H) and loads it into a data source."""
     from cosmos_semantic import demo_data, demos
@@ -1053,7 +1061,7 @@ def demo_data_cmd(
     if demo not in demos.DEMOS:
         _fail(errors.ModelError(f"unknown demo `{demo}`; choose one of: {', '.join(demos.DEMOS)}"))
     if demo == "tpch":
-        _load_tpch(target, connections, scale_factor)
+        _load_tpch(target, connections, scale_factor, force=force)
         return
     tables = demo_data.generate(
         customers,
@@ -1080,7 +1088,7 @@ def demo_data_cmd(
     typer.secho(f"data loaded into `{target}`: {counts}", fg=typer.colors.GREEN)
 
 
-def _load_tpch(target: str, connections: Path, scale_factor: float) -> None:
+def _load_tpch(target: str, connections: Path, scale_factor: float, *, force: bool) -> None:
     from cosmos_semantic import demos
 
     if target.startswith("parquet:"):
@@ -1099,7 +1107,7 @@ def _load_tpch(target: str, connections: Path, scale_factor: float) -> None:
         Path(config.path).parent.mkdir(parents=True, exist_ok=True)
     connector = connect(config)
     try:
-        counts = demos.load_tpch(connector, scale_factor)
+        counts = demos.load_tpch(connector, scale_factor, force=force)
     except errors.CosmosError as exc:
         _fail(exc)
     finally:
