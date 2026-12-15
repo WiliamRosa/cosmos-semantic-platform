@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useMemo } from "react";
+import { Suspense, useEffect, useMemo } from "react";
 import { AnswerList } from "@/components/AnswerList";
 import { ReconciliationTable } from "@/components/ReconciliationTable";
 import { TrustList, TrustPills } from "@/components/TrustBadges";
@@ -22,6 +22,7 @@ import {
 import { type CatalogItem, endpoints, type Labels, type Member, type State } from "@/lib/api";
 import { type Key, useI18n } from "@/lib/i18n";
 import { useLoad } from "@/lib/session";
+import { markTour } from "@/lib/tour";
 import { formatSort, nextSort, PAGE_SIZES, paginate, parseSort, type Sort, sortRows } from "@/lib/table";
 
 export default function CatalogPage() {
@@ -272,6 +273,10 @@ function Filtered({
 function MemberView({ id }: { id: string }) {
   const { t } = useI18n();
   const loaded = useLoad(() => endpoints.member(id), `member:${id}`);
+  // The guided tour on Get started (DEC-111): opening a metric is its first step.
+  useEffect(() => {
+    if (id.startsWith("metric:")) markTour("catalog");
+  }, [id]);
   return (
     <>
       <BackLink href="/catalog/">{t("common.back")}</BackLink>

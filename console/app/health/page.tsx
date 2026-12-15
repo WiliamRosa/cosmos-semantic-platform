@@ -1,12 +1,13 @@
 "use client";
 
 import { CheckCircle2, XCircle } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ReconciliationTable } from "@/components/ReconciliationTable";
 import { Pagination } from "@/components/table";
 import { Card, Empty, ListSkeleton, Loader, MemberLink, PageHeader, Rich } from "@/components/ui";
 import { endpoints, type Reconciliation } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { markTour } from "@/lib/tour";
 import { useLoad } from "@/lib/session";
 import { FreshnessTable } from "./FreshnessTable";
 import { ReconciliationPanel } from "./ReconciliationPanel";
@@ -25,6 +26,8 @@ export default function HealthPage() {
   // The case whose detail panel is open (DEC-65).
   const [open, setOpen] = useState<Reconciliation | null>(null);
   const close = useCallback(() => setOpen(null), []);
+  // The guided tour on Get started (DEC-111) counts this step as seen.
+  useEffect(() => markTour("health"), []);
   return (
     <>
       <PageHeader title={t("health.title")} lead={t("health.lead")} />
