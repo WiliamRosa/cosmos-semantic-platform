@@ -9,9 +9,11 @@
 
 import { GitCompareArrows } from "lucide-react";
 import Link from "next/link";
+import { useEffect } from "react";
 import { Card, Code, Rich } from "@/components/ui";
 import type { Evidence } from "@/lib/api";
 import { type Key, useI18n } from "@/lib/i18n";
+import { markTour } from "@/lib/tour";
 import { compareWithPrevious, whyChain } from "./why";
 
 function Step({ title, last, children }: { title: string; last?: boolean; children: React.ReactNode }) {
@@ -36,6 +38,8 @@ export function WhyThisNumber({ evidence, timeDimensions }: { evidence: Evidence
   const chain = whyChain(evidence);
   const compare = compareWithPrevious(evidence, timeDimensions);
   const none = <div className="text-slate-500">{t("why.none")}</div>;
+  // The guided tour on Get started (DEC-111) counts this step as seen.
+  useEffect(() => markTour("why"), []);
 
   return (
     <Card

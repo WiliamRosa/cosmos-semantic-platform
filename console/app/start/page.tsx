@@ -11,11 +11,12 @@ import { saveFile } from "@/lib/download";
 import { type Key, useI18n } from "@/lib/i18n";
 import { type ConnectionTest, testConnection } from "@/lib/mcp";
 import { useLoad } from "@/lib/session";
+import { GuidedTour } from "./GuidedTour";
 
 // The Get started page: a checklist computed by the server (GET /v1/console/onboarding),
 // copy-paste settings and downloadable configuration files for agents, and a test that asks a
-// sample question over MCP as the signed-in user (DEC-107). Read-only like every console view
-// (ADR 0012).
+// sample question over MCP as the signed-in user (DEC-107), and a five-step guided tour of the
+// console (DEC-111). Read-only like every console view (ADR 0012).
 
 const REPO = "https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main";
 const CONNECT_DOCS = `${REPO}/docs/connect-agents.md`;
@@ -49,6 +50,7 @@ function StartBody({ o }: { o: Onboarding }) {
   const anonymous = o.steps.some((s) => s.id === "identity" && s.code === "anonymous");
   return (
     <div className="space-y-6">
+      <GuidedTour steps={o.steps} />
       <Card title={<span id="checklist">{t("start.checklist")}</span>}>
         <Progress
           value={done}

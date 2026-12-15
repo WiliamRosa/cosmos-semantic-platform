@@ -45,7 +45,8 @@ cosmos explain rule:active_customer
 ```
 
 That is a governed metric with its evidence (formula, rules, policies, `as_of` and hashes) in about
-a minute, on a local DuckDB file. The [quickstart](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md) continues with business
+a minute, on a local DuckDB file. To start on the TPC-H schema instead, use `cosmos init demo --demo tpch`
+and `cosmos demo-data --demo tpch`. The [quickstart](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md) continues with business
 rules, row filters, personal data and connecting an AI agent over MCP. Extras: `duckdb`,
 `postgres`, `sqlserver`, `mysql` (MySQL and MariaDB), `oracle`, `databricks`, `snowflake`, `bigquery`, `trino` (Trino and Starburst), `server` (REST and MCP), `ai` (`cosmos suggest`), `testdata`.
 

@@ -585,7 +585,17 @@ alerts:
   period filtered on one person's e-mail or tax id would describe that person and could leave
   for a webhook or an email. A filter member that could mean several dimensions, such as a bare
   name declared on two models or a `{rule.name}` that applies to several models, counts all of
-  them: if any one has a `sensitivity`, the alert is refused.
+  them: if any one has a `sensitivity`, the alert is refused. The watched metric is checked
+  too: an alert is refused when a measure it aggregates (directly or through the metrics it
+  uses) reads the column of a dimension with a `sensitivity`, such as `count_distinct` of
+  `email`, or when the filter of one of those metrics references such a dimension or, written
+  with column names (`email = 'ana@example.com'`), reads its column on the model of a measure
+  under that metric. In `cosmos check` such a filter is read in the data source's dialect as
+  the planner reads it; in `cosmos validate`, one with backticks or brackets counts every
+  identifier in it. A business rule input bound to a column or SQL expression instead of a
+  dimension, such as `bind: {address: "lower(email)"}`, has no `sensitivity` of its own: an
+  alert that uses the rule is refused when that binding reads the column of a dimension with a `sensitivity`.
+  Bindings to other columns, such as `amount` in `{orders.order_net_value} > 3000`, are fine.
 - **Not yet supported** (`cosmos validate` says so): cumulative metrics and metrics that read
   an earlier period (offsets), which `fill_periods` does not take; hour, quarter and year
   grains; an alert per value of a dimension (one alert per region, say); a user context for

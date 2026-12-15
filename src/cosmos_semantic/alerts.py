@@ -30,6 +30,7 @@ import decimal
 import ipaddress
 import json
 import math
+import re
 import smtplib
 import ssl
 import urllib.error
@@ -47,7 +48,7 @@ from cosmos_semantic.compiler import TIME_GRAINS, Issue
 from cosmos_semantic.errors import CosmosError, PolicyError
 
 if TYPE_CHECKING:
-    from cosmos_semantic.compiler import SemanticGraph
+    from cosmos_semantic.compiler import DimensionRef, SemanticGraph
     from cosmos_semantic.connectors import Connector
     from cosmos_semantic.planner import QueryRequest
     from cosmos_semantic.spec import Alert
@@ -61,6 +62,10 @@ SMTP_SECURITY = ("starttls", "tls")
 _DEFAULT_PORTS = {"starttls": 587, "tls": 465, "plain": 25}
 _PLAN_DIALECT = "duckdb"
 _LOCAL_HOSTS = ("localhost",)
+# The name ``_masked`` gives a reference in a metric filter; ``_columns`` leaves it out.
+_PLACEHOLDER = "__cosmos_alert_ref"
+# Identifier quoting that standard SQL does not read (MySQL backticks, T-SQL brackets).
+_DIALECT_QUOTING = re.compile(r"[`\[\]]")
 
 
 # -- periods -----------------------------------------------------------------------------------
@@ -180,7 +185,10 @@ def alert_issues(graph: SemanticGraph) -> list[Issue]:
     return issues
 
 
-def _shape_problem(graph: SemanticGraph, alert: Alert) -> str | None:
+def _shape_problem(graph: SemanticGraph, alert: Alert, dialect: str | None = None) -> str | None:
+    """Why ``alert`` cannot be checked, or None. ``dialect`` is the data source's, when known
+    (``cosmos check``); without it (``cosmos validate``), an expression is read as standard
+    SQL and one with dialect-specific quoting fails closed (see ``_columns``)."""
     if alert.metric not in graph.metrics and alert.metric not in graph.measure_owner:
         return f"unknown metric or measure `{alert.metric}`"
     try:
@@ -190,7 +198,20 @@ def _shape_problem(graph: SemanticGraph, alert: Alert) -> str | None:
         return f"unknown time dimension `{alert.time_dimension}`"
     if dim.type != "time" or getattr(ref, "grain", None):
         return f"`{alert.time_dimension}` is not a time dimension (write it without a grain)"
-    sensitive = _sensitive_refs(graph, [alert.time_dimension, *_filter_members(alert)])
+    members = [alert.time_dimension, *_filter_members(alert), *_metric_filter_members(graph, alert)]
+    bound = _rule_binding_refs(graph, members, dialect) + _metric_filter_column_refs(
+        graph, alert.metric, dialect
+    )
+    if bound:
+        # A rule input bound to a column or SQL expression rather than a dimension, or a metric
+        # filter written with column names, has no `sensitivity` of its own: it is refused
+        # when it reads the column of a dimension that has one.
+        return f"an alert cannot read personal or sensitive data (LGPD): {'; '.join(bound)}"
+    sensitive = list(
+        dict.fromkeys(
+            _sensitive_refs(graph, members) + _measure_sensitive_refs(graph, alert.metric, dialect)
+        )
+    )
     if sensitive:
         # The check runs as an operator, whom the planner lets filter by personal data; the
         # values per period could then describe one person and reach an off-box webhook.
@@ -207,6 +228,19 @@ def _filter_members(alert: Alert) -> list[str]:
     return [ref for item in alert.filters for ref in filter_refs(item)]
 
 
+def _metric_filter_members(graph: SemanticGraph, alert: Alert) -> list[str]:
+    """The members the filters of the alert's metric, and of every metric it uses, read."""
+    from cosmos_semantic.compiler import metrics_under
+    from cosmos_semantic.expressions import REF_RE
+
+    out: list[str] = []
+    for name in metrics_under(graph, alert.metric):
+        own = getattr(graph.metrics[name], "filter", None)
+        if own:
+            out += REF_RE.findall(own)
+    return out
+
+
 def _sensitive_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
     """The dimensions with a ``sensitivity`` that ``members`` may read, as
     ``model.dimension``. A member that could mean several dimensions (a bare name on several
@@ -214,29 +248,168 @@ def _sensitive_refs(graph: SemanticGraph, members: list[str]) -> list[str]:
     reference fails closed. A reference that matches nothing is left to the planner."""
     found: list[str] = []
     for member in members:
-        for model, name in _candidates(graph, member):
-            node = graph.models.get(model)
-            dim = node.dimensions.get(name) if node is not None else None
-            label = f"`{model}.{name}`"
-            if dim is not None and dim.sensitivity and label not in found:
+        for ref in _candidates(graph, member):
+            label = f"`{ref.model}.{ref.name}`"
+            if graph.dimension(ref).sensitivity and label not in found:
                 found.append(label)
     return found
 
 
-def _candidates(graph: SemanticGraph, member: str) -> list[tuple[str, str]]:
-    """Every ``(model, dimension)`` that ``member`` can resolve to, whatever the context:
-    the planner resolves a rule per model and a bare name by the query's models, so the
-    personal-data check must not depend on which one it picks."""
+def _metric_filter_column_refs(
+    graph: SemanticGraph, metric: str, dialect: str | None = None
+) -> list[str]:
+    """For the alert's metric and every metric it uses: the filter's column names (outside its
+    ``{member}`` references, which ``_metric_filter_members`` checks) that read the column of
+    a dimension with a ``sensitivity``, described for the message.
+
+    The planner applies a metric's filter to every measure under that metric, on the measure's
+    model, so the filter is checked against the model of each of those measures: a filter over
+    several models fails closed on all of them."""
+    from cosmos_semantic.compiler import metric_refs, metrics_under
+
+    found: list[str] = []
+    for name in metrics_under(graph, metric):
+        own = getattr(graph.metrics[name], "filter", None)
+        if not own:
+            continue
+        models = dict.fromkeys(
+            graph.measure_owner[ref]
+            for under in metrics_under(graph, name)
+            for ref in metric_refs(graph.metrics[under])
+            if ref in graph.measure_owner
+        )
+        read = _columns(_masked(own), dialect)
+        for model in models:
+            personal = _sensitive_dims(graph, model, read, dialect)
+            text = (
+                f"the filter of metric `{name}` (`{own}`) reads {', '.join(personal)} "
+                "(with a `sensitivity`)"
+            )
+            if personal and text not in found:
+                found.append(text)
+    return found
+
+
+def _masked(sql: str) -> str:
+    """``sql`` with its ``{member}`` references and ``$user`` fields replaced by placeholder
+    names, which ``_columns`` leaves out, so only the raw column names it reads remain."""
+    from cosmos_semantic.expressions import REF_RE, USER_RE
+
+    return USER_RE.sub(_PLACEHOLDER, REF_RE.sub(_PLACEHOLDER, sql))
+
+
+def _rule_binding_refs(
+    graph: SemanticGraph, members: list[str], dialect: str | None = None
+) -> list[str]:
+    """For the business rules among ``members``, on every model the member may mean: each
+    input bound to a column or SQL expression (not a dimension) that reads the column of a
+    dimension with a ``sensitivity``, described for the message."""
+    found: list[str] = []
+    for member in members:
+        for ref in _candidates(graph, member):
+            rule = graph.rules.get(ref.name)
+            if rule is None:
+                continue
+            node = graph.models[ref.model]
+            for binding in rule.applies_to:
+                if binding.model != ref.model:
+                    continue
+                for name, target in binding.bind.items():
+                    if target in node.dimensions:
+                        continue  # the rule dimension already carries its sensitivity
+                    personal = _sensitive_dims(graph, ref.model, _columns(target, dialect), dialect)
+                    text = (
+                        f"the rule `{ref.model}.{ref.name}` binds `{name}` to `{target}`, which "
+                        f"reads {', '.join(personal)} (with a `sensitivity`)"
+                    )
+                    if personal and text not in found:
+                        found.append(text)
+    return found
+
+
+def _candidates(graph: SemanticGraph, member: str) -> list[DimensionRef]:
+    """Every dimension that ``member`` can resolve to, whatever the context: the planner
+    resolves a rule per model and a bare name by the query's models, so the personal-data
+    check must not depend on which one it picks. Each is what ``resolve_dimension`` gives in
+    the context of one model; the grain is left out, since any grain reads the same column."""
     head, _, tail = member.rpartition("__")
     if head and tail in TIME_GRAINS:
         member = head
-    if member.startswith("rule."):
-        name = member[5:]
-        return [(m, name) for m in graph.rule_models.get(name, [])]
-    if "." in member:
-        model, name = member.split(".", 1)
-        return [(model, name)]
-    return [(m, member) for m, node in graph.models.items() if member in node.dimensions]
+    found: list[DimensionRef] = []
+    for context in [None, *graph.models]:
+        try:
+            ref = graph.resolve_dimension(member, context=context)
+        except CosmosError:
+            continue
+        if ref not in found:
+            found.append(ref)
+    return found
+
+
+def _measure_sensitive_refs(
+    graph: SemanticGraph, metric: str, dialect: str | None = None
+) -> list[str]:
+    """The dimensions with a ``sensitivity`` whose columns a measure of ``metric`` (directly
+    or through the metrics it uses) aggregates, as ``model.dimension``: a sum or a count of a
+    personal column, filtered down to one person, would describe that person."""
+    from cosmos_semantic.compiler import metric_refs, metrics_under
+
+    if metric in graph.measure_owner:
+        measures = [metric]
+    else:
+        measures = [
+            ref
+            for name in metrics_under(graph, metric)
+            for ref in metric_refs(graph.metrics[name])
+            if ref in graph.measure_owner
+        ]
+    found: list[str] = []
+    for measure in dict.fromkeys(measures):
+        node, spec = graph.measure(measure)
+        if spec.expr is None and spec.agg == "count":
+            continue  # counts rows, reads no column
+        read = _columns(spec.expr or spec.name, dialect)
+        for label in _sensitive_dims(graph, node.name, read, dialect):
+            if label not in found:
+                found.append(label)
+    return found
+
+
+def _sensitive_dims(
+    graph: SemanticGraph, model: str, read: set[str], dialect: str | None = None
+) -> list[str]:
+    """The dimensions of ``model`` with a ``sensitivity`` whose columns are among ``read``,
+    as ``model.dimension``."""
+    return [
+        f"`{model}.{dim.name}`"
+        for dim in graph.models[model].dimensions.values()
+        if dim.sensitivity and read & _columns(dim.expr or dim.name, dialect)
+    ]
+
+
+def _columns(sql: str, dialect: str | None = None) -> set[str]:
+    """The column names an expression reads, lower case, without ``_masked`` placeholders.
+
+    It is read as the planner reads it (``read_expression``): standard SQL first, then the
+    data source's ``dialect`` for what standard SQL cannot read (a T-SQL ``[column]``, a MySQL
+    backtick). When the expression does not parse, or when the dialect is unknown and the
+    expression has dialect-specific quoting (backticks, brackets), every identifier in it
+    counts as well, so the check fails closed."""
+    import sqlglot
+    from sqlglot import exp
+
+    from cosmos_semantic.expressions import STANDARD_SQL, read_expression
+
+    words = {w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql)}
+    try:
+        tree = read_expression(sql, dialect or STANDARD_SQL)
+    except (CosmosError, sqlglot.errors.SqlglotError):
+        names = words
+    else:
+        names = {c.name.lower() for c in tree.find_all(exp.Column)}
+        if dialect is None and _DIALECT_QUOTING.search(sql):
+            names |= words
+    return {n for n in names if not n.startswith(_PLACEHOLDER)}
 
 
 # -- evaluation --------------------------------------------------------------------------------
@@ -295,7 +468,7 @@ def check_alerts(
             item.update(status=ERROR, detail="duplicate alert name")
             continue
         seen.add(alert.name)
-        problem = _shape_problem(graph, alert)
+        problem = _shape_problem(graph, alert, connector.dialect)
         if problem:
             item.update(status=ERROR, reason="model_error", detail=problem)
             continue
