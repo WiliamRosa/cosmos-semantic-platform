@@ -7,6 +7,10 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
+This release adds threshold alerts on metrics in `cosmos check`, delivered by webhook or email; signed evidence and `cosmos verify`; CSV answers from the REST API for Excel and Power Query; stale data in `cosmos check`; Ready for agents with verified questions; MCP prompts; `cosmos diff` and `cosmos explain-change`; and Power BI dynamic row-level security as row filters. The console gains sign-in through the identity provider, trust badges, "Why this number?", "Why did this change?", Test the connection, a Create my model draft, CSV downloads and a guided tour on either bundled demo. `cosmos check` now evaluates alerts by default (in `warn` mode; `--alerts off` turns them off), console sign-in requires an audience, alerts refuse personal data more thoroughly, and Oracle no longer rejects a request grouped by a time dimension reached through a bridge.
+
 ### Added
 
 - Start without a database on either bundled demo, with a five-step guided tour (DEC-111, first
@@ -1585,7 +1589,8 @@ and on the lowest dependency versions this release allows.
   `GET /v1/glossary`.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
-[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.3.0...v0.4.0
