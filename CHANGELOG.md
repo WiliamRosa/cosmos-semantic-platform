@@ -393,6 +393,17 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- A threshold alert can no longer read personal or sensitive data through a metric filter
+  written with column names (DEC-110, the security review of #237). The check read only the
+  `{member}` references of the filters of the alert's metric and of the metrics it uses, so
+  `filter: "email = 'ana@example.com'"` passed. The rest of such a filter is now read as SQL,
+  and the alert is refused when it reads the column of a dimension with a `sensitivity` on the
+  model of any measure under that metric. Expressions are now read as the planner reads them:
+  standard SQL first, then the data source's dialect in `cosmos check` (a MySQL backtick, a
+  T-SQL bracket); without a dialect (`cosmos validate`, drafts), an expression with backticks
+  or brackets counts every identifier in it, so the check fails closed. Alert `filters` take
+  only `{member}` references, which the planner enforces, so they need no such reading. The
+  example model's alerts and their values are unchanged.
 - A threshold alert can no longer read personal or sensitive data through its metric or
   through a business rule input bound to a column or SQL expression (DEC-110, the security
   review of #232). The check looked only at the alert's time dimension and filters: an alert

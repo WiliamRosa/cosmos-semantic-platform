@@ -567,7 +567,11 @@ alerts:
   them: if any one has a `sensitivity`, the alert is refused. The watched metric is checked
   too: an alert is refused when a measure it aggregates (directly or through the metrics it
   uses) reads the column of a dimension with a `sensitivity`, such as `count_distinct` of
-  `email`, or when the filter of one of those metrics references such a dimension. A business
+  `email`, or when the filter of one of those metrics references such a dimension or, written
+  with column names (`email = 'ana@example.com'`), reads its column on the model of a measure
+  under that metric. In `cosmos check` such a filter is read in the data source's dialect as
+  the planner reads it; in `cosmos validate`, one with backticks or brackets counts every
+  identifier in it. A business
   rule input bound to a column or SQL expression instead of a dimension, such as
   `bind: {address: "lower(email)"}`, has no `sensitivity` of its own: an alert that uses the
   rule is refused when that binding reads the column of a dimension with a `sensitivity`.
