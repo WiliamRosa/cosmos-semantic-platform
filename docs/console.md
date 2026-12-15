@@ -79,7 +79,7 @@ from the Azure Marketplace. Each step's state comes from the running server
 
 | Step | Done when |
 | --- | --- |
-| Connect a data source | The default source in `connections.yml` has answered a query or a check run, or is an existing DuckDB file. The bundled demo file (`ecommerce.duckdb`) stays to do, with a pointer to `cosmos bootstrap` |
+| Connect a data source | The default source in `connections.yml` has answered a query or a check run, or is an existing DuckDB file. The bundled demo files (`ecommerce.duckdb`, `tpch.duckdb`) stay to do, with a pointer to `cosmos bootstrap` |
 | Load a semantic model | The model has at least one metric (with the number of models, metrics and rules) |
 | Set up sign-in | The server validates tokens from an identity provider (`COSMOS_OIDC_ISSUER`); development API keys and `--allow-anonymous` stay to do |
 | Get a first audited answer | The audit log has a successful answer (not available without `COSMOS_AUDIT_LOG`) |
@@ -91,6 +91,26 @@ The page never queries a data source: a probe could start a paid warehouse or lo
 file that `cosmos check` needs. It shows counts and yes or no only, never who asked what, and
 nothing about credentials except the identity mode and the issuer URL, which
 `/.well-known/oauth-protected-resource` already publishes. Any signed-in user can open it.
+
+Above the checklist, a **Guided tour** (DEC-111) walks a new user through the console in five
+steps, each with a link to the page where it happens:
+
+| Step | Ticked when |
+| --- | --- |
+| Pick a metric in the Catalog | This browser opened a metric's page in the Catalog |
+| Ask a question in the Query explorer | The audit log has a successful answer; without `COSMOS_AUDIT_LOG`, this browser showed an answer |
+| Open "Why this number?" | This browser showed the chain under an answer |
+| Connect an AI agent | The audit log has a successful answer over MCP |
+| Review the Checks page | This browser opened Checks, or `COSMOS_RUNS_LOG` has a `cosmos check` run |
+
+Each ticked step says whether the server's state or this browser ticked it. The tour reads the
+same `GET /v1/console/onboarding` as the checklist; there is no new endpoint. What this browser
+has seen, and whether the tour is hidden (**Hide the tour**, then **Show the guided tour**),
+stays in its `localStorage` under `cosmos.tour`: step names and a yes or no, never a query, a
+value or a credential. Without storage the tour still shows and only forgets. While the data
+source is missing or is a demo file, the tour points at the two bundled demos:
+`cosmos init --demo ecommerce` or `cosmos init --demo tpch` (see the
+[quickstart](quickstart.md#start-on-tpc-h-instead)).
 
 Below the checklist, **Connect an agent** has copy-paste settings for Claude, VS Code with
 GitHub Copilot, Azure AI Foundry and REST, with this server's MCP and API addresses filled in
@@ -117,7 +137,7 @@ when the server does not serve MCP. With the console's dev server on another ori
 
 | View | Question |
 | --- | --- |
-| Get started | What is set up, and what is the next step? A checklist from the server's state, and the settings to connect an agent |
+| Get started | What is set up, and what is the next step? A five-step guided tour, a checklist from the server's state, and the settings to connect an agent |
 | Overview | Can we trust the numbers? Ownership, tests, metric health, the last check, 30 days of answers by agents and people |
 | Processes | What does this process depend on, and who owns each part? A graph from source systems to metrics and rules, colored by health |
 | Model map | What is in the model, and how does it fit together? Each data model as a box, each join as a line marked many → one, and the metrics, measures and rules of a model in a side panel |
@@ -205,8 +225,13 @@ reconciliations; a run where a model was stale fails unless it ran with `--fresh
 The day is measured with no user context, so it is the same for every viewer. When a model's
 row filters need a user attribute, the check skips it, and the console withholds the day of any
 older record of it (`withheld: row_filters`): each answer's evidence shows the caller's own
-`data_through` instead. Every viewer sees each entry's status and `reason`; only admins
-(`COSMOS_CONSOLE_ADMINS`) see its `detail` (an error type or why it was skipped).
+`data_through` instead. Such a row still shows the status that run measured (fresh or stale, in
+the run's colours), on the overview and on the run's card, with a note that its figures are
+withheld; the day shows "—" and the age only the model's `max_age`. That status was measured as
+the operator, with no user context, so it does not describe what any one viewer sees. A record
+can also be withheld when the model no longer compiles for that check. Every viewer sees each entry's status and
+`reason`; only admins (`COSMOS_CONSOLE_ADMINS`) see its `detail` (an error type or why it was
+skipped).
 
 ## Query explorer
 
@@ -231,7 +256,7 @@ The query explorer (`/console/explore/`) asks a governed metric by dimensions, a
 
 An answer has two downloads (DEC-94), both built in the browser from the response the page already has, with no further request:
 
-- **Download CSV**: the rows of the result table (the same rules as `POST /v1/query` with `Accept: text/csv`, DEC-113), with the column headings shown in the table as the header. The file is UTF-8 with a byte order mark, so Excel reads accents correctly, and fields with a comma, a quote or a line break are quoted (RFC 4180). Numbers are written as numbers. A text cell that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, so a spreadsheet does not run it as a formula; a plain negative number is left as it is.
+- **Download CSV**: the rows of the result table (the same rules as `POST /v1/query` with `Accept: text/csv`, DEC-113), with the column headings shown in the table as the header. The file is UTF-8 with a byte order mark, so Excel reads accents correctly, and fields with a comma, a quote or a line break are quoted (RFC 4180). Numbers are written as numbers, the way JavaScript writes them (`1234` where the JSON answer says `1234.0`: the same value, and the same `result_hash`). A text cell that starts with `=`, `+`, `-`, `@`, a tab, a carriage return or a line feed gets a leading `'`, so a spreadsheet does not run it as a formula; a plain negative number is left as it is.
 - **Download evidence**: the evidence envelope as pretty-printed JSON: the query id, the SQL and its hash, the rules, the row filters applied, the caveats, the reference date and the rest of what the API returned.
 
 The files are named after the metric and the query id (`cosmos-revenue-<query id>.csv`, `cosmos-revenue-<query id>-evidence.json`). They hold only what the API returned to the console's credential, so personal data the API refuses or masks stays refused or masked. The evidence file includes the caller's identity claims (`user_context`) and the SQL, as the page does; it is saved unencrypted, so handle it like the answer itself.

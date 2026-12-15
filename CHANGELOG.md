@@ -9,6 +9,23 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Start without a database on either bundled demo, with a five-step guided tour (DEC-111, first
+  slice). `cosmos init --demo tpch` writes the TPC-H model (shipped in the package, identical to
+  `examples/tpch/semantic/tpch.yml`) and a `connections.yml` for `data/tpch.duckdb`;
+  `--demo ecommerce` stays the default. `cosmos demo-data --demo tpch [--scale-factor 0.01]`
+  fills a `duckdb` data source with the data of DuckDB's `tpch` extension (downloaded once, so
+  the first run needs network access). It marks each table it creates with a table comment and
+  replaces only those on a later run; any other table or view of a TPC-H name (`orders`,
+  `customer`, `lineitem`, ...), even one whose columns use the TPC-H prefixes, is refused with
+  an error naming it, before the extension is loaded, unless `--force` is passed. The console's
+  Get started page opens with a guided tour: pick a metric in the Catalog, ask in the Query
+  explorer, open "Why this number?", connect an AI agent, review Checks. Each step is ticked
+  from `GET /v1/console/onboarding` where the server knows (audited answers, agent answers over
+  MCP, check runs), otherwise from what this browser has seen; the
+  tour can be hidden, and its memory (step names and yes or no only) stays in the browser's
+  `localStorage`. While the data source is missing or a demo file, the tour points at both
+  demos. The onboarding checklist now also treats `tpch.duckdb` as demo data. No new endpoint;
+  strings in English and Portuguese. Not yet: a demo choice inside the console itself.
 - Email delivery of threshold alerts in `cosmos check` (DEC-110, second slice). `--alerts-email
   TO[,TO...]` (or `COSMOS_ALERTS_EMAIL`) sends one plain-text email over SMTP when at least one
   alert fires, with the firing alerts, their values per period, their `result_hash` and the
@@ -379,6 +396,28 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- A threshold alert can no longer read personal or sensitive data through a metric filter
+  written with column names (DEC-110, the security review of #237). The check read only the
+  `{member}` references of the filters of the alert's metric and of the metrics it uses, so
+  `filter: "email = 'ana@example.com'"` passed. The rest of such a filter is now read as SQL,
+  and the alert is refused when it reads the column of a dimension with a `sensitivity` on the
+  model of any measure under that metric. Expressions are now read as the planner reads them:
+  standard SQL first, then the data source's dialect in `cosmos check` (a MySQL backtick, a
+  T-SQL bracket); without a dialect (`cosmos validate`, drafts), an expression with backticks
+  or brackets counts every identifier in it, so the check fails closed. Alert `filters` take
+  only `{member}` references, which the planner enforces, so they need no such reading. The
+  example model's alerts and their values are unchanged.
+- A threshold alert can no longer read personal or sensitive data through its metric or
+  through a business rule input bound to a column or SQL expression (DEC-110, the security
+  review of #232). The check looked only at the alert's time dimension and filters: an alert
+  is now also refused when a measure its metric aggregates (directly or through the metrics
+  it uses) reads the column of a dimension with a `sensitivity`, or when one of those
+  metrics' filters references one; and when a rule it uses has an input bound, instead of to
+  a dimension, to a column or expression that reads the column of a dimension with a
+  `sensitivity` (an expression that does not parse counts every identifier in it). Refused by
+  `cosmos validate`, draft validation and `cosmos check`, which runs nothing for it. The
+  example model's alerts and their values are unchanged, and a filter such as
+  `{orders.order_net_value} > 3000`, whose rule binds plain columns, is still accepted.
 - A threshold alert can no longer read personal or sensitive data through a filter member
   that does not resolve on its own (DEC-110, after #228). The check skipped a bare dimension
   name declared on several models and a `{rule.name}` that applies to several models, which

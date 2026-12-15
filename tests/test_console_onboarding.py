@@ -160,6 +160,17 @@ def test_demo_duckdb_file(graph, duckdb_connector, tmp_path, monkeypatch):
     assert steps["data_source"]["params"]["verified_by"] == "file"
 
 
+def test_tpch_demo_duckdb_file(graph, duckdb_connector, tmp_path, monkeypatch):
+    """DEC-111: `cosmos init --demo tpch` points at data/tpch.duckdb, also demo data."""
+    path = tmp_path / "data" / "tpch.duckdb"
+    path.parent.mkdir()
+    path.write_bytes(b"")
+    service = _service(graph, duckdb_connector, tmp_path, monkeypatch, path=str(path))
+    step = _steps(_get(service, graph))["data_source"]
+    assert (step["state"], step["code"]) == ("todo", "demo_data")
+    assert step["params"]["demo"] is True
+
+
 def test_own_duckdb_file(graph, duckdb_connector, tmp_path, monkeypatch):
     path = tmp_path / "warehouse.duckdb"
     path.write_bytes(b"")

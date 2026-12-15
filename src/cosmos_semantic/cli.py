@@ -123,18 +123,27 @@ AgentOpt = Annotated[bool, typer.Option(help="Query as an AI agent (MCP channel)
 def init(
     directory: Annotated[Path, typer.Argument(help="Where to create the project.")] = Path("."),
     force: Annotated[bool, typer.Option(help="Overwrite existing files.")] = False,
+    demo: Annotated[
+        str, typer.Option(help="Example to start on: ecommerce (default) or tpch.")
+    ] = "ecommerce",
 ) -> None:
-    """Creates a starter project with the e-commerce example model and a local DuckDB source."""
+    """Creates a starter project with an example model (e-commerce or TPC-H) and a local DuckDB
+    source."""
     from cosmos_semantic.starter import write_starter
 
     try:
-        written = write_starter(directory, force=force)
+        written = write_starter(directory, force=force, demo=demo)
     except errors.CosmosError as exc:
         _fail(exc)
     for path in written:
         typer.echo(f"  created {path}")
     where = "" if directory == Path(".") else f"cd {directory} && "
     typer.secho("next steps:", bold=True)
+    if demo == "tpch":
+        typer.echo(f"  {where}cosmos demo-data --demo tpch   # TPC-H data into data/tpch.duckdb")
+        typer.echo("  cosmos query revenue --by region.name --evidence")
+        typer.echo("  cosmos explain metric:promo_revenue_share")
+        return
     typer.echo(f"  {where}cosmos demo-data            # synthetic data into data/ecommerce.duckdb")
     typer.echo("  cosmos query revenue --by orders.status --evidence")
     typer.echo("  cosmos explain rule:active_customer")
@@ -1027,10 +1036,33 @@ def demo_data_cmd(
     locale: Annotated[
         str, typer.Option(help="en_US (default) or pt_BR (Brazilian data with CPF).")
     ] = "en_US",
+    demo: Annotated[
+        str,
+        typer.Option(
+            help="ecommerce (default, synthetic data) or tpch (DuckDB's TPC-H generator; "
+            "a duckdb data source only)."
+        ),
+    ] = "ecommerce",
+    scale_factor: Annotated[
+        float, typer.Option(help="TPC-H scale factor (--demo tpch); 0.01 is 60,000 lines.")
+    ] = 0.01,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="--demo tpch: drop tables of a TPC-H name (orders, customer, ...) that an "
+            "earlier `demo-data --demo tpch` did not make.",
+        ),
+    ] = False,
 ) -> None:
-    """Generates the synthetic e-commerce data and loads it into a data source."""
-    from cosmos_semantic import demo_data
+    """Generates the demo data (e-commerce or TPC-H) and loads it into a data source."""
+    from cosmos_semantic import demo_data, demos
 
+    if demo not in demos.DEMOS:
+        _fail(errors.ModelError(f"unknown demo `{demo}`; choose one of: {', '.join(demos.DEMOS)}"))
+    if demo == "tpch":
+        _load_tpch(target, connections, scale_factor, force=force)
+        return
     tables = demo_data.generate(
         customers,
         seed=seed,
@@ -1054,6 +1086,34 @@ def demo_data_cmd(
         connector.close()
     counts = ", ".join(f"{n}={t.num_rows}" for n, t in tables.items())
     typer.secho(f"data loaded into `{target}`: {counts}", fg=typer.colors.GREEN)
+
+
+def _load_tpch(target: str, connections: Path, scale_factor: float, *, force: bool) -> None:
+    from cosmos_semantic import demos
+
+    if target.startswith("parquet:"):
+        _fail(errors.ModelError("--demo tpch loads into a duckdb data source, not parquet"))
+    try:
+        config = load_connections(connections).data_sources[target]
+    except KeyError:
+        _fail(errors.ModelError(f"data source `{target}` is not in {connections}"))
+    if config.type != "duckdb":
+        _fail(
+            errors.ModelError(
+                f"--demo tpch needs a duckdb data source; `{target}` is {config.type}"
+            )
+        )
+    if config.path:
+        Path(config.path).parent.mkdir(parents=True, exist_ok=True)
+    connector = connect(config)
+    try:
+        counts = demos.load_tpch(connector, scale_factor, force=force)
+    except errors.CosmosError as exc:
+        _fail(exc)
+    finally:
+        connector.close()
+    summary = ", ".join(f"{n}={c}" for n, c in counts.items())
+    typer.secho(f"TPC-H data loaded into `{target}`: {summary}", fg=typer.colors.GREEN)
 
 
 @app.command()
