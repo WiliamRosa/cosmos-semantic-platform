@@ -571,10 +571,9 @@ alerts:
   with column names (`email = 'ana@example.com'`), reads its column on the model of a measure
   under that metric. In `cosmos check` such a filter is read in the data source's dialect as
   the planner reads it; in `cosmos validate`, one with backticks or brackets counts every
-  identifier in it. A business
-  rule input bound to a column or SQL expression instead of a dimension, such as
-  `bind: {address: "lower(email)"}`, has no `sensitivity` of its own: an alert that uses the
-  rule is refused when that binding reads the column of a dimension with a `sensitivity`.
+  identifier in it. A business rule input bound to a column or SQL expression instead of a
+  dimension, such as `bind: {address: "lower(email)"}`, has no `sensitivity` of its own: an
+  alert that uses the rule is refused when that binding reads the column of a dimension with a `sensitivity`.
   Bindings to other columns, such as `amount` in `{orders.order_net_value} > 3000`, are fine.
 - **Not yet supported** (`cosmos validate` says so): cumulative metrics and metrics that read
   an earlier period (offsets), which `fill_periods` does not take; hour, quarter and year
