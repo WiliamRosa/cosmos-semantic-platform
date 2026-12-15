@@ -92,8 +92,11 @@ whose row filters need a user attribute (`$user.region`) is `skipped`
 (`reason: row_filters_need_user`), since its latest day differs per user; a personal or
 sensitive time dimension is `skipped` (`reason: sensitive`); a model the planner refuses for
 another reason, such as a row filter on an undeclared `$user` field, is an `error`
-(`reason: model_error`); and a model on another data source than the check's is `skipped`. The run
-keeps the day, the age, `max_age` and the status, never a value, the SQL or a database message.
+(`reason: model_error`); and a model on another data source than the check's is `skipped`.
+On the console's Checks page, an older record of a model now skipped for its row filters keeps
+the status it measured, with the day and the age withheld ([Data freshness on the Checks
+page](console.md#data-freshness-on-the-checks-page)). The run keeps the day, the age, `max_age`
+and the status, never a value, the SQL or a database message.
 An error's full message is printed in the terminal only; a `--github` annotation carries the
 error type, since annotations are public on a public repository.
 

@@ -268,6 +268,240 @@ def test_an_ambiguous_or_rule_filter_cannot_bypass_the_personal_data_check(duckd
     assert alert_issues(graph) == []
 
 
+def test_a_rule_input_bound_to_a_personal_column_is_refused(duckdb_connector):
+    """A rule input bound to a column or SQL expression, not a dimension, gets no
+    `sensitivity`: the alert is refused when that binding reads the column of a dimension
+    that has one, and accepted otherwise."""
+    from cosmos_semantic.spec import BusinessRule, Dimension
+
+    project = load_project(EXAMPLE)
+    for model in project.semantic_models:
+        if model.name == "customers":
+            model.dimensions.append(
+                Dimension.model_validate(
+                    {
+                        "name": "phone",
+                        "type": "categorical",
+                        "expr": "phone_number",
+                        "sensitivity": "personal",
+                    }
+                )
+            )
+
+    def rule(name: str, target: str) -> BusinessRule:
+        return BusinessRule.model_validate(
+            {
+                "name": name,
+                "kind": "predicate",
+                "owner": "sales",
+                "effective_from": "2026-01-01",
+                "inputs": {"value": "categorical"},
+                "logic": "{value} IS NOT NULL",
+                "applies_to": [{"model": "customers", "bind": {"value": target}}],
+            }
+        )
+
+    rules = [
+        # An expression over the personal `customers.email`.
+        rule("corporate_email", "lower(email)"),
+        # The bare column behind the personal `customers.phone`, not its dimension name.
+        rule("has_phone", "phone_number"),
+        # An expression over a column that is not personal.
+        rule("upper_state", "upper(state)"),
+    ]
+    alerts = [
+        _alert(name="by_rule", filters=["{rule.corporate_email}"]),
+        _alert(name="by_model_rule", filters=["{customers.corporate_email}"]),
+        _alert(name="by_bare_column", filters=["{rule.has_phone}"]),
+        # The documented example: `order_net_value` binds `amount` and `discount` to columns.
+        _alert(name="net_value", filters=["{orders.order_net_value} > 3000"]),
+        _alert(name="state", filters=["{rule.upper_state}"]),
+    ]
+    project = project.model_copy(
+        update={"business_rules": [*project.business_rules, *rules], "alerts": alerts}
+    )
+    graph = compile_project(project)
+    issues = {i.location: i.message for i in alert_issues(graph)}
+    assert set(issues) == {"alerts.by_rule", "alerts.by_model_rule", "alerts.by_bare_column"}
+    assert all("personal or sensitive data" in m for m in issues.values())
+    assert "`customers.corporate_email`" in issues["alerts.by_rule"]
+    assert "`lower(email)`" in issues["alerts.by_rule"]
+    assert "`customers.email`" in issues["alerts.by_model_rule"]
+    assert "`customers.phone`" in issues["alerts.by_bare_column"]
+    values: dict = {}
+    refused = graph.project.model_copy(update={"alerts": alerts[:3]})
+    entries = check_alerts(compile_project(refused), duckdb_connector, values=values)
+    assert {(e["status"], e.get("reason")) for e in entries} == {("error", "model_error")}
+    assert values == {}
+
+
+def test_a_metric_that_reads_personal_data_is_refused(duckdb_connector):
+    """The watched metric is checked too: a measure that aggregates a personal column, through
+    any metric that uses it, or a metric whose own filter reads personal data, is refused."""
+    from cosmos_semantic.spec import Measure, SimpleMetric
+
+    project = load_project(EXAMPLE)
+    for model in project.semantic_models:
+        if model.name == "customers":
+            model.measures.append(
+                Measure.model_validate({"name": "emails", "agg": "count_distinct", "expr": "email"})
+            )
+    metrics = [
+        SimpleMetric.model_validate({"name": "email_count", "type": "simple", "measure": "emails"}),
+        SimpleMetric.model_validate(
+            {
+                "name": "revenue_of_one",
+                "type": "simple",
+                "measure": "revenue",
+                "filter": "{customers.email} = 'ana@example.com'",
+            }
+        ),
+    ]
+    alerts = [
+        _alert(name="on_measure", metric="emails", time_dimension="customers.created_at"),
+        _alert(name="on_metric", metric="email_count", time_dimension="customers.created_at"),
+        _alert(name="on_metric_filter", metric="revenue_of_one"),
+    ]
+    project = project.model_copy(update={"metrics": [*project.metrics, *metrics], "alerts": alerts})
+    graph = compile_project(project)
+    issues = {i.location: i.message for i in alert_issues(graph)}
+    assert set(issues) == {f"alerts.{a.name}" for a in alerts}
+    assert all("personal or sensitive data" in m for m in issues.values())
+    assert all("`customers.email`" in m for m in issues.values())
+    values: dict = {}
+    entries = check_alerts(graph, duckdb_connector, values=values)
+    assert {(e["status"], e.get("reason")) for e in entries} == {("error", "model_error")}
+    assert values == {}
+    # Measures on other columns of the same model, and the example's alerts, are fine.
+    fine = [
+        _alert(name="customers", metric="customer_count", time_dimension="customers.created_at"),
+        _alert(name="records", metric="customer_records", time_dimension="customers.created_at"),
+        _alert(name="net", metric="net_revenue", filters=[COMPLETED]),
+        _alert(name="buyers", metric="buyers"),
+    ]
+    graph = compile_project(project.model_copy(update={"alerts": fine}))
+    assert alert_issues(graph) == []
+    assert alert_issues(compile_project(load_project(EXAMPLE))) == []
+
+
+def _with_raw_filter_metrics(filters: dict[str, str]):
+    """The example model with one simple metric per entry of ``filters`` on the customers'
+    `customer_records` measure, filtered by the raw SQL given, and a derived metric over each
+    (`<name>_derived`)."""
+    from cosmos_semantic.spec import DerivedMetric, SimpleMetric
+
+    project = load_project(EXAMPLE)
+    metrics = []
+    for name, sql in filters.items():
+        metrics.append(
+            SimpleMetric.model_validate(
+                {"name": name, "type": "simple", "measure": "customer_records", "filter": sql}
+            )
+        )
+        metrics.append(
+            DerivedMetric.model_validate(
+                {"name": f"{name}_derived", "type": "derived", "expr": "{" + name + "} * 2"}
+            )
+        )
+    return project.model_copy(update={"metrics": [*project.metrics, *metrics]})
+
+
+def _on_customers(name: str, metric: str) -> Alert:
+    return _alert(name=name, metric=metric, time_dimension="customers.created_at")
+
+
+def test_a_metric_filter_on_a_personal_column_by_name_is_refused(duckdb_connector):
+    """A metric filter written with column names, not `{member}` references, is read as SQL:
+    it is refused when it reads the column of a dimension with a `sensitivity` on the model of
+    a measure the metric aggregates, directly or through a derived metric that uses it."""
+    project = _with_raw_filter_metrics(
+        {
+            "of_one": "email = 'ana@example.com'",
+            "with_tax_id": "tax_id IS NOT NULL AND {segment} = 'SMB'",
+            "mixed_case": "UPPER(Health_Plan) LIKE 'GOLD%'",
+        }
+    )
+    alerts = [
+        _on_customers("raw_email", "of_one"),
+        _on_customers("raw_tax_id", "with_tax_id"),
+        _on_customers("raw_health_plan", "mixed_case"),
+        _on_customers("nested_email", "of_one_derived"),
+        _on_customers("nested_tax_id", "with_tax_id_derived"),
+    ]
+    graph = compile_project(project.model_copy(update={"alerts": alerts}))
+    issues = {i.location: i.message for i in alert_issues(graph)}
+    assert set(issues) == {f"alerts.{a.name}" for a in alerts}
+    assert all("personal or sensitive data" in m for m in issues.values())
+    assert "`customers.email`" in issues["alerts.raw_email"]
+    assert "`customers.email`" in issues["alerts.nested_email"]
+    assert "`customers.tax_id`" in issues["alerts.raw_tax_id"]
+    assert "`customers.tax_id`" in issues["alerts.nested_tax_id"]
+    assert "`customers.health_plan`" in issues["alerts.raw_health_plan"]
+    values: dict = {}
+    entries = check_alerts(graph, duckdb_connector, values=values)
+    assert {(e["status"], e.get("reason")) for e in entries} == {("error", "model_error")}
+    assert values == {}
+
+
+def test_a_metric_filter_on_other_columns_by_name_is_accepted(duckdb_connector):
+    """A raw filter on a column with no `sensitivity`, a string that only mentions a personal
+    column, or a `{member}` reference named like one on another model, is fine."""
+    project = _with_raw_filter_metrics(
+        {"smb": "segment = 'SMB'", "says_email": "{region} <> 'email' AND state IS NOT NULL"}
+    )
+    alerts = [
+        _on_customers("smb", "smb"),
+        _on_customers("smb_derived", "smb_derived"),
+        _on_customers("says_email", "says_email"),
+    ]
+    graph = compile_project(project.model_copy(update={"alerts": alerts}))
+    assert alert_issues(graph) == []
+    # The customers model's row filter needs a user, so `cosmos check` skips them; it does
+    # not refuse them.
+    entries = check_alerts(graph, duckdb_connector, as_of=_as_of(duckdb_connector))
+    assert {(e["status"], e.get("reason")) for e in entries} == {
+        ("skipped", "row_filters_need_user")
+    }
+
+
+def test_a_quoted_personal_column_in_a_metric_filter_is_refused_in_any_dialect():
+    """A quoted identifier is read as the planner reads it: standard SQL double quotes always,
+    and a MySQL backtick or a T-SQL bracket in the data source's dialect. Without a dialect
+    (`cosmos validate`), such quoting fails closed; a non-personal quoted column is fine."""
+    from cosmos_semantic.alerts import _shape_problem
+
+    project = _with_raw_filter_metrics(
+        {
+            "double_quoted": "\"email\" = 'ana@example.com'",
+            "backticks": "`tax_id` IS NOT NULL",
+            "brackets": "[health_plan] = 'gold'",
+            "quoted_fine": "\"segment\" = 'SMB'",
+            "backticks_fine": "`segment` = 'SMB'",
+            "brackets_fine": "[segment] = 'SMB'",
+        }
+    )
+    graph = compile_project(project)
+    expected = {
+        "double_quoted": "`customers.email`",
+        "backticks": "`customers.tax_id`",
+        "brackets": "`customers.health_plan`",
+    }
+    for dialect in (None, "duckdb", "postgres", "mysql", "tsql"):
+        for metric, label in expected.items():
+            for name in (metric, f"{metric}_derived"):
+                if dialect in ("duckdb", "postgres") and metric != "double_quoted":
+                    continue  # those dialects do not quote that way; the planner refuses it
+                problem = _shape_problem(graph, _on_customers(name, name), dialect)
+                assert problem and label in problem, (dialect, name, problem)
+    for dialect, metric in [
+        (None, "quoted_fine"),
+        ("postgres", "quoted_fine"),
+        ("mysql", "backticks_fine"),
+        ("tsql", "brackets_fine"),
+    ]:
+        assert _shape_problem(graph, _on_customers(metric, metric), dialect) is None
+
+
 def test_drafts_refuse_an_alert_on_personal_data():
     import yaml
 
