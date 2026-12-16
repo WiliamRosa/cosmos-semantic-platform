@@ -1033,6 +1033,15 @@ def test_cli_validate_reads_alerts_in_the_dialect_of_connections(project, monkey
     result = runner.invoke(app, ["validate", "-m", "semantic", "-c", "missing.yml"])
     assert result.exit_code != 0
     assert "missing.yml" in result.output
+    # A malformed file: the error names the line, never its text (it can hold a password).
+    (project / "broken.yml").write_text(
+        'data_sources:\n  shop:\n    type: mysql\n    password: "SuperSecret123\n',
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["validate", "-m", "semantic", "-c", "broken.yml"])
+    assert result.exit_code != 0
+    assert "not valid YAML" in result.output
+    assert "SuperSecret123" not in result.output
 
 
 # -- the email ---------------------------------------------------------------------------------

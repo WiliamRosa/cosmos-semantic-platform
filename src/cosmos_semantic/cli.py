@@ -256,8 +256,20 @@ def _source_dialects(path: Path) -> dict[str | None, str]:
 
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as exc:
-        raise typer.BadParameter(f"cannot read {path}: {exc}", param_hint="--connections") from exc
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise typer.BadParameter(
+            f"cannot read {path}: {reason}", param_hint="--connections"
+        ) from None
+    except yaml.YAMLError as exc:
+        # Never the YAML error's text: it quotes the line, which can hold a password.
+        reason = "not valid YAML"
+        mark = getattr(exc, "problem_mark", None)
+        if mark is not None:
+            reason += f" (line {mark.line + 1}, column {mark.column + 1})"
+        raise typer.BadParameter(
+            f"cannot read {path}: {reason}", param_hint="--connections"
+        ) from None
     sources = raw.get("data_sources") if isinstance(raw, dict) else None
     if not isinstance(sources, dict) or not sources:
         raise typer.BadParameter(f"{path} names no data_sources", param_hint="--connections")
