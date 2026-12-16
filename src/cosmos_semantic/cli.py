@@ -256,8 +256,8 @@ def _source_dialects(path: Path) -> dict[str | None, str]:
 
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except OSError as exc:
-        reason = exc.strerror or type(exc).__name__
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = getattr(exc, "strerror", None) or type(exc).__name__
         raise typer.BadParameter(
             f"cannot read {path}: {reason}", param_hint="--connections"
         ) from None
