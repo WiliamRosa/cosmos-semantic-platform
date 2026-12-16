@@ -502,6 +502,53 @@ def test_a_quoted_personal_column_in_a_metric_filter_is_refused_in_any_dialect()
         assert _shape_problem(graph, _on_customers(metric, metric), dialect) is None
 
 
+def test_validate_reads_an_alert_in_the_dialect_of_its_data_source():
+    """With the data sources' dialects (`cosmos validate --connections`), an alert is read and
+    planned in the dialect of the source its metric lives on, so a MySQL backtick or a T-SQL
+    bracket on a column with no `sensitivity` is accepted, and one on a personal column is
+    still refused. A source the mapping does not name keeps the fail-closed reading."""
+    project = _with_raw_filter_metrics(
+        {
+            "backticks": "`tax_id` IS NOT NULL",
+            "brackets": "[health_plan] = 'gold'",
+            "backticks_fine": "`segment` = 'SMB'",
+            "brackets_fine": "[segment] = 'SMB'",
+        }
+    )
+
+    def issues(metric: str, dialects) -> list[str]:
+        alert = _on_customers(metric, metric)
+        graph = compile_project(project.model_copy(update={"alerts": [alert]}))
+        return [i.message for i in alert_issues(graph, dialects)]
+
+    # Without the dialect, a backtick does not parse, so the alert cannot be checked.
+    assert issues("backticks_fine", None)
+    assert issues("backticks_fine", {"elsewhere": "mysql"})  # not the metric's source
+    for metric, dialect in [("backticks_fine", "mysql"), ("brackets_fine", "tsql")]:
+        assert issues(metric, {None: dialect}) == [], metric
+        assert issues(f"{metric}_derived", {None: dialect}) == [], metric
+    for metric, dialect, label in [
+        ("backticks", "mysql", "`customers.tax_id`"),
+        ("brackets", "tsql", "`customers.health_plan`"),
+    ]:
+        for name in (metric, f"{metric}_derived"):
+            [message] = issues(name, {None: dialect})
+            assert label in message, (name, message)
+    # A model that names its data source is read in that source's dialect.
+    named = project.model_copy(
+        update={
+            "semantic_models": [
+                m.model_copy(update={"data_source": "crm"}) if m.name == "customers" else m
+                for m in project.semantic_models
+            ]
+        }
+    )
+    alert = _on_customers("fine", "backticks_fine")
+    graph = compile_project(named.model_copy(update={"alerts": [alert]}))
+    assert alert_issues(graph, {"crm": "mysql", None: "duckdb"}) == []
+    assert alert_issues(graph, {None: "mysql"})
+
+
 def test_drafts_refuse_an_alert_on_personal_data():
     import yaml
 
@@ -959,6 +1006,33 @@ def test_cli_validate_reports_a_broken_alert(project):
     result = runner.invoke(app, ["validate", "-m", "semantic"])
     assert result.exit_code == 1
     assert "alerts.no_orders" in result.output and "unknown metric" in result.output
+
+
+def test_cli_validate_reads_alerts_in_the_dialect_of_connections(project, monkeypatch):
+    """`cosmos validate --connections` reads only each source's `type`: an unset environment
+    variable in the file is not an error, and a backtick filter on a MySQL source passes."""
+    (project / "semantic" / "alerts.yml").write_text(
+        "version: 1\nmetrics:\n"
+        "  - name: smb_customers\n    type: simple\n    measure: customer_records\n"
+        "    filter: \"`segment` = 'SMB'\"\n"
+        "alerts:\n"
+        "  - name: no_smb\n    metric: smb_customers\n    time_dimension: customers.created_at\n"
+        "    below: 1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("COSMOS_TEST_UNSET_URI", raising=False)
+    (project / "mysql.yml").write_text(
+        "data_sources:\n  shop:\n    type: mysql\n    uri: ${COSMOS_TEST_UNSET_URI}\n",
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["validate", "-m", "semantic"])
+    assert result.exit_code == 1
+    assert "alerts.no_smb" in result.output
+    result = runner.invoke(app, ["validate", "-m", "semantic", "--connections", "mysql.yml"])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(app, ["validate", "-m", "semantic", "-c", "missing.yml"])
+    assert result.exit_code != 0
+    assert "missing.yml" in result.output
 
 
 # -- the email ---------------------------------------------------------------------------------
