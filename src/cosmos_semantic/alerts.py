@@ -156,16 +156,25 @@ def consecutive_met(values: Sequence[Any], condition: str, threshold: float) -> 
 # -- validation --------------------------------------------------------------------------------
 
 
-def alert_issues(graph: SemanticGraph) -> list[Issue]:
+def alert_issues(
+    graph: SemanticGraph, dialects: Mapping[str | None, str] | None = None
+) -> list[Issue]:
     """Errors for ``cosmos validate``: a duplicate name, an unknown metric, a time dimension
     that is not one, or a request the planner refuses (such as a cumulative metric, which
     ``fill_periods`` does not take yet). Planned with every declared user attribute set, so a
-    row filter that needs a user is not an error here; ``cosmos check`` skips that alert."""
+    row filter that needs a user is not an error here; ``cosmos check`` skips that alert.
+
+    ``dialects`` maps each data source's name to its dialect, with ``None`` for the default
+    source (``cosmos validate --connections``). An alert whose metric lives on one of them is
+    then read and planned in that dialect, as ``cosmos check`` does, so a MySQL backtick or a
+    T-SQL bracket is not refused. Otherwise its expressions are read as standard SQL, and
+    dialect-specific quoting fails closed (see ``_columns``)."""
     from cosmos_semantic.planner import Planner, Principal
 
     issues: list[Issue] = []
     seen: set[str] = set()
-    planner = Planner(graph, _PLAN_DIALECT)
+    planners = {_PLAN_DIALECT: Planner(graph, _PLAN_DIALECT)}
+    planner = planners[_PLAN_DIALECT]
     anyone = Principal(user={f: "x" for f in graph.project.user_context}, channel="cli")
     today = planner.now().date()
     for alert in graph.project.alerts:
@@ -174,15 +183,45 @@ def alert_issues(graph: SemanticGraph) -> list[Issue]:
             issues.append(Issue("error", where, "duplicate alert name"))
             continue
         seen.add(alert.name)
-        problem = _shape_problem(graph, alert)
+        dialect = _alert_dialect(graph, alert, dialects)
+        problem = _shape_problem(graph, alert, dialect)
         if problem:
             issues.append(Issue("error", where, problem))
             continue
+        if dialect is not None and dialect not in planners:
+            planners[dialect] = Planner(graph, dialect)
         try:
-            planner.plan(alert_request(alert, today), anyone)
+            planners[dialect or _PLAN_DIALECT].plan(alert_request(alert, today), anyone)
         except (CosmosError, ValidationError) as exc:
             issues.append(Issue("error", where, f"cannot be checked: {type(exc).__name__}: {exc}"))
     return issues
+
+
+def _alert_dialect(
+    graph: SemanticGraph, alert: Alert, dialects: Mapping[str | None, str] | None
+) -> str | None:
+    """The dialect of the data source the alert's metric lives on, from ``dialects``, or None
+    when it is not known: no ``dialects``, an unknown metric, measures on more than one data
+    source (the planner refuses that), or a source ``dialects`` does not name."""
+    from cosmos_semantic.compiler import metric_refs, metrics_under
+
+    if not dialects:
+        return None
+    if alert.metric in graph.measure_owner:
+        measures = [alert.metric]
+    elif alert.metric in graph.metrics:
+        measures = [
+            ref
+            for name in metrics_under(graph, alert.metric)
+            for ref in metric_refs(graph.metrics[name])
+            if ref in graph.measure_owner
+        ]
+    else:
+        return None
+    sources = {graph.models[graph.measure_owner[m]].spec.data_source for m in measures}
+    if len(sources) != 1:
+        return None
+    return dialects.get(next(iter(sources)))
 
 
 def _shape_problem(graph: SemanticGraph, alert: Alert, dialect: str | None = None) -> str | None:

@@ -14,6 +14,7 @@ failing rule test shows on the line of the YAML file that caused it.
 | Command | Checks | Exits with 1 when |
 | --- | --- | --- |
 | `cosmos validate -m semantic` | References, entities, join paths, row filters, the glossary and business rules | Any issue is an error (warnings do not fail) |
+| `cosmos validate -m semantic -c connections.yml` | The same, with each threshold alert read in the SQL dialect of its data source. Only each source's `type` is read, so no credentials are needed | Any issue is an error |
 | `cosmos check -m semantic` | The business rules' tests, on DuckDB, and the verified questions, planned as an agent asks them, without touching a data source | A rule test fails, a verified question cannot be asked, or the model is invalid |
 | `cosmos check -m semantic -c connections.yml --run-questions` | Also runs the verified questions on the data source and compares their `expect` rows | A verified question fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --cases reconciliations.yml` | Also the reconciliation cases against the legacy reports | A case fails or cannot run |
