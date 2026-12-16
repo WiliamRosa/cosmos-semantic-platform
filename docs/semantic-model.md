@@ -570,8 +570,10 @@ alerts:
   `email`, or when the filter of one of those metrics references such a dimension or, written
   with column names (`email = 'ana@example.com'`), reads its column on the model of a measure
   under that metric. In `cosmos check` such a filter is read in the data source's dialect as
-  the planner reads it; in `cosmos validate`, one with backticks or brackets counts every
-  identifier in it. A business rule input bound to a column or SQL expression instead of a
+  the planner reads it. `cosmos validate --connections connections.yml` does the same with
+  the dialect of the source the alert's metric lives on (it reads only each source's `type`,
+  so it needs no credentials); without `--connections`, a filter with backticks or brackets
+  counts every identifier in it, and one that standard SQL cannot parse cannot be checked. A business rule input bound to a column or SQL expression instead of a
   dimension, such as `bind: {address: "lower(email)"}`, has no `sensitivity` of its own: an
   alert that uses the rule is refused when that binding reads the column of a dimension with a `sensitivity`.
   Bindings to other columns, such as `amount` in `{orders.order_net_value} > 3000`, are fine.

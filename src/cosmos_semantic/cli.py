@@ -244,6 +244,46 @@ def _issue_dicts(issues, model: Path) -> list[dict]:
     return out
 
 
+def _source_dialects(path: Path) -> dict[str | None, str]:
+    """Each data source's SQL dialect from a connections file, by name, and under ``None``
+    the default source's (``default:``, or the only source), which answers a model without
+    ``data_source`` as ``cosmos check`` does. Only ``type`` is read: no environment variable
+    is expanded and nothing is opened, so ``cosmos validate`` works without credentials. A
+    source of an unknown type is left out, and its alerts are read as standard SQL."""
+    import yaml
+
+    from cosmos_semantic.connectors import DIALECTS
+
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = getattr(exc, "strerror", None) or type(exc).__name__
+        raise typer.BadParameter(
+            f"cannot read {path}: {reason}", param_hint="--connections"
+        ) from None
+    except yaml.YAMLError as exc:
+        # Never the YAML error's text: it quotes the line, which can hold a password.
+        reason = "not valid YAML"
+        mark = getattr(exc, "problem_mark", None)
+        if mark is not None:
+            reason += f" (line {mark.line + 1}, column {mark.column + 1})"
+        raise typer.BadParameter(
+            f"cannot read {path}: {reason}", param_hint="--connections"
+        ) from None
+    sources = raw.get("data_sources") if isinstance(raw, dict) else None
+    if not isinstance(sources, dict) or not sources:
+        raise typer.BadParameter(f"{path} names no data_sources", param_hint="--connections")
+    out: dict[str | None, str] = {
+        str(name): DIALECTS[config["type"]]
+        for name, config in sources.items()
+        if isinstance(config, dict) and config.get("type") in DIALECTS
+    }
+    default = raw.get("default") or (next(iter(sources)) if len(sources) == 1 else None)
+    if default is not None and str(default) in out:
+        out[None] = out[str(default)]
+    return out
+
+
 def _load_failure_issues(exc: Exception, model: Path) -> list[dict]:
     """The issues behind a model that does not load or compile: a file that cannot be read,
     the model's validation errors, or the error itself."""
@@ -298,9 +338,20 @@ def validate(
         ),
     ] = False,
     github: GithubOpt = False,
+    connections: Annotated[
+        Path | None,
+        typer.Option(
+            "--connections",
+            "-c",
+            help="connections.yml file. Only each data source's `type` is read (nothing is "
+            "opened, no environment variable is needed), so an alert's filters are read in "
+            "the SQL dialect of the source its metric lives on, as `cosmos check` reads them.",
+        ),
+    ] = None,
 ) -> None:
     """Validates the model: references, entities, join paths and row filters."""
     _exclusive(as_json, github)
+    dialects = _source_dialects(connections) if connections is not None else None
     try:
         graph = compile_project(load_project(model), strict=False)
     except errors.CosmosError as exc:
@@ -322,7 +373,7 @@ def validate(
     # (DEC-110); planned only on a valid model.
     if not any(i.severity == "error" for i in graph.issues):
         graph.issues.extend(verified_question_issues(graph))
-        graph.issues.extend(alert_issues(graph))
+        graph.issues.extend(alert_issues(graph, dialects))
     ok = not any(i.severity == "error" for i in graph.issues)
     if as_json:
         report = {
