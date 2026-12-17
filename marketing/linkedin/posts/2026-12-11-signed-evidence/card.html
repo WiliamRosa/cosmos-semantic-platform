@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Cosmos Semantic · signed evidence</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b1220;--bg2:#0f1a2e;--ink:#f8fafc;--muted:#94a3b8;--sky:#38bdf8;--green:#4ade80;--amber:#fbbf24}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#222;font-family:Inter,system-ui,sans-serif;color:var(--ink)}
+#card{width:1080px;height:1350px;position:relative;overflow:hidden;padding:96px 88px;display:flex;flex-direction:column;
+ background:radial-gradient(900px 600px at 110% -10%,rgba(56,189,248,.18),transparent 60%),linear-gradient(180deg,var(--bg),var(--bg2))}
+.kicker{font-size:22px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--sky)}
+h1{margin-top:20px;font-size:64px;line-height:1.06;font-weight:800;letter-spacing:-.03em}
+h1 b{color:var(--sky)}
+pre{margin-top:44px;border:1px solid rgba(56,189,248,.45);background:rgba(56,189,248,.08);border-radius:20px;padding:30px 36px;font:500 26px/1.5 "JetBrains Mono",monospace;color:#e2e8f0;white-space:pre-wrap}
+pre i{font-style:normal;color:var(--sky)}
+pre.ok{border-color:rgba(74,222,128,.45);background:rgba(74,222,128,.08)}
+pre.ok i{color:var(--green)}
+ul{margin-top:40px;list-style:none;display:flex;flex-direction:column;gap:14px}
+li{color:#e2e8f0;font-size:28px;line-height:1.35}
+li::before{content:"✓  ";color:var(--green);font-weight:800}
+.footer{position:absolute;left:88px;right:88px;bottom:56px;display:flex;justify-content:space-between;font-size:22px;color:var(--muted)}
+</style></head><body>
+<div id="card">
+<div class="kicker">Why it matters · signed evidence</div>
+<h1>A number your auditor can <b>verify offline</b>.</h1>
+<pre><i>$</i> cosmos verify answer.json \
+    --public-key key.pub</pre>
+<pre class="ok"><i>exit 0</i>  signature valid, rows match
+<i>exit 1</i>  changed, or not signed
+<i>exit 3</i>  signature valid, rows not verified</pre>
+<ul>
+<li>Ed25519 over the whole evidence envelope</li>
+<li>The row hash is signed: change a value, it fails</li>
+<li>No database, no server access needed</li>
+</ul>
+<div class="footer"><span>Open source · Apache 2.0</span><span>github.com/WiliamRosa/cosmos-semantic-platform</span></div>
+</div></body></html>
