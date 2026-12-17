@@ -593,7 +593,8 @@ alerts:
   under that metric. In `cosmos check` such a filter is read in the data source's dialect as
   the planner reads it. `cosmos validate --connections connections.yml` does the same with
   the dialect of the source the alert's metric lives on (it reads only each source's `type`,
-  so it needs no credentials); without `--connections`, a filter with backticks or brackets
+  so it needs no credentials, and refuses a source without a known `type`, as `cosmos check`
+  does, or a `default:` that names no source); without `--connections`, a filter with backticks or brackets
   counts every identifier in it, and one that standard SQL cannot parse cannot be checked. A business rule input bound to a column or SQL expression instead of a
   dimension, such as `bind: {address: "lower(email)"}`, has no `sensitivity` of its own: an
   alert that uses the rule is refused when that binding reads the column of a dimension with a `sensitivity`.
