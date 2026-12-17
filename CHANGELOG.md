@@ -7,6 +7,15 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Changed
+
+- `cosmos validate --connections` refuses a connections file with a data source of no known
+  `type` (as `cosmos check` does), or a `default:` that names no data source, with an error
+  naming the source, never the value written. Before, such a source was skipped and its
+  alerts were read as standard SQL without a word. Tests now also cover an explicit `default:`
+  and an alert whose metric spans two data sources (read as standard SQL, fail closed), from
+  the semantic review of #245.
+
 ### Added
 
 - Start without a database on either bundled demo, with a five-step guided tour (DEC-111, first

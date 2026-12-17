@@ -249,7 +249,8 @@ def _source_dialects(path: Path) -> dict[str | None, str]:
     the default source's (``default:``, or the only source), which answers a model without
     ``data_source`` as ``cosmos check`` does. Only ``type`` is read: no environment variable
     is expanded and nothing is opened, so ``cosmos validate`` works without credentials. A
-    source of an unknown type is left out, and its alerts are read as standard SQL."""
+    source without a known ``type`` (as ``cosmos check`` refuses it), or a ``default:`` that
+    names no source, is refused rather than read as standard SQL without a word."""
     import yaml
 
     from cosmos_semantic.connectors import DIALECTS
@@ -273,13 +274,25 @@ def _source_dialects(path: Path) -> dict[str | None, str]:
     sources = raw.get("data_sources") if isinstance(raw, dict) else None
     if not isinstance(sources, dict) or not sources:
         raise typer.BadParameter(f"{path} names no data_sources", param_hint="--connections")
-    out: dict[str | None, str] = {
-        str(name): DIALECTS[config["type"]]
-        for name, config in sources.items()
-        if isinstance(config, dict) and config.get("type") in DIALECTS
-    }
-    default = raw.get("default") or (next(iter(sources)) if len(sources) == 1 else None)
-    if default is not None and str(default) in out:
+    out: dict[str | None, str] = {}
+    for name, config in sources.items():
+        kind = config.get("type") if isinstance(config, dict) else None
+        if not isinstance(kind, str) or kind not in DIALECTS:
+            # Never the value itself: a misplaced line could hold a secret.
+            raise typer.BadParameter(
+                f"{path}: data source `{name}` has no known `type` (one of: "
+                f"{', '.join(sorted(DIALECTS))})",
+                param_hint="--connections",
+            )
+        out[str(name)] = DIALECTS[kind]
+    default = raw.get("default")
+    if default is not None and str(default) not in out:
+        raise typer.BadParameter(
+            f"{path}: `default` names no data source (sources: {', '.join(map(str, sources))})",
+            param_hint="--connections",
+        )
+    default = default or (next(iter(sources)) if len(sources) == 1 else None)
+    if default is not None:
         out[None] = out[str(default)]
     return out
 
