@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Cosmos Semantic · rate and mix</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0b1220;--bg2:#0f1a2e;--ink:#f8fafc;--muted:#94a3b8;--sky:#38bdf8;--green:#4ade80;--amber:#fbbf24}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#222;font-family:Inter,system-ui,sans-serif;color:var(--ink)}
+#card{width:1080px;height:1350px;position:relative;overflow:hidden;padding:96px 88px;display:flex;flex-direction:column;
+ background:radial-gradient(900px 600px at 110% -10%,rgba(56,189,248,.18),transparent 60%),linear-gradient(180deg,var(--bg),var(--bg2))}
+.kicker{font-size:22px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--sky)}
+h1{margin-top:20px;font-size:62px;line-height:1.06;font-weight:800;letter-spacing:-.03em}
+h1 b{color:var(--sky)}
+.fx{margin-top:44px;display:flex;flex-direction:column;gap:20px}
+.box{border:1px solid rgba(56,189,248,.4);background:rgba(56,189,248,.07);border-radius:20px;padding:26px 34px}
+.box.m{border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.08)}
+.box h2{font-size:34px;font-weight:800}
+.box.r h2{color:var(--sky)}.box.m h2{color:var(--amber)}
+.box p{margin-top:8px;font-size:27px;line-height:1.35;color:#e2e8f0}
+pre{margin-top:30px;border:1px solid rgba(74,222,128,.45);background:rgba(74,222,128,.08);border-radius:20px;padding:26px 34px;font:500 26px/1.5 "JetBrains Mono",monospace;color:#e2e8f0}
+pre i{font-style:normal;color:var(--green)}
+ul{margin-top:34px;list-style:none;display:flex;flex-direction:column;gap:12px}
+li{color:#e2e8f0;font-size:27px;line-height:1.35}
+li::before{content:"✓  ";color:var(--green);font-weight:800}
+.footer{position:absolute;left:88px;right:88px;bottom:56px;display:flex;justify-content:space-between;font-size:22px;color:var(--muted)}
+</style></head><body>
+<div id="card">
+<div class="kicker">Feature in depth · explain_change</div>
+<h1>Why did this ratio change? <b>Rate or mix.</b></h1>
+<div class="fx">
+<div class="box r"><h2>Rate effect</h2><p>Its own ratio moved.</p></div>
+<div class="box m"><h2>Mix effect</h2><p>Its share of the denominator moved.</p></div>
+</div>
+<pre><i>rate + mix = contribution</i>
+<i>sum of contributions = change</i></pre>
+<ul>
+<li>Checked: contributions_sum_to_total</li>
+<li>Period values equal a normal query</li>
+<li>Unsupported metrics refused, with the reason</li>
+</ul>
+<div class="footer"><span>Open source · Apache 2.0</span><span>github.com/WiliamRosa/cosmos-semantic-platform</span></div>
+</div></body></html>
