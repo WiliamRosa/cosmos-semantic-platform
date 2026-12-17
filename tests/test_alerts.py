@@ -549,6 +549,38 @@ def test_validate_reads_an_alert_in_the_dialect_of_its_data_source():
     assert alert_issues(graph, {None: "mysql"})
 
 
+def test_validate_reads_an_alert_on_two_data_sources_as_standard_sql():
+    """An alert whose metric aggregates measures on two data sources has no one dialect, so
+    `cosmos validate --connections` reads it as standard SQL (fail closed), even when both
+    sources are of the dialect its filter is written in."""
+    from cosmos_semantic.alerts import _alert_dialect
+    from cosmos_semantic.spec import DerivedMetric
+
+    project = _with_raw_filter_metrics({"backticks_fine": "`segment` = 'SMB'"})
+    mixed = DerivedMetric.model_validate(
+        {"name": "mixed", "type": "derived", "expr": "{backticks_fine} + {order_count}"}
+    )
+    project = project.model_copy(
+        update={
+            "metrics": [*project.metrics, mixed],
+            "semantic_models": [
+                m.model_copy(update={"data_source": "crm"}) if m.name == "customers" else m
+                for m in project.semantic_models
+            ],
+        }
+    )
+    alert = _on_customers("mixed", "mixed")
+    graph = compile_project(project.model_copy(update={"alerts": [alert]}))
+    dialects = {"crm": "mysql", None: "mysql"}
+    assert _alert_dialect(graph, alert, dialects) is None
+    assert alert_issues(graph, dialects)
+    # One source only: the same filter is read in that source's dialect.
+    alone = _on_customers("alone", "backticks_fine")
+    graph = compile_project(project.model_copy(update={"alerts": [alone]}))
+    assert _alert_dialect(graph, alone, dialects) == "mysql"
+    assert alert_issues(graph, dialects) == []
+
+
 def test_drafts_refuse_an_alert_on_personal_data():
     import yaml
 
@@ -1042,6 +1074,42 @@ def test_cli_validate_reads_alerts_in_the_dialect_of_connections(project, monkey
     assert result.exit_code != 0
     assert "not valid YAML" in result.output
     assert "SuperSecret123" not in result.output
+
+
+def test_cli_validate_connections_default_and_unknown_type(project):
+    """`cosmos validate --connections` follows an explicit `default:` for a model without
+    `data_source`, and refuses, as `cosmos check` does, a source with no known `type` or a
+    `default:` that names no source, instead of reading the alerts as standard SQL."""
+    (project / "semantic" / "alerts.yml").write_text(
+        "version: 1\nmetrics:\n"
+        "  - name: smb_customers\n    type: simple\n    measure: customer_records\n"
+        "    filter: \"`segment` = 'SMB'\"\n"
+        "alerts:\n"
+        "  - name: no_smb\n    metric: smb_customers\n    time_dimension: customers.created_at\n"
+        "    below: 1\n",
+        encoding="utf-8",
+    )
+
+    def validate(text: str):
+        (project / "conns.yml").write_text(text, encoding="utf-8")
+        return runner.invoke(app, ["validate", "-m", "semantic", "-c", "conns.yml"])
+
+    two = "data_sources:\n  local:\n    type: duckdb\n  shop:\n    type: mysql\n"
+    assert validate(f"default: shop\n{two}").exit_code == 0
+    result = validate(f"default: local\n{two}")
+    assert result.exit_code == 1 and "alerts.no_smb" in result.output
+    # Two sources and no `default:`: the default source is not known, so standard SQL.
+    result = validate(two)
+    assert result.exit_code == 1 and "alerts.no_smb" in result.output
+    result = validate(f"default: shpo\n{two}")
+    assert result.exit_code == 2
+    assert "`default` names no data source" in result.output
+    result = validate("data_sources:\n  shop:\n    type: mysqll\n    password: hunter2\n")
+    assert result.exit_code == 2
+    assert "`shop` has no known `type`" in result.output
+    assert "mysqll" not in result.output and "hunter2" not in result.output
+    result = validate("data_sources:\n  shop:\n    uri: mysql://x\n")
+    assert result.exit_code == 2 and "`shop` has no known `type`" in result.output
 
 
 # -- the email ---------------------------------------------------------------------------------
