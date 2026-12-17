@@ -400,6 +400,14 @@ This release adds threshold alerts on metrics in `cosmos check`, delivered by we
 
 ### Fixed
 
+- `cosmos validate --connections connections.yml` reads each alert in the SQL dialect of the data
+  source its metric lives on (a model's `data_source`, or the default source), as `cosmos check`
+  does. Before, `cosmos validate` always read alert filters as standard SQL, so a valid MySQL
+  backtick filter on a non-personal column was reported as an alert that cannot be checked.
+  Only each source's `type` is read: no environment variable is expanded and nothing is
+  opened. Without `--connections`, nothing changes. A filter on a personal column is still
+  refused in every dialect.
+
 - A threshold alert can no longer read personal or sensitive data through a metric filter
   written with column names (DEC-110, the security review of #237). The check read only the
   `{member}` references of the filters of the alert's metric and of the metrics it uses, so
