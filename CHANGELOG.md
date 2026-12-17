@@ -385,6 +385,13 @@ This release adds threshold alerts on metrics in `cosmos check`, delivered by we
 
 ### Changed
 
+- `cosmos validate --connections` refuses a connections file with a data source of no known
+  `type` (as `cosmos check` does), or a `default:` that names no data source, with an error
+  naming the source, never the value written. Before, such a source was skipped and its
+  alerts were read as standard SQL without a word. Tests now also cover an explicit `default:`
+  and an alert whose metric spans two data sources (read as standard SQL, fail closed), from
+  the semantic review of #245.
+
 - `cosmos import powerbi` lists the row-level security warnings first, before the DAX and
   translation warnings, so the security-relevant ones are not lost among them (DEC-118 review
   notes). When a table has more paths to the role's table than the search follows (20), the
