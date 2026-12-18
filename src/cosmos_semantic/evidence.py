@@ -799,10 +799,12 @@ def _metric_sources(
 ) -> dict[str, set[str] | None]:
     """The aggregation CTEs (lower-cased) each requested metric reads in the compiled SQL
     (DEC-100), following the window and running-total CTEs down to the aggregates they read;
-    None for every metric when the SQL cannot be parsed."""
+    None for every metric when the SQL cannot be parsed, so every metric is listed: the check
+    fails closed, never an empty list."""
     try:
         tree = sqlglot.parse_one(sql, read=dialect)
-    except (ParseError, TokenError):
+    except (ParseError, TokenError, ValueError, RecursionError):
+        # RecursionError: a request filter nested deeper than sqlglot's parser can follow.
         return dict.fromkeys(owners)
     ctes = {cte.alias_or_name.lower(): cte.this for cte in tree.find_all(exp.CTE)}
     aggregates = {name for name in ctes if _cte_model(graph, name) is not None}
