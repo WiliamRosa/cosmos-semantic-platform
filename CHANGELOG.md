@@ -21,6 +21,10 @@ format or the API; such changes are listed under **Changed**.
   alerts were read as standard SQL without a word. Tests now also cover an explicit `default:`
   and an alert whose metric spans two data sources (read as standard SQL, fail closed), from
   the semantic review of #245.
+- Docs: notes from earlier reviews on a whitespace-only `COSMOS_OIDC_AUDIENCE` (#201),
+  `row_filters_partially_applied` with `metric_filters` (#216), subqueries and session
+  functions in rules exported to Cube and dbt (#217), and the full values in verified
+  questions' `--github` annotations (#198).
 
 ### Added
 
