@@ -59,6 +59,15 @@ format or the API; such changes are listed under **Changed**.
   server and the number of recipients only, never an address, the user or the password, and a
   failed delivery is a warning with the SMTP code or the error type that never changes the exit
   code. Standard library only. Alerts still notify and never act.
+- **View as** in the console, for admins (DEC-109, first slice): pick a user from the audit
+  log, or enter claims for the declared `user_context` fields, and a channel (a person, or an
+  AI agent through MCP), then see the row filters and personal-data rules that apply to them and
+  run requests as they would. View as only narrows: the admin's own row filters apply as well,
+  so it never shows more than the admin may see. Every answer's evidence and audit record carry
+  `view_as` (who viewed, as what, and the hash of the derived model) and a caveat; such an
+  answer does not replay, is marked in the Answers view and is counted apart in usage. New
+  endpoints `GET /v1/console/view-as`, `POST /v1/console/view-as/policies` and
+  `POST /v1/console/view-as/query`, admins only. See [View as](docs/console.md#view-as).
 - Threshold alerts on metrics in `cosmos check` (DEC-110, first slice). A model declares
   `alerts` (name, metric, time dimension, `grain` day, week or month, optional `filters`,
   `below` or `above` a number, `for` N consecutive periods, optional owner and description),
