@@ -32,6 +32,11 @@ Both commands take two output formats for CI. The exit codes are the same in eve
   the case in the cases file, a failing verified question at the question, a stale model at
   the time dimension that declares its `freshness` (a warning under `--freshness warn`), and a
   risky data source setting is a warning on `connections.yml`.
+  A failing verified question's annotation carries the full detail, as the terminal does: the
+  values that differ (`got {...}, expected {...}`, when the row counts match) or, for a question that cannot run, the
+  whole error message. Annotations and job logs of a public repository are public, so run
+  `--run-questions --github` only in a job whose logs the people allowed to see those values
+  can read.
 - **`--json`** (`cosmos validate`) prints a report for other tools:
 
   ```json

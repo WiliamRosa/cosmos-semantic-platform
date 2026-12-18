@@ -543,7 +543,8 @@ verified_questions:
 - **The runs log keeps no value.** A run records each question's outcome and a detail without
   values (how many rows, or which columns, differ): the runs log and the console reach every
   signed-in user, and the values were computed under the question's own `user` context. The
-  values that differ appear only in the terminal and the CI annotations of `cosmos check`.
+  values that differ appear only in the terminal and the CI annotations of `cosmos check`, in
+  full: on a public repository, `--github` annotations show them to everyone ([CI](ci.md)).
 
 ## Threshold alerts
 
