@@ -385,6 +385,44 @@ def test_unknown_ctes_and_bridges_count_as_not_restricted(graph):
     assert entry["models_not_restricted"] == ["orders"]
 
 
+@pytest.mark.parametrize("failure", [RecursionError, ValueError])
+def test_sql_the_parser_cannot_follow_lists_every_metric(graph, monkeypatch, failure):
+    applied = [
+        {
+            "model": "customers",
+            "name": "by_region",
+            "filter": "f",
+            "user_fields": {"region": "Northeast"},
+            "applied_in": "orders_agg",
+        },
+    ]
+    leaves = {"revenue": {"revenue"}, "paid_value": {"paid_value"}}
+
+    def parse_one(*args, **kwargs):
+        raise failure("cannot parse")
+
+    monkeypatch.setattr(evidence.sqlglot, "parse_one", parse_one)
+    [entry] = evidence.row_filters_partially_applied(graph, leaves, applied, "SELECT 1", "duckdb")
+    assert entry["metrics_not_restricted"] == ["revenue", "paid_value"]
+
+
+def test_sql_nested_too_deeply_fails_closed(graph):
+    applied = [
+        {
+            "model": "customers",
+            "name": "by_region",
+            "filter": "f",
+            "user_fields": {"region": "Northeast"},
+            "applied_in": "orders_agg",
+        },
+    ]
+    deep = "SELECT " + "(" * 2000 + "1" + ")" * 2000 + " AS revenue"
+    [entry] = evidence.row_filters_partially_applied(
+        graph, {"revenue": {"revenue"}}, applied, deep, "duckdb"
+    )
+    assert entry["metrics_not_restricted"] == ["revenue"]
+
+
 # -- freshness (DEC-91) ----------------------------------------------------------------
 
 
