@@ -451,6 +451,11 @@ class _Writer:
         if isinstance(metric, SimpleMetric):
             return self._expr(metric.measure, _and(metric.filter, condition), stack)
         if isinstance(metric, RatioMetric):
+            if metric.denominator_over is not None:
+                raise _NotExported(
+                    "it is a share of the total (`denominator_over: all`, DEC-79), whose denominator ignores the query's grouping; a metric view "
+                    "measure cannot express it yet"
+                )
             flt = _and(metric.filter, condition)
             num, a = self._expr(metric.numerator, flt, stack)
             den, b = self._expr(metric.denominator, flt, stack)
