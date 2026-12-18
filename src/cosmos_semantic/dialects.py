@@ -22,6 +22,8 @@ source cannot run before the tree is printed in that source's dialect:
   truncates as in PostgreSQL, so SQLGlot's translation stands. Interval literals have no
   ``WEEK`` or ``QUARTER`` and a ``DATE`` takes no hours, so ``date ± INTERVAL`` becomes
   ``DATE_ADD`` and a date that gets hours, minutes or seconds is read as a ``TIMESTAMP`` first.
+  Trino does not compare a timestamp with text, so a date in text compared with a truncated
+  time (a filter on ``__day``, ``__week``, ...) is written as a typed literal (DEC-82).
 - **Date arithmetic:** ``add_days`` and ``shift`` build one ``DATE_ADD`` node that SQLGlot prints
   per dialect; Oracle gets ``+ NUMTODSINTERVAL``/``NUMTOYMINTERVAL`` here.
 - **Period series (DEC-72):** ``digits`` and ``period_series`` build the periods of a
@@ -30,6 +32,8 @@ source cannot run before the tree is printed in that source's dialect:
 """
 
 from __future__ import annotations
+
+import re
 
 import sqlglot
 from sqlglot import exp
@@ -144,7 +148,7 @@ def adapt(tree: exp.Expression, dialect: str) -> exp.Expression:
         from cosmos_semantic.expressions import portable
 
         # date ± INTERVAL -> DateAdd: Trino's interval literals have no WEEK or QUARTER.
-        return portable(tree).transform(_trino)
+        return _trino_period_bounds(portable(tree).transform(_trino))
     if dialect not in _TRUNC_TEMPLATES:
         return tree
     if dialect == "oracle":
@@ -249,6 +253,67 @@ def _trino(node: exp.Expression) -> exp.Expression:
     if to_time:
         node.set("this", exp.Cast(this=node.this, to=exp.DataType.build("TIMESTAMP")))
     return node
+
+
+def _trino_period_bounds(tree: exp.Expression) -> exp.Expression:
+    """A date or date-time in text compared with a truncated time, as a typed literal (DEC-82).
+
+    A filter on a time dimension with a grain, such as ``{orders.ordered_at__day} <=
+    '2026-10-31'``, compares ``DATE_TRUNC('DAY', ts)`` with text. The other sources convert the
+    text; Trino refuses to compare a timestamp with a ``varchar`` (``TYPE_MISMATCH``). The text
+    becomes ``CAST('2026-10-31' AS DATE)`` (what SQLGlot writes for ``DATE '2026-10-31'``), or
+    ``CAST('2026-10-31 12:00:00' AS TIMESTAMP(6))`` when it has a time of day, with a space for
+    the ISO ``T``, which Trino does not read. ``TIMESTAMP(6)``, not ``TIMESTAMP`` (=
+    timestamp(3)), so microseconds are not rounded. Only the operands of ``=``, ``<>``, ``<``,
+    ``<=``, ``>``, ``>=``, ``BETWEEN`` and ``IN`` whose other side is a truncation change; text
+    that is not an ISO date or date-time stays as it is. ``tree`` is changed in place."""
+    for node in list(tree.find_all(*_COMPARISON_TYPES, exp.Between, exp.In)):
+        if isinstance(node, exp.Between | exp.In):
+            if not _is_truncation(node.this):
+                continue
+            bounds = (
+                [node.args.get("low"), node.args.get("high")]
+                if isinstance(node, exp.Between)
+                else list(node.expressions)
+            )
+        elif _is_truncation(node.this):
+            bounds = [node.expression]
+        elif _is_truncation(node.expression):
+            bounds = [node.this]
+        else:
+            continue
+        for bound in bounds:
+            typed = _typed_moment(bound)
+            if typed is not None:
+                bound.replace(typed)
+    return tree
+
+
+_COMPARISON_TYPES = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
+_ISO_MOMENT = re.compile(r"(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?))?")
+
+
+def _is_truncation(value: exp.Expression | None) -> bool:
+    while isinstance(value, exp.Paren):
+        value = value.this
+    return isinstance(value, exp.TimestampTrunc | exp.DateTrunc)
+
+
+def _typed_moment(value: exp.Expression | None) -> exp.Expression | None:
+    """``value`` as a ``DATE`` or ``TIMESTAMP(6)`` when it is text holding an ISO date or
+    date-time, else ``None``."""
+    if not (isinstance(value, exp.Literal) and value.is_string):
+        return None
+    found = _ISO_MOMENT.fullmatch(value.this)
+    if found is None:
+        return None
+    day, time = found.groups()
+    if time is None:
+        return exp.Cast(this=exp.Literal.string(day), to=exp.DataType.build("DATE"))
+    return exp.Cast(
+        this=exp.Literal.string(f"{day} {time}"),
+        to=exp.DataType.build("TIMESTAMP(6)", dialect="trino"),
+    )
 
 
 _TIME_OF_DAY_UNITS = ("HOUR", "MINUTE", "SECOND")
