@@ -9,6 +9,12 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- The check for row filters that reach only part of an answer
+  (`policies.row_filters_partially_applied`) fails closed when the compiled SQL is nested too
+  deeply for the SQL parser (`RecursionError`) or the parser raises `ValueError`: every
+  requested metric is listed, as for SQL that cannot be parsed. Before, such an error escaped
+  from the evidence. Numbers, SQL and `sql_hash` are unchanged. From the security review of
+  #216.
 - `cosmos validate --connections` refuses a connections file with a data source of no known
   `type` (as `cosmos check` does), or a `default:` that names no data source, with an error
   naming the source, never the value written. Before, such a source was skipped and its
