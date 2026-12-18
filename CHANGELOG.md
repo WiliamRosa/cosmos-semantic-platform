@@ -7,24 +7,9 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
-### Changed
+## [0.7.0] - 2026-12-15
 
-- The check for row filters that reach only part of an answer
-  (`policies.row_filters_partially_applied`) fails closed when the compiled SQL is nested too
-  deeply for the SQL parser (`RecursionError`) or the parser raises `ValueError`: every
-  requested metric is listed, as for SQL that cannot be parsed. Before, such an error escaped
-  from the evidence. Numbers, SQL and `sql_hash` are unchanged. From the security review of
-  #216.
-- `cosmos validate --connections` refuses a connections file with a data source of no known
-  `type` (as `cosmos check` does), or a `default:` that names no data source, with an error
-  naming the source, never the value written. Before, such a source was skipped and its
-  alerts were read as standard SQL without a word. Tests now also cover an explicit `default:`
-  and an alert whose metric spans two data sources (read as standard SQL, fail closed), from
-  the semantic review of #245.
-- Docs: notes from earlier reviews on a whitespace-only `COSMOS_OIDC_AUDIENCE` (#201),
-  `row_filters_partially_applied` with `metric_filters` (#216), subqueries and session
-  functions in rules exported to Cube and dbt (#217), and the full values in verified
-  questions' `--github` annotations (#198).
+This release adds threshold alerts on metrics in `cosmos check`, delivered by webhook or email; signed evidence and `cosmos verify`; CSV answers from the REST API for Excel and Power Query; stale data in `cosmos check`; Ready for agents with verified questions; MCP prompts; `cosmos diff` and `cosmos explain-change`; and Power BI dynamic row-level security as row filters. The console gains sign-in through the identity provider, trust badges, "Why this number?", "Why did this change?", Test the connection, a Create my model draft, CSV downloads and a guided tour on either bundled demo. `cosmos check` now evaluates alerts by default (in `warn` mode; `--alerts off` turns them off), console sign-in requires an audience, alerts refuse personal data more thoroughly, and Oracle no longer rejects a request grouped by a time dimension reached through a bridge.
 
 ### Added
 
@@ -399,6 +384,23 @@ format or the API; such changes are listed under **Changed**.
   change; existing `sql_hash` values are unchanged.
 
 ### Changed
+
+- The check for row filters that reach only part of an answer
+  (`policies.row_filters_partially_applied`) fails closed when the compiled SQL is nested too
+  deeply for the SQL parser (`RecursionError`) or the parser raises `ValueError`: every
+  requested metric is listed, as for SQL that cannot be parsed. Before, such an error escaped
+  from the evidence. Numbers, SQL and `sql_hash` are unchanged. From the security review of
+  #216.
+- Docs: notes from earlier reviews on a whitespace-only `COSMOS_OIDC_AUDIENCE` (#201),
+  `row_filters_partially_applied` with `metric_filters` (#216), subqueries and session
+  functions in rules exported to Cube and dbt (#217), and the full values in verified
+  questions' `--github` annotations (#198).
+- `cosmos validate --connections` refuses a connections file with a data source of no known
+  `type` (as `cosmos check` does), or a `default:` that names no data source, with an error
+  naming the source, never the value written. Before, such a source was skipped and its
+  alerts were read as standard SQL without a word. Tests now also cover an explicit `default:`
+  and an alert whose metric spans two data sources (read as standard SQL, fail closed), from
+  the semantic review of #245.
 
 - `cosmos import powerbi` lists the row-level security warnings first, before the DAX and
   translation warnings, so the security-relevant ones are not lost among them (DEC-118 review
@@ -1612,7 +1614,8 @@ and on the lowest dependency versions this release allows.
   `GET /v1/glossary`.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
-[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.3.0...v0.4.0
