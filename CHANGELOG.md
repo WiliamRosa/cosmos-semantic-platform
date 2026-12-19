@@ -391,6 +391,10 @@ This release adds threshold alerts on metrics in `cosmos check`, delivered by we
   requested metric is listed, as for SQL that cannot be parsed. Before, such an error escaped
   from the evidence. Numbers, SQL and `sql_hash` are unchanged. From the security review of
   #216.
+- The same check follows the CTEs behind each metric with an iterative walk instead of a
+  recursive one, so a chain of CTEs of any length cannot exhaust the stack, and a CTE read by
+  several others is followed once. Numbers, SQL and `sql_hash` are unchanged. From the
+  security review of #251.
 - Docs: notes from earlier reviews on a whitespace-only `COSMOS_OIDC_AUDIENCE` (#201),
   `row_filters_partially_applied` with `metric_filters` (#216), subqueries and session
   functions in rules exported to Cube and dbt (#217), and the full values in verified

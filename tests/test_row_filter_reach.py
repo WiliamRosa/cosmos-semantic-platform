@@ -423,6 +423,53 @@ def test_sql_nested_too_deeply_fails_closed(graph):
     assert entry["metrics_not_restricted"] == ["revenue"]
 
 
+def test_long_chain_of_ctes_is_followed_without_recursion(graph):
+    """The walk from a metric's projection down to its aggregation CTE is iterative: a chain
+    of CTEs longer than Python's recursion limit is followed to the aggregate, and a CTE read
+    by many others does not multiply the work."""
+    applied = [
+        {
+            "model": "customers",
+            "name": "by_region",
+            "filter": "f",
+            "user_fields": {"region": "Northeast"},
+            "applied_in": "orders_agg",
+        },
+    ]
+    depth = 3000
+    chain = [
+        "orders_agg AS (SELECT 1 AS revenue)",
+        "orders_agg_offset_1_month AS (SELECT 1 AS revenue)",
+        "w0 AS (SELECT revenue FROM orders_agg_offset_1_month)",
+    ]
+    chain += [f"w{i} AS (SELECT revenue FROM w{i - 1})" for i in range(1, depth)]
+    sql = f"WITH {', '.join(chain)} SELECT orders_agg.revenue AS revenue, w{depth - 1}.revenue AS x"
+    # The chain behind x ends at an aggregate the filter did not restrict: x is listed.
+    [entry] = evidence.row_filters_partially_applied(
+        graph, {"revenue": {"revenue"}, "x": {"revenue"}}, applied, sql, "duckdb"
+    )
+    assert entry["metrics_not_restricted"] == ["x"]
+    # The same chain ending at the restricted aggregate: nothing is listed.
+    sql = sql.replace("FROM orders_agg_offset_1_month", "FROM orders_agg")
+    assert (
+        evidence.row_filters_partially_applied(
+            graph, {"revenue": {"revenue"}, "x": {"revenue"}}, applied, sql, "duckdb"
+        )
+        == []
+    )
+    # A diamond of CTEs, each reading the two before it, ends at the same aggregate.
+    diamond = ["orders_agg AS (SELECT 1 AS revenue)", "d0 AS (SELECT revenue FROM orders_agg)"]
+    diamond.append("d1 AS (SELECT d0.revenue FROM d0, orders_agg)")
+    diamond += [f"d{i} AS (SELECT d{i - 1}.revenue FROM d{i - 1}, d{i - 2})" for i in range(2, 60)]
+    sql = f"WITH {', '.join(diamond)} SELECT d59.revenue AS revenue"
+    assert (
+        evidence.row_filters_partially_applied(
+            graph, {"revenue": {"revenue"}}, applied, sql, "duckdb"
+        )
+        == []
+    )
+
+
 # -- freshness (DEC-91) ----------------------------------------------------------------
 
 
