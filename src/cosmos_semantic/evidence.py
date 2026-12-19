@@ -809,14 +809,22 @@ def _metric_sources(
     ctes = {cte.alias_or_name.lower(): cte.this for cte in tree.find_all(exp.CTE)}
     aggregates = {name for name in ctes if _cte_model(graph, name) is not None}
 
-    def reads(name: str, seen: frozenset[str]) -> set[str]:
-        if name in aggregates:
-            return {name}
+    def reads(start: str) -> set[str]:
+        # Iterative walk with one visited set: a chain of CTEs of any length cannot exhaust
+        # the stack, and a CTE read by several others is followed once.
         out: set[str] = set()
-        for table in ctes[name].find_all(exp.Table):
-            ref = table.name.lower()
-            if not table.db and ref in ctes and ref not in seen:
-                out |= reads(ref, seen | {ref})
+        seen = {start}
+        stack = [start]
+        while stack:
+            name = stack.pop()
+            if name in aggregates:
+                out.add(name)
+                continue
+            for table in ctes[name].find_all(exp.Table):
+                ref = table.name.lower()
+                if not table.db and ref in ctes and ref not in seen:
+                    seen.add(ref)
+                    stack.append(ref)
         return out
 
     projections = {
@@ -827,7 +835,7 @@ def _metric_sources(
         projection = projections.get(name.lower())
         tables = {c.table.lower() for c in projection.find_all(exp.Column)} if projection else set()
         if tables and tables <= set(ctes):
-            sources[name] = set().union(*(reads(t, frozenset({t})) for t in tables))
+            sources[name] = set().union(*(reads(t) for t in tables))
         else:
             # Not identified: every aggregation CTE of the metric's models.
             sources[name] = {c for c in aggregates if _cte_model(graph, c) in models}
