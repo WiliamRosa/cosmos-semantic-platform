@@ -15,6 +15,10 @@ format or the API; such changes are listed under **Changed**.
   requested metric is listed, as for SQL that cannot be parsed. Before, such an error escaped
   from the evidence. Numbers, SQL and `sql_hash` are unchanged. From the security review of
   #216.
+- The same check follows the CTEs behind each metric with an iterative walk instead of a
+  recursive one, so a chain of CTEs of any length cannot exhaust the stack, and a CTE read by
+  several others is followed once. Numbers, SQL and `sql_hash` are unchanged. From the
+  security review of #251.
 - `cosmos validate --connections` refuses a connections file with a data source of no known
   `type` (as `cosmos check` does), or a `default:` that names no data source, with an error
   naming the source, never the value written. Before, such a source was skipped and its
