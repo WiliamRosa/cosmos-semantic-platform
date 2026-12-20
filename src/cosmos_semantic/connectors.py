@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 import pyarrow as pa
 import sqlglot
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlglot import exp
 
 from cosmos_semantic.errors import ConnectorError, CosmosError, ModelError, QueryError
@@ -94,6 +94,18 @@ class ConnectionsFile(BaseModel):
 
     data_sources: dict[str, DataSourceConfig]
     default: str | None = None
+
+    @model_validator(mode="after")
+    def _default_names_a_source(self) -> ConnectionsFile:
+        # A ModelError, not a ValueError: pydantic would wrap a ValueError with the input,
+        # which holds the expanded connection settings. Never the value written either: a
+        # misplaced line could hold a secret (as `cosmos validate --connections` reports it).
+        if self.default is not None and self.default not in self.data_sources:
+            raise ModelError(
+                "connections: `default` names no data source (sources: "
+                f"{', '.join(self.data_sources)})"
+            )
+        return self
 
 
 def _expand_env(value: Any) -> Any:
