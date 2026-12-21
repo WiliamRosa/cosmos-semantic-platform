@@ -41,6 +41,7 @@ from cosmos_semantic.errors import (
     RateLimitError,
 )
 from cosmos_semantic.evidence import (
+    CONTRIBUTION_REL_TOLERANCE,
     EvidenceBuilder,
     EvidenceSigner,
     change_evidence,
@@ -321,6 +322,52 @@ def _exact(value: Any) -> Fraction:
     return Fraction(value)
 
 
+def _row_filter_gap(
+    results: dict[str, dict[str, Any]],
+    whole: dict[str, dict[str, Any]],
+    totals: dict[str, Fraction],
+    covered: dict[str, Fraction],
+    integral: bool,
+) -> dict[str, Any] | None:
+    """The part of the periods' totals that the split's rows do not cover because a row filter
+    restricts the grouped queries and not the ungrouped ones (DEC-119, after DEC-83): with a
+    split by `customers.region`, a `customers` row filter applies to the grouped queries,
+    which join `customers`, and not to the totals, which do not. ``covered`` is, per period,
+    the exact value the split's values add up to.
+
+    Returns ``{"before", "after", "change", "row_filters"}`` (exact, each total minus what
+    the split covers; ``row_filters`` the ``model.name`` of the caller's own row filters that
+    the grouped queries apply and the totals do not), or None when no such filter applies or
+    the split covers the totals (exactly for integers, within ``CONTRIBUTION_REL_TOLERANCE``
+    of the larger period value for floats), so an answer without a gap keeps its shape."""
+    names: list[str] = []
+    for side in ("before", "after"):
+        done = {(f["model"], f["name"]) for f in whole[side]["evidence"]["policies"]["row_filters"]}
+        for item in results[side]["evidence"]["policies"]["row_filters"]:
+            name = f"{item['model']}.{item['name']}"
+            if (item["model"], item["name"]) not in done and name not in names:
+                names.append(name)
+    if not names:
+        return None
+    before = totals["before"] - covered["before"]
+    after = totals["after"] - covered["after"]
+    tolerance = 0.0 if integral else CONTRIBUTION_REL_TOLERANCE
+    allowed = Fraction(tolerance) * max(abs(totals["before"]), abs(totals["after"]))
+    if all(abs(gap) <= allowed for gap in (before, after, after - before)):
+        return None
+    return {"before": before, "after": after, "change": after - before, "row_filters": names}
+
+
+def _with_gap_line(breakdown: dict[str, Any], line: dict[str, Any]) -> dict[str, Any]:
+    """A split with its `row_filter_gap` line (DEC-119) right after `other`."""
+    out: dict[str, Any] = {}
+    for key, value in breakdown.items():
+        out[key] = value
+        if key == "other":
+            out["row_filter_gap"] = line
+    return out
+
+
 def _contributions(
     change: ChangeRequest,
     plan: dict[str, Any],
@@ -410,12 +457,28 @@ def _contributions(
                 "_changes": [t[3] for t in items],
             }
         )
+    gap = _row_filter_gap(
+        results,
+        whole,
+        exact_total,
+        {side: sum(grid.values(), Fraction(0)) for side, grid in grids.items()},
+        integral,
+    )
+    if gap is not None:
+        line = {
+            "before": out(gap["before"]),
+            "after": out(gap["after"]),
+            "change": out(gap["change"]),
+            "share_of_change": share(gap["change"], total_change),
+        }
+        breakdowns = [_with_gap_line(b, line) for b in breakdowns]
     evidence = change_evidence(
         {side: r["evidence"] for side, r in results.items()},
         {side: r["evidence"] for side, r in whole.items()},
         totals=exact_total,
         splits={b["dimension"]: b.pop("_changes") for b in breakdowns},
         integral=integral,
+        row_filter_gap=gap,
     )
     return {
         "metric": change.metric,
@@ -589,6 +652,21 @@ def _shift_share(
                 "_changes": [t[2]["change"] for t in items],
             }
         )
+    # What the split's values add up to per period: its numerator over its denominator.
+    covered = {
+        side: sum((n for n, _d in grids[side].values()), Fraction(0)) / total
+        for side, total in zip(("before", "after"), denominators, strict=True)
+    }
+    gap = _row_filter_gap(results, whole, exact_total, covered, False)
+    if gap is not None:
+        # Not split into rate and mix: the rows behind it are not in the grouped queries.
+        line = {
+            "before": float(gap["before"]),
+            "after": float(gap["after"]),
+            "change": float(gap["change"]),
+            "share_of_change": share(gap["change"], total_change),
+        }
+        breakdowns = [_with_gap_line(b, line) for b in breakdowns]
     evidence = change_evidence(
         {side: r["evidence"] for side, r in results.items()},
         {side: r["evidence"] for side, r in whole.items()},
@@ -596,6 +674,7 @@ def _shift_share(
         splits={b["dimension"]: b.pop("_changes") for b in breakdowns},
         integral=False,
         shift_share=True,
+        row_filter_gap=gap,
     )
     return {
         "metric": change.metric,
@@ -930,7 +1009,11 @@ class SemanticService:
         contribution is the change of its part of the metric, split into a rate and a mix
         effect (`_shift_share`). Any other metric is refused with the reason. The evidence
         checks that sum against the independent totals (``contributions_sum_to_total``); a
-        mismatch marks the check failed and adds a caveat. A value present in one period only
+        mismatch marks the check failed and adds a caveat. When the caller's row filters
+        restrict the grouped queries and not the totals (a `customers` row filter with a split
+        by `customers.region`: only the grouped queries join `customers`), each split gets a
+        `row_filter_gap` line, each total minus the sum of the split's values, so the split and
+        that line add up to the totals, and a caveat says why (DEC-119). A value present in one period only
         counts as zero in the other; a group whose metric is NULL, or a count of 0 (no row a
         metric's filter keeps), is not present."""
         started = time.perf_counter()
