@@ -8,10 +8,10 @@
 [![PyPI](https://img.shields.io/pypi/v/cosmos-semantic)](https://pypi.org/project/cosmos-semantic/)
 [![Python](https://img.shields.io/pypi/pyversions/cosmos-semantic)](https://pypi.org/project/cosmos-semantic/)
 [![CI](https://github.com/WiliamRosa/cosmos-semantic-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/WiliamRosa/cosmos-semantic-platform/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/license-BSL%201.1-blue)](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/WiliamRosa/cosmos-semantic-platform/good%20first%20issue)](https://github.com/WiliamRosa/cosmos-semantic-platform/labels/good%20first%20issue)
 
-**An open-source semantic layer with an ontology at its core, so AI agents and apps get the same number on every database, with the proof in every answer.**
+**A source-available semantic layer with an ontology at its core, so AI agents and apps get the same number on every database, with the proof in every answer.**
 
 <!-- mcp-name: io.github.WiliamRosa/cosmos-semantic -->
 
@@ -28,9 +28,9 @@ AI agents that write SQL over raw tables return numbers that look right and that
 | **Built for AI agents** | A native MCP server: agents find the concept, ask for a governed metric and get deterministic SQL; personal data never reaches them |
 | **Verifiable numbers** | Every answer carries the expanded formula, rules, row filters, reference date and hashes; `cosmos replay` tells whether a number changed and why |
 | **Reconciliation** | Compares a governed metric with the legacy SQL a team already uses and names the likely cause of each divergence |
-| **Open, no lock-in** | Apache 2.0, its own engine, and import from dbt, Power BI, Cube and [Apache Ossie](https://github.com/open-semantic-interchange/OSI) |
+| **Open, no lock-in** | Source-available (BSL 1.1), its own engine, and import from dbt, Power BI, Cube and [Apache Ossie](https://github.com/open-semantic-interchange/OSI) |
 
-The YAML format uses the [dbt Semantic Layer](https://docs.getdbt.com/docs/use-dbt-semantic-layer/dbt-sl) vocabulary and ships a JSON Schema; [Cube](https://github.com/cube-js/cube) and dbt are import sources and export targets, not dependencies. The core is Apache 2.0 within an open-core model ([ADR 0005](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/decisions/0005-open-core.md)).
+The YAML format uses the [dbt Semantic Layer](https://docs.getdbt.com/docs/use-dbt-semantic-layer/dbt-sl) vocabulary and ships a JSON Schema; [Cube](https://github.com/cube-js/cube) and dbt are import sources and export targets, not dependencies. The code is source-available under the Business Source License 1.1 ([ADR 0020](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/decisions/0020-business-source-license.md)).
 
 **Status:** phases 0 to 3 are implemented: the engine, the ontology (glossary and business rules), the REST API, the MCP server, OIDC identity, verifiable numbers (evidence, replay, reconciliation, impact, bootstrap), business context (rule versions, usage and cost, knowledge graph, Power BI import, AI-assisted discovery, the retail pack, SKOS export) and the read-only console. See the [roadmap](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/roadmap.md).
 
@@ -237,7 +237,7 @@ Editors validate and autocomplete model files through the JSON Schema in [schema
 3. **Query the source directly.** No intermediate infrastructure in the MVP; caching comes later.
 4. **Same number everywhere.** The same request returns the same result on every supported database.
 5. **One differentiator per phase.** Scope only grows after it is validated.
-6. **Open core.** Everything that defines or computes a number is Apache 2.0; the paid part covers enterprise identity, auditing, managed operations and support.
+6. **Source-available.** All the code is public under the Business Source License 1.1: free to read, change, evaluate and use for non-commercial purposes; commercial production use needs a license.
 
 ## Documentation
 
@@ -295,4 +295,4 @@ docs/                documentation and ADRs
 
 ## License and contributing
 
-The core is licensed under [Apache 2.0](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/LICENSE) ([ADR 0005](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/decisions/0005-open-core.md)). Contributions are welcome under the Developer Certificate of Origin; see [CONTRIBUTING.md](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/CONTRIBUTING.md). Report vulnerabilities privately as described in [SECURITY.md](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/SECURITY.md).
+Cosmos Semantic is **source-available** under the [Business Source License 1.1](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/LICENSE), not open source ([ADR 0020](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/decisions/0020-business-source-license.md)). You can read, modify and use it for evaluation and other non-production purposes, and in production for non-commercial purposes (personal, academic, non-profit). Production use by a company requires a commercial license: subscribe to the Cosmos Semantic offer on the Azure Marketplace, or open an issue. Each version converts to Apache 2.0 four years after its release; versions 0.1.0 to 0.6.0 remain under Apache 2.0. Contributions are welcome under the Developer Certificate of Origin; see [CONTRIBUTING.md](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/CONTRIBUTING.md). Report vulnerabilities privately as described in [SECURITY.md](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/SECURITY.md).
