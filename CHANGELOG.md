@@ -25,6 +25,14 @@ format or the API; such changes are listed under **Changed**.
   alerts were read as standard SQL without a word. Tests now also cover an explicit `default:`
   and an alert whose metric spans two data sources (read as standard SQL, fail closed), from
   the semantic review of #245.
+- Every command refuses a connections file whose `default:` names no data source when it
+  loads the file, with an error that lists the sources and never the value written (it reads
+  the file after environment variables are expanded). Before, only `cosmos validate
+  --connections` refused it; the others failed later, at the first query, or with a
+  `KeyError`. An empty `default:` is refused too, as `cosmos validate` refuses it.
+  `cosmos reference` and `cosmos demo-data` now print an error in a connections file (this
+  one, or an unset environment variable) as `error: ...` instead of a traceback. From the
+  semantic review of #248.
 - Docs: notes from earlier reviews on a whitespace-only `COSMOS_OIDC_AUDIENCE` (#201),
   `row_filters_partially_applied` with `metric_filters` (#216), subqueries and session
   functions in rules exported to Cube and dbt (#217), and the full values in verified
