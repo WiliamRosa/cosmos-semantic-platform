@@ -94,6 +94,9 @@ class _Builder:
         self.metrics: list[dict[str, Any]] = []
         self.warnings: list[str] = []
         self.measure_names: set[str] = set()
+        # Measures with a `non_additive_dimension` (balances, snapshots), skipped with the
+        # metrics built on them (DEC-155).
+        self.non_additive: set[str] = set()
         # Offset warnings, by metric, given once the metrics Cosmos cannot shift are dropped.
         self.offset_notes: list[tuple[str, str]] = []
         # The `time_granularity` of each time dimension, by model; each model's default
@@ -130,6 +133,23 @@ class _Builder:
         model.setdefault("measures", []).append(item)
         self.measure_names.add(name)
         self.measure_time[name] = (model["name"], str(agg_time) if agg_time else None)
+        return True
+
+    def skip_non_additive(self, item: dict, name: str, where: str) -> bool:
+        """True, with a warning, when the measure (or a latest-spec simple metric) has a
+        ``non_additive_dimension``: MetricFlow reads it at one end of that dimension (a balance
+        or a snapshot), which Cosmos does not compute yet, so a plain sum would give another
+        number (DEC-155)."""
+        spec = item.get("non_additive_dimension")
+        if not spec:
+            return False
+        dim = spec.get("name") if isinstance(spec, dict) else spec
+        self.warnings.append(
+            f"{where}: measure `{name}` has `non_additive_dimension: {dim}`; it does not add up "
+            f"over `{dim}` (MetricFlow reads one end of it, as for a balance or a snapshot), "
+            "which Cosmos does not compute yet; measure skipped, with the metrics built on it"
+        )
+        self.non_additive.add(name)
         return True
 
     def time_dimension(self, model: dict, name: str, grain: Any) -> None:
@@ -170,6 +190,8 @@ class _Builder:
                 self.time_dimension(model, item["name"], grain)
             model.setdefault("dimensions", []).append(item)
         for measure in sm.get("measures") or []:
+            if self.skip_non_additive(measure, measure["name"], f"semantic_models.{name}"):
+                continue
             if self.measure(
                 model,
                 measure["name"],
@@ -311,6 +333,8 @@ class _Builder:
         name = metric["name"]
         if metric.get("type", "simple") != "simple":
             self.top_metric(metric)
+            return
+        if self.skip_non_additive(metric, name, where):
             return
         base = _base(metric)
         if metric.get("filter"):
@@ -581,6 +605,13 @@ class _Builder:
 
     # -- filtros Jinja do MetricFlow -----------------------------------------
 
+    def skip_non_additive_dependents(self) -> None:
+        """Drops the metrics built on a measure skipped for its ``non_additive_dimension``,
+        directly or through another metric, each with a warning (DEC-155)."""
+        self.metrics = skip_dependents(
+            self.metrics, self.non_additive, self.warnings, lambda m: f"metrics.{m}"
+        )
+
     def convert_filters(self) -> None:
         entity_owner = {}
         for model in self.models:
@@ -635,6 +666,7 @@ def import_dbt(path: str | Path, *, schema: str | None = None) -> ImportResult:
                 builder.legacy_metric(metric)
             else:
                 builder.top_metric(metric)
+    builder.skip_non_additive_dependents()
     builder.convert_filters()
     builder.skip_invalid_cumulative()
     builder.skip_invalid_offsets()
