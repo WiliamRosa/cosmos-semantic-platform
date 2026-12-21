@@ -138,6 +138,15 @@ metrics:
     numerator: discounts
     denominator: revenue
     description: Discounts over gross revenue
+  - name: revenue_share
+    type: ratio
+    owner: sales-leadership
+    numerator: revenue
+    denominator: revenue
+    denominator_over: all
+    description: >-
+      Each group's share of revenue: its revenue over the revenue of all groups, under the
+      same filters and row filters
   - name: orders_per_buyer
     type: derived
     owner: sales-leadership

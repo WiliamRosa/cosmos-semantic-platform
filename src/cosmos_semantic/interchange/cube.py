@@ -1525,6 +1525,11 @@ class _CubeWriter:
                     self.rules.setdefault(rule, {}).setdefault(node.name, []).append(metric.name)
             return node.name, item, {node.name}
         if isinstance(metric, RatioMetric):
+            if metric.denominator_over is not None:
+                raise _NotExported(
+                    "it is a share of the total (`denominator_over: all`, DEC-79), whose denominator ignores the query's grouping; a Cube "
+                    "`number` measure cannot express it yet"
+                )
             if metric.filter:
                 raise _NotExported(
                     "it has a filter, and a Cube `number` measure cannot filter the measures "
