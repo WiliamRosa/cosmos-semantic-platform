@@ -19,6 +19,15 @@ format or the API; such changes are listed under **Changed**.
   split's values alone. `cosmos explain-change` prints it as a row of each table and CSV.
   Without a gap the answer is unchanged; numbers, SQL and `sql_hash` are unchanged.
 
+### Fixed
+
+- `cosmos import dbt` no longer imports a measure with `non_additive_dimension` (a balance or a
+  snapshot, which MetricFlow reads at one end of that dimension) as a plain `sum`, which gave a
+  wrong number with no warning. The measure, or a latest-spec simple metric with it, is skipped
+  with a warning that names it and its non-additive dimension, together with every metric built
+  on it (simple, ratio, derived, cumulative); Cosmos does not compute non-additive measures yet.
+  Imports without `non_additive_dimension` are unchanged (DEC-155).
+
 ## [0.7.0] - 2026-12-21
 
 This release changes the license: from 0.7.0, Cosmos Semantic is source-available under the Business Source License 1.1 (ADR 0020); non-commercial production use stays free, commercial production use needs a license (for example through the Azure Marketplace offer), and 0.1.0 to 0.6.0 remain Apache 2.0. It adds threshold alerts on metrics in `cosmos check`, delivered by webhook or email; signed evidence and `cosmos verify`; CSV answers from the REST API for Excel and Power Query; stale data in `cosmos check`; Ready for agents with verified questions; MCP prompts; `cosmos diff` and `cosmos explain-change`; and Power BI dynamic row-level security as row filters. The console gains sign-in through the identity provider, trust badges, "Why this number?", "Why did this change?", Test the connection, a Create my model draft, a "View as" preview, CSV downloads and a guided tour on either bundled demo. `cosmos check` now evaluates alerts by default (in `warn` mode; `--alerts off` turns them off), console sign-in requires an audience, alerts refuse personal data more thoroughly, and Oracle no longer rejects a request grouped by a time dimension reached through a bridge.
