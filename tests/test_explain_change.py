@@ -37,17 +37,7 @@ SOURCES = [
     "mariadb_connector",
     "oracle_connector",
     "bigquery_connector",
-    pytest.param(
-        "trino_connector",
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason=(
-                "known planner bug on Trino (preview), not explain_change's: a `__day` filter "
-                "compares DATE_TRUNC('DAY', ts) with a text literal, which Trino refuses "
-                "(TYPE_MISMATCH); `query` fails the same way"
-            ),
-        ),
-    ),
+    "trino_connector",
 ]
 
 
@@ -65,8 +55,9 @@ def _months() -> tuple[dict[str, str], dict[str, str]]:
 
 
 BEFORE, AFTER = _months()
-# West is left out of the first month, so it is present in the second one only.
-ONLY_AFTER = f"{{customers.region}} <> 'West' OR {{orders.ordered_at}} >= '{AFTER['start']}'"
+# West is left out of the first month, so it is present in the second one only. A DATE
+# literal: Trino does not compare the column itself (no grain) with text.
+ONLY_AFTER = f"{{customers.region}} <> 'West' OR {{orders.ordered_at}} >= DATE '{AFTER['start']}'"
 ONLY_AFTER_SQL = "AND (c.region <> 'West' OR o.ordered_at >= {after_start})"
 REGION_KNOWN = {"dimension": "customers.region", "op": "is not null"}
 MIDWEST = Principal(user={"region": "Midwest"}, channel="api", subject="analyst@example.com")
@@ -222,13 +213,16 @@ def test_revenue_by_region_matches_hand_written_sql(source, open_graph, request)
     assert sizes == sorted(sizes, reverse=True)
     assert sum(v["share_of_change"] for v in split["values"]) == pytest.approx(1.0)
 
-    # The periods' values are the ordinary `query` numbers, to the last digit.
+    # The periods' values are the ordinary `query` numbers, to the last digit. Trino sums a
+    # DOUBLE in parallel, in an order that changes from one run to the next, so two runs of the
+    # same sum can differ in the last bit there.
     evidence = result["evidence"]
     as_of = dt.date.fromisoformat(evidence["as_of"])
     for side, period in (("before", BEFORE), ("after", AFTER)):
-        assert result[side] == period | {
-            "value": _ordinary_total(service, period, as_of, [ONLY_AFTER])
-        }
+        value = _ordinary_total(service, period, as_of, [ONLY_AFTER])
+        if connector.dialect == "trino":
+            value = pytest.approx(value, rel=1e-12)
+        assert result[side] == period | {"value": value}
     exact = Fraction(result["after"]["value"]) - Fraction(result["before"]["value"])
     assert result["change"] == float(exact)
     assert sum(after.values()) - sum(before.values()) == pytest.approx(result["change"])
