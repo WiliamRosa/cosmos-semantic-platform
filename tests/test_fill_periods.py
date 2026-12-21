@@ -69,9 +69,21 @@ def _rows(graph, connector, request):
 @pytest.mark.parametrize(
     ("request_args", "message"),
     [
-        ({"dimensions": []}, "exactly one dimension"),
-        ({"dimensions": [DAY, "orders.status"]}, "exactly one dimension"),
-        ({"dimensions": ["orders.status"]}, "exactly one dimension"),
+        ({"dimensions": []}, "exactly one time dimension"),
+        ({"dimensions": ["orders.status"]}, "exactly one time dimension"),
+        ({"dimensions": [DAY, "customers.created_at__day"]}, "exactly one time dimension"),
+        ({"dimensions": [DAY, "orders.status", "orders.has_discount"]}, "at most one dimension"),
+        ({"dimensions": ["orders.status", "orders.ordered_at__quarter"]}, "day, week or month"),
+        ({"dimensions": ["orders.status", "orders.ordered_at__year"]}, "day, week or month"),
+        (
+            {"dimensions": [DAY, "orders.status"], "metrics": ["revenue_rolling_7_days"]},
+            "cumulative metrics",
+        ),
+        (
+            {"dimensions": [DAY, "orders.status"], "metrics": ["order_count_7_days_earlier"]},
+            "earlier period",
+        ),
+        ({"dimensions": [DAY, "orders.status"], "filters": [CANCELED]}, "both bounds"),
         ({"dimensions": ["orders.ordered_at"]}, "day, week or month grain"),
         ({"dimensions": ["orders.ordered_at__hour"]}, "day, week or month grain"),
         ({"dimensions": ["orders.ordered_at__quarter"]}, "day, week or month grain"),
@@ -302,6 +314,116 @@ def test_random_draws_keep_the_numbers_of_the_periods_with_facts(graph, duckdb_c
                 for name in request.metrics:
                     if name in counted:
                         assert row[name] == 0, (request, key, name)
+
+
+# -- One more dimension: every period for each of its values (DEC-120) -----------------------
+
+MONTH = "orders.ordered_at__month"
+SEGMENT = "customers.segment"
+MIDWEST = Principal(user={"region": "Midwest"})
+COUNTS = ("order_count", "payment_count")
+LAST_200_DAYS = [
+    "{orders.ordered_at} BETWEEN CURRENT_DATE - INTERVAL '200' DAY "
+    "AND CURRENT_DATE - INTERVAL '1' DAY"
+]
+
+
+def _by_segment(metrics=("order_count", "revenue", "payment_count"), **extra):
+    return _request(metrics, dimensions=[MONTH, SEGMENT], filters=LAST_200_DAYS, **extra)
+
+
+def test_every_month_is_a_row_for_each_segment_in_the_answer(graph, duckdb_connector):
+    """A96 on DuckDB proves what it claims on any day the suite runs: the rows are the months
+    times the segments the answer has, NULL segment included; some are filled (0 orders, 0
+    payments, NULL revenue) and every row of the request without `fill_periods` is returned with
+    the same numbers. The reference SQL itself runs on every database in test_reference."""
+    cases = {c.id: c for c in load_cases(CASES.with_name("queries_advanced.yml"))}
+    case = cases["A96"]
+    assert case.request == _by_segment().model_copy(update={"filters": case.request.filters})
+    planner = Planner(graph, "duckdb")
+    compiled = planner.plan(case.request, MIDWEST)
+    rows = duckdb_connector.execute(compiled.sql).to_pylist()
+    plain_sql = planner.plan(case.request.model_copy(update={"fill_periods": False}), MIDWEST).sql
+    plain = duckdb_connector.execute(plain_sql).to_pylist()
+    key = ("orders__ordered_at__month", "customers__segment")
+    months = list(dict.fromkeys(r[key[0]] for r in rows))
+    segments = {r[key[1]] for r in plain}
+    assert None in segments and len(segments) >= 3
+    assert len(rows) == len(months) * len(segments) > len(plain)
+    assert {(r[key[0]], r[key[1]]) for r in rows} == {(m, s) for m in months for s in segments}
+    by_key = {(r[key[0]], r[key[1]]): r for r in rows}
+    for row in plain:
+        # As documented, a count from a model with no facts in a cell that has facts in
+        # another model is 0 with `fill_periods` (here a canceled order has no payment).
+        want = {k: 0 if v is None and k in COUNTS else v for k, v in row.items()}
+        assert by_key[(row[key[0]], row[key[1]])] == want
+    filled = [
+        r for r in rows if (r[key[0]], r[key[1]]) not in {(p[key[0]], p[key[1]]) for p in plain}
+    ]
+    assert any(r[key[1]] is None for r in filled)  # the NULL segment gets empty months too
+    for row in filled:
+        assert (row["order_count"], row["revenue"], row["payment_count"]) == (0, None, 0)
+    # Months in order, each with its segments in order and the NULL segment last.
+    assert [r[key[0]] for r in rows] == sorted(r[key[0]] for r in rows)
+    assert rows[len(segments) - 1][key[1]] is None
+
+
+def test_the_other_dimension_takes_only_the_values_the_answer_has(graph, duckdb_connector):
+    """Two statuses kept by the filter: two rows per day, whichever order the dimensions come in;
+    a value the filters leave out is not a row."""
+    filters = ["{orders.status} IN ('canceled', 'pending')", *LAST_27_DAYS]
+    for dims in ([DAY, "orders.status"], ["orders.status", DAY]):
+        _, rows = _rows(graph, duckdb_connector, _request(dimensions=dims, filters=filters))
+        assert list(rows[0]) == [*(d.replace(".", "__") for d in dims), "order_count"]
+        assert len(rows) == 27 * 2
+        assert {r["orders__status"] for r in rows} == {"canceled", "pending"}
+        assert 0 in {r["order_count"] for r in rows}
+
+
+def test_metric_filters_and_limit_apply_to_the_rows_by_value(graph, duckdb_connector):
+    request = _by_segment(["order_count"], metric_filters=["{order_count} = 0"], limit=2)
+    rows = duckdb_connector.execute(Planner(graph, "duckdb").plan(request, MIDWEST).sql)
+    assert [r["order_count"] for r in rows.to_pylist()] == [0, 0]
+
+
+@pytest.mark.parametrize("dialect", ALL_DIALECTS)
+def test_a_request_by_value_parses_on_every_dialect(graph, dialect):
+    """The values are a CTE of the CTEs' distinct values, CROSS JOINed with the periods; each CTE
+    joins on the value with null-safe equality (DECODE in Oracle, as the spine does)."""
+    sql = Planner(graph, dialect).plan(_by_segment(), MIDWEST).sql
+    tree = sqlglot.parse_one(sql, read=dialect)
+    assert [cte.alias for cte in tree.find_all(exp.CTE)] == [
+        "orders_agg",
+        "payments_agg",
+        "cosmos_digits",
+        "cosmos_periods",
+        "cosmos_values",
+    ]
+    assert "FROM cosmos_periods\nCROSS JOIN cosmos_values\nLEFT JOIN orders_agg" in sql
+    assert not any(isinstance(cte.parent.parent, exp.Subquery) for cte in tree.find_all(exp.CTE))
+
+
+def test_without_another_dimension_the_sql_has_no_values(graph):
+    """The first slice's SQL is unchanged: no values CTE, no CROSS JOIN with it."""
+    for dialect in ALL_DIALECTS:
+        assert "cosmos_values" not in Planner(graph, dialect).plan(_request()).sql
+
+
+def test_evidence_records_the_dimension_and_counts_the_filled_rows(graph, duckdb_connector):
+    request = _by_segment()
+    compiled = Planner(graph, "duckdb").plan(request, MIDWEST)
+    table = duckdb_connector.execute(compiled.sql)
+    ev = EvidenceBuilder(graph).build(
+        request=request, compiled=compiled, principal=MIDWEST, data_source="x", table=table
+    )
+    assert ev["filled_periods"] == {
+        "dimension": "orders.ordered_at",
+        "grain": "month",
+        "filters": LAST_200_DAYS,
+        "by": SEGMENT,
+    }
+    assert ev["result"]["row_count"] == table.num_rows
+    assert any(f"`{SEGMENT}`" in c and "NULL included" in c for c in ev["caveats"])
 
 
 # -- The SQL ---------------------------------------------------------------------------------

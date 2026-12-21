@@ -7,6 +7,17 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- **Periods with no facts by one more dimension (DEC-120):** a `fill_periods` request may take
+  one other, non-time dimension next to the time dimension ("each region, every month"). Every
+  period between the bounds is returned for each value of that dimension in the answer (NULL
+  included, as a group of its own), with counts 0 and the other inputs NULL in the empty cells.
+  The evidence's `filled_periods` records the dimension as `by`, with a caveat. More than one
+  other dimension, cumulative metrics, offsets and hour, quarter or year grain stay refused. The
+  SQL of every request without the other dimension is unchanged on every dialect. Reference
+  cases A96 and A97.
+
 ## [0.7.0] - 2026-12-21
 
 This release changes the license: from 0.7.0, Cosmos Semantic is source-available under the Business Source License 1.1 (ADR 0020); non-commercial production use stays free, commercial production use needs a license (for example through the Azure Marketplace offer), and 0.1.0 to 0.6.0 remain Apache 2.0. It adds threshold alerts on metrics in `cosmos check`, delivered by webhook or email; signed evidence and `cosmos verify`; CSV answers from the REST API for Excel and Power Query; stale data in `cosmos check`; Ready for agents with verified questions; MCP prompts; `cosmos diff` and `cosmos explain-change`; and Power BI dynamic row-level security as row filters. The console gains sign-in through the identity provider, trust badges, "Why this number?", "Why did this change?", Test the connection, a Create my model draft, a "View as" preview, CSV downloads and a guided tour on either bundled demo. `cosmos check` now evaluates alerts by default (in `warn` mode; `--alerts off` turns them off), console sign-in requires an audience, alerts refuse personal data more thoroughly, and Oracle no longer rejects a request grouped by a time dimension reached through a bridge.

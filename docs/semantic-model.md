@@ -688,16 +688,37 @@ A row normally appears for each period that has facts after the request's filter
 
 In the CLI: `cosmos query order_count revenue --by orders.ordered_at__day --where "{orders.ordered_at} >= '2026-11-01'" --where "{orders.ordered_at} < '2026-12-01'" --fill-periods` (also `cosmos sql`); in MCP, the `fill_periods` argument of `query`; in REST, the `fill_periods` field of `/v1/query` and `/v1/sql`. The default is off, and a request without it gets exactly the SQL it got before.
 
-- **The request.** Exactly one dimension, a time dimension at `day`, `week` or `month` grain, and filters on that time dimension with a lower bound (`>=`) and an upper bound (`<` or `<=`), in two filters, in one joined by `AND`, as a `BETWEEN` or as structured filters. A bound is on the column (`{orders.ordered_at}`) or on the dimension at the query's grain (`{orders.ordered_at__day}`), and compares it with an ISO date or date-time (`'2026-11-01'`, `DATE '2026-11-01'`) or with `CURRENT_DATE` or `CURRENT_TIMESTAMP` plus or minus an `INTERVAL`.
+- **The request.** One time dimension at `day`, `week` or `month` grain, with at most one other, non-time dimension (see [one more dimension](#periods-by-one-more-dimension) below), and filters on that time dimension with a lower bound (`>=`) and an upper bound (`<` or `<=`), in two filters, in one joined by `AND`, as a `BETWEEN` or as structured filters. A bound is on the column (`{orders.ordered_at}`) or on the dimension at the query's grain (`{orders.ordered_at__day}`), and compares it with an ISO date or date-time (`'2026-11-01'`, `DATE '2026-11-01'`) or with `CURRENT_DATE` or `CURRENT_TIMESTAMP` plus or minus an `INTERVAL`.
 - **The periods.** The first period is the one holding the lower bound; then every period whose start is before the upper bound (`<`), or not after it (`<=`), so `< '2026-12-01'` by month ends with November and `<= '2026-12-01'` with December. A bound on the dimension at the query's grain keeps the periods it keeps for the facts: `{orders.ordered_at__week} >= '2026-11-03'` (a Tuesday) starts with the week of 9 November. Weeks start on Monday, as everywhere in the engine. At most 10,000 periods (27 years of days); a longer range is refused.
 - **Values in a period with no facts.** Each metric is computed from its inputs as over no facts: a `count` or `count_distinct` input is 0, a `sum`, `avg`, `min` or `max` input is NULL. So `order_count` is 0 and `revenue` NULL; a ratio such as `average_order_value` is NULL (0 divided by `NULLIF(0, 0)`), and a derived metric follows SQL: `{order_count} - {canceled_count}` is 0, `{revenue} - {discounts}` NULL. The filling applies to every row: when a request reads metrics from more than one model, a `count` input from a model with no facts in a period that has facts in another model is 0 too, where the request without `fill_periods` returns NULL. Every other value in a period with facts is the number the request returns without `fill_periods`.
 - **Other filters.** Filters on other members, the user's row filters and filters on the time dimension that are not bounds (`NOT`, `IN`, `<>`) restrict the facts only: a period they empty is still returned, without facts. Filters on metric values (`metric_filters`) apply to the filled rows, so `{order_count} = 0` lists the days without orders.
-- **Order.** Rows are ordered by period, unless the request has an `order_by`; `limit` applies after.
-- **Refused in this first slice,** with an error that says why: a request without a time dimension, with a second dimension, at another grain (or none), without both bounds or with more than one of either, a lower bound with `>` on the column itself (whether the period of the bound has a matching fact depends on whether the column holds a time of day), a bound on the time dimension at another grain, a bound in another form, cumulative metrics (running totals, grain-to-date metrics and rolling windows) and metrics that read an input at an earlier period.
-- **Evidence.** The envelope records `filled_periods` (the time dimension, the grain and the filters the bounds came from) and a caveat that periods with no facts are included; `request.fill_periods` is `true`.
+- **Order.** Rows are ordered by period, unless the request has an `order_by`; `limit` applies after. With one more dimension, by the dimensions in the order requested, NULL last.
+- **Refused,** with an error that says why: a request without a time dimension, with two time dimensions, with more than one other dimension, at another grain (or none), without both bounds or with more than one of either, a lower bound with `>` on the column itself (whether the period of the bound has a matching fact depends on whether the column holds a time of day), a bound on the time dimension at another grain, a bound in another form, cumulative metrics (running totals, grain-to-date metrics and rolling windows) and metrics that read an input at an earlier period.
+- **Evidence.** The envelope records `filled_periods` (the time dimension, the grain and the filters the bounds came from, plus `by`, the other dimension, when there is one) and a caveat that periods with no facts are included; `request.fill_periods` is `true`. `result.row_count` counts every row returned, the filled ones included.
 - **SQL.** The periods come from a series the engine builds the same way on every data source: a CTE of the ten digits (`SELECT 0 AS digit UNION ALL ...`, `FROM DUAL` in Oracle), cross joined with itself once per power of ten the range needs, gives the numbers 0 to 10ⁿ − 1, and each number moves the period of the lower bound by that many days, weeks (7 days) or months with the dialect's date addition (`+ INTERVAL`, `DATEADD`, `DATE_ADD`, `NUMTODSINTERVAL`). The periods after the upper bound are dropped. No recursion (SQL Server stops a recursive CTE at 100 levels unless the statement says otherwise, Trino at 10) and no `generate_series` (PostgreSQL and DuckDB only). The aggregate CTEs are then LEFT JOINed to the series, `cosmos_periods`, on plain equality of the period, and each `count` input is read through `COALESCE(..., 0)`.
 
 Reference cases A85 (days), A86 (ISO weeks, bounds at the grain) and A87 (months emptied by a filter, with payments from another model) check the rows against hand-written SQL on every database; A88 and A89 check two refusals.
+
+<a id="periods-by-one-more-dimension"></a>
+### One more dimension: each value, every period
+
+A request with `fill_periods` may take one other, non-time dimension next to the time dimension (DEC-120): "each region, every month". Every period between the bounds is then returned for each value of that dimension that the answer has.
+
+```json
+{
+  "metrics": ["order_count", "revenue", "payment_count"],
+  "dimensions": ["orders.ordered_at__month", "customers.segment"],
+  "filters": ["{orders.ordered_at} BETWEEN '2026-06-01' AND '2026-11-30'"],
+  "fill_periods": true
+}
+```
+
+- **The values.** Those the request returns without `fill_periods`: the values with facts between the bounds, after the request's filters and the user's row filters, in any of the requested metrics. A value with no facts in the whole range is not a row (the engine does not read the dimension's table for values without facts), and a value the filters leave out is not one either. The rows are the periods times those values.
+- **NULL.** A NULL value of the dimension (a customer without a segment, or an order without a customer) is a group of its own, as it is without `fill_periods`: it gets every period too, with 0 for counts and NULL for the other inputs in the periods where it has no facts.
+- **Values in an empty cell** follow the rules above: a `count` or `count_distinct` input is 0, the others NULL, and a ratio or derived metric is computed from them.
+- **SQL.** The distinct values of the dimension in the aggregate CTEs (`SELECT DISTINCT ... UNION SELECT ...`) are a CTE, `cosmos_values`, CROSS JOINed with `cosmos_periods`; each aggregate CTE is LEFT JOINed on plain equality of the period and null-safe equality of the value (`IS NOT DISTINCT FROM`, `<=>` in MySQL and MariaDB, `DECODE` in Oracle), as the spine of a request across models is. A request without the other dimension gets exactly the SQL it got before.
+
+Reference case A96 (months by customer segment for a Midwest user, NULL segment included, with payments from another model) checks the rows against hand-written SQL on every database; A97 checks the refusal of a second other dimension.
 
 ## The SQL the engine generates
 
@@ -822,5 +843,5 @@ Whatever Cube does not represent the same way produces a warning on export:
 ## Not in the MVP
 
 - Conversion (funnel) metrics.
-- Periods with no facts (`fill_periods`, DEC-72) with more than one dimension, with cumulative metrics or offsets, at hour, quarter or year grain, or without a date range: its first slice takes one time dimension at day, week or month grain between two bounds.
+- Periods with no facts (`fill_periods`, DEC-72) with more than one dimension next to the time dimension, with cumulative metrics or offsets, at hour, quarter or year grain, or without a date range: it takes one time dimension at day, week or month grain between two bounds, and at most one other dimension (DEC-120).
 - Rolling windows in units other than days, weeks or months, at grains other than the day (the month for windows in months), and windows in months over a distinct count or an average.

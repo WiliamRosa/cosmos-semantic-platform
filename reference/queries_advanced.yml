@@ -2634,3 +2634,169 @@ cases:
       dimensions: [orders.status]
       metric_filters: ["{revenue_share} > 0.1"]
     expect_error: QueryError
+
+  # -- Periods with no facts by one more dimension (DEC-120) -------------------
+  # With `fill_periods` and one other dimension, every period is a row for each value of that
+  # dimension in the answer: here every segment with an order a Midwest user sees between the
+  # bounds, NULL segment included (a group of its own, as without `fill_periods`). A month
+  # where a segment has no order counts 0 orders and 0 payments, with NULL revenue. Payments
+  # reach the month and the segment through their order, in a CTE of their own.
+  - id: A96
+    category: tempo
+    phase: 3
+    title: Orders, revenue and payments by month and segment for a Midwest user, empty months of each segment included
+    request:
+      metrics: [order_count, revenue, payment_count]
+      dimensions: [orders.ordered_at__month, customers.segment]
+      filters:
+        - "{orders.ordered_at} BETWEEN CURRENT_DATE - INTERVAL '200' DAY AND CURRENT_DATE - INTERVAL '1' DAY"
+      fill_periods: true
+    user: { region: Midwest }
+    sql: |
+      WITH RECURSIVE m (mm) AS (
+        SELECT CAST(DATE_TRUNC('month', CURRENT_DATE - INTERVAL '200' DAY) AS TIMESTAMP)
+        UNION ALL
+        SELECT mm + INTERVAL '1' MONTH FROM m
+        WHERE mm + INTERVAL '1' MONTH <= CURRENT_DATE - INTERVAL '1' DAY
+      ), f AS (
+        SELECT o.order_id, o.ordered_at, o.amount, c.segment
+        FROM public.orders o LEFT JOIN public.customers c ON c.customer_id = o.customer_id
+        WHERE c.region = 'Midwest'
+          AND o.ordered_at BETWEEN CURRENT_DATE - INTERVAL '200' DAY
+                               AND CURRENT_DATE - INTERVAL '1' DAY
+      ), s AS (
+        SELECT DISTINCT segment FROM f
+      ), o AS (
+        SELECT DATE_TRUNC('month', ordered_at) AS mm, segment, COUNT(*) AS n, SUM(amount) AS r
+        FROM f GROUP BY DATE_TRUNC('month', ordered_at), segment
+      ), p AS (
+        SELECT DATE_TRUNC('month', f.ordered_at) AS mm, f.segment, COUNT(*) AS n
+        FROM public.payments pay JOIN f ON f.order_id = pay.order_id
+        GROUP BY DATE_TRUNC('month', f.ordered_at), f.segment
+      )
+      SELECT m.mm AS orders__ordered_at__month, s.segment AS customers__segment,
+             COALESCE(o.n, 0) AS order_count, o.r AS revenue, COALESCE(p.n, 0) AS payment_count
+      FROM m CROSS JOIN s
+      LEFT JOIN o ON o.mm = m.mm AND (o.segment = s.segment OR (o.segment IS NULL AND s.segment IS NULL))
+      LEFT JOIN p ON p.mm = m.mm AND (p.segment = s.segment OR (p.segment IS NULL AND s.segment IS NULL))
+    sql_by_dialect:
+      tsql: |
+        WITH m (mm) AS (
+          SELECT CAST(DATETRUNC(month, DATEADD(day, -200, CAST(GETDATE() AS DATE))) AS DATETIME2)
+          UNION ALL
+          SELECT DATEADD(month, 1, mm) FROM m
+          WHERE DATEADD(month, 1, mm) <= DATEADD(day, -1, CAST(GETDATE() AS DATE))
+        ), f AS (
+          SELECT o.order_id, o.ordered_at, o.amount, c.segment
+          FROM public.orders o LEFT JOIN public.customers c ON c.customer_id = o.customer_id
+          WHERE c.region = 'Midwest'
+            AND o.ordered_at BETWEEN DATEADD(day, -200, CAST(GETDATE() AS DATE))
+                                 AND DATEADD(day, -1, CAST(GETDATE() AS DATE))
+        ), s AS (
+          SELECT DISTINCT segment FROM f
+        ), o AS (
+          SELECT DATETRUNC(month, ordered_at) AS mm, segment, COUNT(*) AS n, SUM(amount) AS r
+          FROM f GROUP BY DATETRUNC(month, ordered_at), segment
+        ), p AS (
+          SELECT DATETRUNC(month, f.ordered_at) AS mm, f.segment, COUNT(*) AS n
+          FROM public.payments pay JOIN f ON f.order_id = pay.order_id
+          GROUP BY DATETRUNC(month, f.ordered_at), f.segment
+        )
+        SELECT m.mm AS orders__ordered_at__month, s.segment AS customers__segment,
+               COALESCE(o.n, 0) AS order_count, o.r AS revenue, COALESCE(p.n, 0) AS payment_count
+        FROM m CROSS JOIN s
+        LEFT JOIN o ON o.mm = m.mm AND (o.segment = s.segment OR (o.segment IS NULL AND s.segment IS NULL))
+        LEFT JOIN p ON p.mm = m.mm AND (p.segment = s.segment OR (p.segment IS NULL AND s.segment IS NULL))
+      oracle: |
+        WITH m (mm) AS (
+          SELECT CAST(TRUNC(TRUNC(CURRENT_DATE) - 200, 'MM') AS TIMESTAMP) FROM DUAL
+          UNION ALL
+          SELECT mm + INTERVAL '1' MONTH FROM m
+          WHERE mm + INTERVAL '1' MONTH <= TRUNC(CURRENT_DATE) - 1
+        ), f AS (
+          SELECT o.order_id, o.ordered_at, o.amount, c.segment
+          FROM public.orders o LEFT JOIN public.customers c ON c.customer_id = o.customer_id
+          WHERE c.region = 'Midwest'
+            AND o.ordered_at BETWEEN TRUNC(CURRENT_DATE) - 200 AND TRUNC(CURRENT_DATE) - 1
+        ), s AS (
+          SELECT DISTINCT segment FROM f
+        ), o AS (
+          SELECT CAST(TRUNC(ordered_at, 'MM') AS TIMESTAMP) AS mm, segment, COUNT(*) AS n,
+                 SUM(amount) AS r
+          FROM f GROUP BY CAST(TRUNC(ordered_at, 'MM') AS TIMESTAMP), segment
+        ), p AS (
+          SELECT CAST(TRUNC(f.ordered_at, 'MM') AS TIMESTAMP) AS mm, f.segment, COUNT(*) AS n
+          FROM public.payments pay JOIN f ON f.order_id = pay.order_id
+          GROUP BY CAST(TRUNC(f.ordered_at, 'MM') AS TIMESTAMP), f.segment
+        )
+        SELECT m.mm AS orders__ordered_at__month, s.segment AS customers__segment,
+               COALESCE(o.n, 0) AS order_count, o.r AS revenue, COALESCE(p.n, 0) AS payment_count
+        FROM m CROSS JOIN s
+        LEFT JOIN o ON o.mm = m.mm AND (o.segment = s.segment OR (o.segment IS NULL AND s.segment IS NULL))
+        LEFT JOIN p ON p.mm = m.mm AND (p.segment = s.segment OR (p.segment IS NULL AND s.segment IS NULL))
+      databricks: |
+        WITH m AS (
+          SELECT explode(sequence(CAST(date_trunc('MONTH', date_sub(current_date(), 200)) AS TIMESTAMP),
+                                  CAST(date_sub(current_date(), 1) AS TIMESTAMP),
+                                  INTERVAL 1 MONTH)) AS mm
+        ), f AS (
+          SELECT o.order_id, o.ordered_at, o.amount, c.segment
+          FROM public.orders o LEFT JOIN public.customers c ON c.customer_id = o.customer_id
+          WHERE c.region = 'Midwest'
+            AND o.ordered_at BETWEEN date_sub(current_date(), 200) AND date_sub(current_date(), 1)
+        ), s AS (
+          SELECT DISTINCT segment FROM f
+        ), o AS (
+          SELECT date_trunc('MONTH', ordered_at) AS mm, segment, COUNT(*) AS n, SUM(amount) AS r
+          FROM f GROUP BY date_trunc('MONTH', ordered_at), segment
+        ), p AS (
+          SELECT date_trunc('MONTH', f.ordered_at) AS mm, f.segment, COUNT(*) AS n
+          FROM public.payments pay JOIN f ON f.order_id = pay.order_id
+          GROUP BY date_trunc('MONTH', f.ordered_at), f.segment
+        )
+        SELECT m.mm AS orders__ordered_at__month, s.segment AS customers__segment,
+               COALESCE(o.n, 0) AS order_count, o.r AS revenue, COALESCE(p.n, 0) AS payment_count
+        FROM m CROSS JOIN s
+        LEFT JOIN o ON o.mm = m.mm AND (o.segment = s.segment OR (o.segment IS NULL AND s.segment IS NULL))
+        LEFT JOIN p ON p.mm = m.mm AND (p.segment = s.segment OR (p.segment IS NULL AND s.segment IS NULL))
+      trino: |
+        WITH m AS (
+          SELECT CAST(date_add('month', n, date_trunc('month', date_add('day', -200, current_date)))
+                      AS TIMESTAMP) AS mm
+          FROM UNNEST(sequence(0, 7)) AS t (n)
+          WHERE date_add('month', n, date_trunc('month', date_add('day', -200, current_date)))
+                <= date_add('day', -1, current_date)
+        ), f AS (
+          SELECT o.order_id, o.ordered_at, o.amount, c.segment
+          FROM public.orders o LEFT JOIN public.customers c ON c.customer_id = o.customer_id
+          WHERE c.region = 'Midwest'
+            AND o.ordered_at BETWEEN date_add('day', -200, current_date)
+                                 AND date_add('day', -1, current_date)
+        ), s AS (
+          SELECT DISTINCT segment FROM f
+        ), o AS (
+          SELECT date_trunc('month', ordered_at) AS mm, segment, COUNT(*) AS n, SUM(amount) AS r
+          FROM f GROUP BY date_trunc('month', ordered_at), segment
+        ), p AS (
+          SELECT date_trunc('month', f.ordered_at) AS mm, f.segment, COUNT(*) AS n
+          FROM public.payments pay JOIN f ON f.order_id = pay.order_id
+          GROUP BY date_trunc('month', f.ordered_at), f.segment
+        )
+        SELECT m.mm AS orders__ordered_at__month, s.segment AS customers__segment,
+               COALESCE(o.n, 0) AS order_count, o.r AS revenue, COALESCE(p.n, 0) AS payment_count
+        FROM m CROSS JOIN s
+        LEFT JOIN o ON o.mm = m.mm AND (o.segment = s.segment OR (o.segment IS NULL AND s.segment IS NULL))
+        LEFT JOIN p ON p.mm = m.mm AND (p.segment = s.segment OR (p.segment IS NULL AND s.segment IS NULL))
+
+  - id: A97
+    category: tempo
+    phase: 3
+    title: Periods with no facts are refused with two dimensions next to the time dimension
+    request:
+      metrics: [order_count]
+      dimensions: [orders.ordered_at__month, orders.status, customers.segment]
+      filters:
+        - "{orders.ordered_at} BETWEEN CURRENT_DATE - INTERVAL '200' DAY AND CURRENT_DATE - INTERVAL '1' DAY"
+      fill_periods: true
+    user: { region: Midwest }
+    expect_error: QueryError
