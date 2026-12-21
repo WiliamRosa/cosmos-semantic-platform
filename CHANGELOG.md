@@ -71,6 +71,15 @@ format or the API; such changes are listed under **Changed**.
   server and the number of recipients only, never an address, the user or the password, and a
   failed delivery is a warning with the SMTP code or the error type that never changes the exit
   code. Standard library only. Alerts still notify and never act.
+- `cosmos export databricks` writes ratio and derived metrics with `MEASURE()` in metric view
+  YAML 1.1 (DEC-117): `CAST(MEASURE(`revenue`) AS DOUBLE) / NULLIF(MEASURE(`order_count`), 0)`
+  and `MEASURE(`revenue`) - MEASURE(`discounts`)` instead of their measures' aggregates inline,
+  each metric after the measures it refers to and every name quoted. `cosmos import databricks`
+  reads the cast numerator and `NULLIF(..., 0)` denominator back as a plain division (real and
+  null on zero in Cosmos), so a model's ratio and derived metrics survive an export and import
+  round trip with the same definitions and numbers; after it the e-commerce example answers 5
+  more reference queries (R11, R12, A05, A85, A87). A ratio with a filter, and every metric with
+  `--yaml-version 0.1` (unchanged), are still written inline.
 - Threshold alerts on metrics in `cosmos check` (DEC-110, first slice). A model declares
   `alerts` (name, metric, time dimension, `grain` day, week or month, optional `filters`,
   `below` or `above` a number, `for` N consecutive periods, optional owner and description),
@@ -465,6 +474,15 @@ format or the API; such changes are listed under **Changed**.
   alert is refused when any one has a `sensitivity` (`cosmos validate`, drafts and
   `cosmos check`). The CI docs also say plainly that `cosmos check` evaluates alerts in `warn`
   mode whenever it opens the data source, and that `--alerts off` turns them off.
+- SQL Server and DuckDB sources now enforce `timeout_seconds` (DEC-92); they used to ignore it,
+  so a runaway query ran on. On SQL Server the driver's query timeout is set before each query
+  (pymssql's `query_timeout`, or pyodbc's connection `timeout`), so a connection the pool
+  keeps after a timeout gets the right value again; on DuckDB a timer interrupts the connection, and a timer that fires after the
+  query ended does nothing, so it cannot stop a later query. Both refuse the query with "the
+  query ran longer than the source's N-second timeout". Setup scripts (demo data) still run
+  without it. The DuckDB interrupt assumes one query at a time per connection, and pymssql's
+  timeout (kept by FreeTDS for the whole process) one SQL Server query at a time per process.
+  Numbers and SQL do not change. Databricks is next. See the README's data sources.
 - Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
   bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
   customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
