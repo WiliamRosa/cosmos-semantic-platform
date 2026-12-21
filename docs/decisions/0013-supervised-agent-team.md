@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-11-09
 - **Amended:** 2026-11-11, to match how the team runs (DEC-1 in #29): the schedule, the daily as an issue, identity and the pull request cap
+- **Amended by:** [ADR 0019](0019-autonomous-agent-team.md) (2026-12-21): the agents decide, merge, release and publish; the maintainer vetoes with `hold`
 
 ## Context
 
