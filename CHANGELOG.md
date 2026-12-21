@@ -7,6 +7,10 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-21
+
+This patch release fixes a wrong number: `cosmos import dbt` imported a measure with `non_additive_dimension`, such as a balance or a snapshot, as a plain `sum` with no warning; it now skips that measure and the metrics built on it, and names them in a warning. If you imported a dbt project that has such measures, run the import again. It also adds a `row_filter_gap` line to `explain_change` and `cosmos explain-change`, for the share of a change that a row filter keeps out of a split.
+
 ### Added
 
 - `explain_change` accounts for the share a row filter does not reach (DEC-119). When the
@@ -1713,7 +1717,8 @@ and on the lowest dependency versions this release allows.
   `GET /v1/glossary`.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
-[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.4.0...v0.5.0
