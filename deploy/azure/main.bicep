@@ -21,7 +21,7 @@ param location string = resourceGroup().location
 param namePrefix string = 'cosmossem'
 
 @description('Container image reference. Fixed by the publisher; not exposed in the deployment wizard.')
-param containerImage string = 'ghcr.io/wiliamrosa/cosmos-semantic-demo:latest'
+param containerImage string = 'ghcr.io/wiliamrosa/cosmos-semantic-demo:0.7.0'
 
 @description('Private registry login server (e.g. myregistry.azurecr.io), if containerImage is not publicly pullable. Empty by default: a published offer should reference a public image, so no registry credentials are needed in the customer subscription.')
 param registryServer string = ''
