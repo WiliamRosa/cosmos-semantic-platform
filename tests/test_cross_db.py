@@ -6,7 +6,8 @@ Rolling-window metrics, valid only at day grain, get draws of their own so every
 also with a filter on their time dimension (DEC-34); so do rolling windows over a distinct count,
 recomputed from the facts of each window (DEC-49), grain-to-date metrics with a filter
 on their time dimension (DEC-48), and metrics that read an input at an earlier period, valid
-only at the grains it fits, and requests that return periods with no facts (DEC-72).
+only at the grains it fits, requests that return periods with no facts (DEC-72) and shares of
+the total (DEC-79).
 Conditions on metric values get draws of their own, on plain metrics (DEC-29) and on running
 totals, rolling windows and offsets, with and without a date filter (DEC-58, DEC-68).
 Also checks that a refused request is refused on every data source.
@@ -21,7 +22,7 @@ import random
 
 import pytest
 
-from cosmos_semantic.compiler import TIME_GRAINS, metrics_under, to_date_grain_problem
+from cosmos_semantic.compiler import TIME_GRAINS, is_share, metrics_under, to_date_grain_problem
 from cosmos_semantic.errors import CosmosError
 from cosmos_semantic.planner import Planner, Principal, QueryRequest
 from cosmos_semantic.spec import (
@@ -111,6 +112,9 @@ def _requests(graph, count: int, seed: int):
             isinstance(graph.metrics.get(name), CumulativeMetric)
             and graph.metrics[name].window_months()
         )
+        # Shares of the total (DEC-79) have their own generator, so this sequence draws as
+        # before.
+        and not is_share(graph.metrics.get(name))
     )
     dims = sorted(
         f"{m}.{d}"
@@ -173,6 +177,7 @@ def _rolling_requests(graph, count: int, seed: int):
         name
         for name in set(graph.metrics) | set(graph.measure_owner)
         if not isinstance(graph.metrics.get(name), CumulativeMetric)
+        and not is_share(graph.metrics.get(name))
     )
     days, plain = [], []
     for m, node in graph.models.items():
@@ -337,6 +342,7 @@ def _distinct_window_requests(graph, count: int, seed: int):
         for name in set(graph.metrics) | set(graph.measure_owner)
         if not isinstance(graph.metrics.get(name), CumulativeMetric)
         and not _offset_grains(graph, name)
+        and not is_share(graph.metrics.get(name))
     )
     times, plain = [], []
     for m, node in graph.models.items():
@@ -435,6 +441,7 @@ def _offset_requests(graph, count: int, seed: int):
         for name in set(graph.metrics) | set(graph.measure_owner)
         if not isinstance(graph.metrics.get(name), CumulativeMetric)
         and not _offset_grains(graph, name)
+        and not is_share(graph.metrics.get(name))
     )
     times, plain = [], []
     for m, node in graph.models.items():
@@ -524,6 +531,7 @@ def _metric_filter_requests(graph, count: int, seed: int, windowed: int = 0):
         for name in set(graph.metrics) | set(graph.measure_owner)
         if not isinstance(graph.metrics.get(name), CumulativeMetric)
         and not _offset_grains(graph, name)
+        and not is_share(graph.metrics.get(name))
     )
     dims = sorted(
         f"{m}.{d}"
@@ -604,6 +612,7 @@ def _windowed_metric_filter_requests(graph, count: int, rng: random.Random):
         for name in set(graph.metrics) | set(graph.measure_owner)
         if not isinstance(graph.metrics.get(name), CumulativeMetric)
         and not _offset_grains(graph, name)
+        and not is_share(graph.metrics.get(name))
     )
     times, plain = [], []
     for m, node in graph.models.items():
@@ -658,6 +667,7 @@ def _fill_period_requests(graph, count: int, seed: int):
         for name in set(graph.metrics) | set(graph.measure_owner)
         if not isinstance(graph.metrics.get(name), CumulativeMetric)
         and not _offset_grains(graph, name)
+        and not is_share(graph.metrics.get(name))
     )
     times = sorted(
         f"{m}.{d}"
@@ -696,6 +706,64 @@ def _fill_period_requests(graph, count: int, seed: int):
     return produced
 
 
+def _share_requests(graph, count: int, seed: int):
+    """Requests with a share of the total (DEC-79): one share, with up to two metrics without
+    running totals or offsets, up to two dimensions, up to two request filters and a user
+    whose region the row filter keeps. Its own generator, as for rolling windows."""
+    rng = random.Random(seed)
+    shares = sorted(n for n, m in graph.metrics.items() if is_share(m))
+    plain = sorted(
+        name
+        for name in set(graph.metrics) | set(graph.measure_owner)
+        if not isinstance(graph.metrics.get(name), CumulativeMetric)
+        and not _offset_grains(graph, name)
+        and not is_share(graph.metrics.get(name))
+    )
+    dims = sorted(
+        f"{m}.{d}"
+        for m, node in graph.models.items()
+        for d, spec in node.dimensions.items()
+        if not spec.sensitivity
+    )
+    produced, attempts = [], 0
+    while len(produced) < count and attempts < count * 50:
+        attempts += 1
+        chosen = [
+            f"{d}__{rng.choice(TIME_GRAINS[1:])}"
+            if graph.dimension(graph.resolve_dimension(d)).type == "time"
+            else d
+            for d in rng.sample(dims, rng.randint(0, 2))
+        ]
+        metrics = [rng.choice(shares), *rng.sample(plain, rng.randint(0, 2))]
+        request = QueryRequest(
+            metrics=rng.sample(metrics, len(metrics)),
+            dimensions=chosen,
+            filters=rng.sample(FILTERS, rng.choice([0, 1, 2])),
+        )
+        principal = Principal(
+            user={"region": rng.choice(REGIONS)}, channel=rng.choice(["api", "mcp"])
+        )
+        try:
+            for dialect in DIALECTS:
+                Planner(graph, dialect).plan(request, principal)
+        except CosmosError:
+            continue
+        produced.append((request, principal))
+    return produced
+
+
+def test_share_draws_are_deterministic_and_vary(graph):
+    first = _share_requests(graph, SHARE_PER_RUN, seed=2026)
+    assert len(first) == SHARE_PER_RUN
+    assert first == _share_requests(graph, SHARE_PER_RUN, seed=2026)
+    assert all(any(is_share(graph.metrics.get(m)) for m in r.metrics) for r, _ in first)
+    # Some draws group by a dimension, some do not, and some restrict both sides by the row
+    # filter (a dimension of `customers` requested).
+    assert any(r.dimensions for r, _ in first) and any(not r.dimensions for r, _ in first)
+    traces = [Planner(graph, "duckdb").plan(r, p).trace for r, p in first]
+    assert any(any(f["applied_in"].endswith("_agg_total") for f in t.row_filters) for t in traces)
+
+
 def test_fill_period_draws_are_deterministic_and_vary(graph):
     first = _fill_period_requests(graph, FILL_PERIODS_PER_RUN, seed=2026)
     assert len(first) == FILL_PERIODS_PER_RUN
@@ -706,6 +774,7 @@ def test_fill_period_draws_are_deterministic_and_vary(graph):
 
 REQUESTS_PER_RUN = 80
 FILL_PERIODS_PER_RUN = 10
+SHARE_PER_RUN = 10
 ROLLING_PER_RUN = 12
 ROLLING_DATE_FILTER_PER_RUN = 8
 DISTINCT_WINDOW_PER_RUN = 10
@@ -900,6 +969,9 @@ def test_random_requests_give_the_same_numbers_everywhere(graph, connectors):
     filled = _fill_period_requests(graph, FILL_PERIODS_PER_RUN, seed=2026)
     assert len(filled) == FILL_PERIODS_PER_RUN
     requests += filled
+    shares = _share_requests(graph, SHARE_PER_RUN, seed=2026)
+    assert len(shares) == SHARE_PER_RUN
+    requests += shares
     for i, (request, principal) in enumerate(requests):
         results = {}
         for name, connector in connectors.items():

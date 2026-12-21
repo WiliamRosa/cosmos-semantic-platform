@@ -245,6 +245,7 @@ EXTENSION_ONLY = {
     "revenue_mom_growth": "it uses `revenue_prev_month`, and it reads an input at an earlier period",
     "revenue_yoy_growth": "it reads an input at an earlier period",
     "order_count_7_days_earlier": "it reads an input at an earlier period",
+    "revenue_share": "it is a share of the total",
 }
 # A row filter that reads a business rule.
 RULE_FILTER = {"name": "active_only", "filter": "{rule.active_customer} AND {segment} <> 'x'"}
@@ -965,7 +966,7 @@ def test_ossie_export_same_numbers(graph, tmp_path, source, request):
     other = compile_project(back.project)
     resolver = _glossary_resolver(other)
     assert {"R17", "R18", "A22", "A24"} <= {c.id for c in REFERENCE}
-    assert len(REFERENCE) == 94
+    assert len(REFERENCE) == 100
     for case in REFERENCE:
         result = run_case(case, other, connector, resolver=resolver)
         assert result.status == "pass", f"{case.id}: {result.detail}"
@@ -1060,7 +1061,7 @@ def test_cli_export_ossie(tmp_path, graph):
         app, ["export", "ossie", "-m", str(EXAMPLE), "-o", str(out), "-f", "json"]
     )
     assert result.exit_code == 0, result.output
-    assert "16 warnings" in result.stdout
+    assert "17 warnings" in result.stdout
     assert json.loads(out.read_text(encoding="utf-8"))["name"] == "ecommerce"
     back = import_model("ossie", out).project
     assert _policies(back) == _policies(graph.project)
@@ -1109,7 +1110,9 @@ OFFSETS = (
 TO_DATE = ("revenue_year_to_date", "revenue_month_to_date")
 TRAILING = ("customers_rolling_30_days", "revenue_rolling_7_days", "smallest_order_rolling_7_days")
 DISTINCT_WINDOWS = ("active_customers_30d",)
-CUBE_LOST = ("max_order_value_year_to_date", *DISTINCT_WINDOWS, *MONTH_WINDOWS)
+# Shares of the total (DEC-79): no interchange format carries them yet.
+SHARES = ("revenue_share",)
+CUBE_LOST = ("max_order_value_year_to_date", *DISTINCT_WINDOWS, *MONTH_WINDOWS, *SHARES)
 SPANS_CUBES = ("collection_gap", "items_per_order")
 # Rolling windows in days and running totals of `sum` and `count` measures (DEC-31) the dbt
 # export carries, and the cumulative metrics it does not (a running maximum, a rolling window
@@ -1121,7 +1124,7 @@ ROLLING = (
     "smallest_order_rolling_7_days",
 )
 RUNNING = ("max_order_value_year_to_date",)
-DBT_LOST = (*RUNNING, *DISTINCT_WINDOWS, *MONTH_WINDOWS)
+DBT_LOST = (*RUNNING, *DISTINCT_WINDOWS, *MONTH_WINDOWS, *SHARES)
 LOSS_FLAGS = {"allow_policy_loss": True, "allow_metric_loss": True}
 
 
@@ -1186,9 +1189,11 @@ def test_cube_export_fails_closed(graph, tmp_path):
         for name, window in zip(MONTH_WINDOWS, MONTH_WINDOW_SPANS, strict=True)
     )
     assert str(exc.value) == (
-        "5 metrics (max_order_value_year_to_date, active_customers_30d, "
+        "6 metrics (revenue_share, max_order_value_year_to_date, active_customers_30d, "
         f"{', '.join(MONTH_WINDOWS)}) would NOT be "
-        "exported (max_order_value_year_to_date: it is "
+        "exported (revenue_share: it is a share of the total (`denominator_over: all`, "
+        "DEC-79), whose denominator ignores the query's grouping; a Cube `number` measure "
+        "cannot express it yet; max_order_value_year_to_date: it is "
         "cumulative over a measure that aggregates with `max`, and the Cube export carries "
         "running totals of `sum` and `count` measures only; active_customers_30d: it is a "
         "rolling window over a `count_distinct` measure, which Cosmos recomputes from the facts "
@@ -1402,7 +1407,7 @@ def test_cube_export_round_trip(graph, tmp_path):
     ) in joined
     assert "at the grains Cosmos accepts (month, quarter, year) the shifted rows" in joined
     assert "by `7 days` with a multi-stage" in joined
-    assert len(exported.warnings) == 19
+    assert len(exported.warnings) == 20
 
 
 @pytest.mark.parametrize("source", SOURCES)
@@ -1835,7 +1840,9 @@ def _cube_test_metrics(project: Project) -> Project:
     filtered metrics of every aggregation, a filter on a dimension with an expression, and
     nested division."""
     data = _with_test_metrics(project).model_dump(mode="json")
-    data["metrics"] = [m for m in data["metrics"] if m["name"] not in (*CUMULATIVE, *OFFSETS)]
+    data["metrics"] = [
+        m for m in data["metrics"] if m["name"] not in (*CUMULATIVE, *OFFSETS, *SHARES)
+    ]
     orders = next(m for m in data["semantic_models"] if m["name"] == "orders")
     orders["measures"].append({"name": "largest_order", "agg": "max", "expr": "amount"})
     payments = next(m for m in data["semantic_models"] if m["name"] == "payments")
@@ -3118,7 +3125,7 @@ def test_cube_export_states_each_reason(graph):
     with pytest.raises(MetricLossError) as exc:
         export_cube(project)
     assert str(exc.value).startswith(
-        "16 metrics (max_order_value_year_to_date, active_customers_30d, "
+        "17 metrics (revenue_share, max_order_value_year_to_date, active_customers_30d, "
         f"{', '.join(MONTH_WINDOWS)}, midwest_revenue, "
     )
     warnings = export_cube(project, allow_metric_loss=True).warnings
@@ -3183,8 +3190,8 @@ def test_cli_export_cube(tmp_path):
     assert refused.stdout == ""
     assert "row filter" not in refused.stderr
     assert (
-        "5 metrics (max_order_value_year_to_date, active_customers_30d, revenue_rolling_3_months,"
-        in refused.stderr
+        "6 metrics (revenue_share, max_order_value_year_to_date, active_customers_30d, "
+        "revenue_rolling_3_months," in refused.stderr
     )
     flags = ["--allow-metric-loss"]
     result = runner.invoke(app, ["export", "cube", "-m", str(EXAMPLE), *flags])
@@ -3195,7 +3202,7 @@ def test_cli_export_cube(tmp_path):
     out = tmp_path / "model" / "cubes.yml"
     result = runner.invoke(app, ["export", "cube", "-m", str(EXAMPLE), "-o", str(out), *flags])
     assert result.exit_code == 0, result.output
-    assert "19 warnings" in result.stdout
+    assert "20 warnings" in result.stdout
     assert _without_shift_notes(import_model("cube", out).warnings) == []
 
 
@@ -3253,9 +3260,11 @@ def test_dbt_export_fails_closed(graph):
         for name, window in zip(MONTH_WINDOWS, MONTH_WINDOW_SPANS, strict=True)
     )
     assert str(exc.value) == (
-        "5 metrics (max_order_value_year_to_date, active_customers_30d, "
+        "6 metrics (revenue_share, max_order_value_year_to_date, active_customers_30d, "
         f"{', '.join(MONTH_WINDOWS)}) would NOT be "
-        "exported (max_order_value_year_to_date: it is a running total over a measure that "
+        "exported (revenue_share: it is a share of the total (`denominator_over: all`, "
+        "DEC-79), whose denominator ignores the query's grouping; a MetricFlow ratio cannot "
+        "express it yet; max_order_value_year_to_date: it is a running total over a measure that "
         "aggregates with `max`, and the dbt export carries running totals of `sum` and `count` "
         "measures only; active_customers_30d: a rolling window over a `count_distinct` measure "
         "is recomputed from the facts of each window in Cosmos (DEC-49), and the interchange "
@@ -3452,7 +3461,7 @@ def test_dbt_export_round_trip(graph, tmp_path):
         assert f"{key}: not exported to dbt yet" in joined
     assert "user_context: region" in joined
     assert "not America/New_York" in joined
-    assert len(exported.warnings) == 27
+    assert len(exported.warnings) == 28
 
 
 @pytest.mark.parametrize("source", SOURCES)
@@ -4212,7 +4221,7 @@ def test_dbt_export_states_each_reason(graph):
     with pytest.raises(MetricLossError) as exc:
         export_dbt(project)
     assert str(exc.value).startswith(
-        "23 metrics (max_order_value_year_to_date, active_customers_30d, "
+        "24 metrics (revenue_share, max_order_value_year_to_date, active_customers_30d, "
         f"{', '.join(MONTH_WINDOWS)}, recent_revenue, "
         "january_revenue, "
     )
@@ -4277,7 +4286,7 @@ def test_dbt_export_states_each_reason(graph):
             "returns as NULL where the engine returns 0; it is not exported to dbt"
         )
     lost = {k.split(".", 1)[1] for k, r in reasons.items() if r.endswith("not exported to dbt")}
-    assert len(lost) == 23
+    assert len(lost) == 24
     exported = {m["name"] for m in yaml.safe_load(result.text)["metrics"]}
     assert {*ROLLING, *TO_DATE, "revenue_7d"} <= exported
     assert not exported & lost
@@ -4311,8 +4320,8 @@ def test_cli_export_dbt(tmp_path):
     refused = runner.invoke(app, ["export", "dbt", "-m", str(EXAMPLE), "--allow-policy-loss"])
     assert refused.exit_code == 1
     assert (
-        "5 metrics (max_order_value_year_to_date, active_customers_30d, revenue_rolling_3_months,"
-        in refused.stderr
+        "6 metrics (revenue_share, max_order_value_year_to_date, active_customers_30d, "
+        "revenue_rolling_3_months," in refused.stderr
     )
     flags = ["--allow-policy-loss", "--allow-metric-loss"]
     result = runner.invoke(app, ["export", "dbt", "-m", str(EXAMPLE), *flags])
@@ -4325,7 +4334,7 @@ def test_cli_export_dbt(tmp_path):
     out = tmp_path / "models" / "semantic_models.yml"
     result = runner.invoke(app, ["export", "dbt", "-m", str(EXAMPLE), "-o", str(out), *flags])
     assert result.exit_code == 0, result.output
-    assert "27 warnings" in result.stdout
+    assert "28 warnings" in result.stdout
     assert (
         len(import_model("dbt", out, schema="public").warnings) == len(ROLLING) + 3
     )  # and the three offsets
