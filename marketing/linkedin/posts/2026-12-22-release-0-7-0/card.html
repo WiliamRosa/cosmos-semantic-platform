@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Cosmos Semantic 0.7.0</title>
+<style>
+:root{--bg:#0b1220;--bg2:#0f1a2e;--ink:#f8fafc;--muted:#94a3b8;--sky:#38bdf8}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#222;font-family:Inter,system-ui,sans-serif;color:var(--ink)}
+#card{width:1080px;height:1350px;position:relative;overflow:hidden;padding:96px 88px;display:flex;flex-direction:column;
+ background:radial-gradient(900px 600px at 110% -10%,rgba(56,189,248,.18),transparent 60%),linear-gradient(180deg,var(--bg),var(--bg2))}
+.kicker{font-size:22px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--sky)}
+h1{margin-top:20px;font-size:84px;line-height:1.05;font-weight:800;letter-spacing:-.03em}
+h1 b{color:var(--sky)}
+.items{margin-top:52px;display:flex;flex-direction:column;gap:24px}
+.item{border:1px solid rgba(56,189,248,.3);background:rgba(56,189,248,.06);border-radius:20px;padding:26px 36px}
+.item h3{font-size:34px;font-weight:800}
+.item p{margin-top:8px;font-size:25px;line-height:1.4;color:#cbd5e1}
+code{font:500 23px "DejaVu Sans Mono",monospace;color:var(--sky)}
+.lic{margin-top:28px;font-size:24px;line-height:1.4;color:var(--muted)}
+.footer{position:absolute;left:88px;right:88px;bottom:56px;display:flex;justify-content:space-between;font-size:22px;color:var(--muted)}
+</style></head><body>
+<div id="card">
+<div class="kicker">Release · Cosmos Semantic</div>
+<h1>Version <b>0.7.0</b> is out</h1>
+<div class="items">
+<div class="item"><h3>Signed evidence</h3><p>Every answer can carry an Ed25519 signature. <code>cosmos verify</code> checks it offline.</p></div>
+<div class="item"><h3>Threshold alerts</h3><p>In <code>cosmos check</code>, by webhook or email. Personal data refused.</p></div>
+<div class="item"><h3>Explain a change</h3><p><code>cosmos diff</code> and <code>cosmos explain-change</code>, also in the console.</p></div>
+<div class="item"><h3>CSV for Excel and Power Query</h3><p>From the REST API, verifiable against its signed evidence.</p></div>
+</div>
+<p class="lic">License: from 0.7.0, source-available under the Business Source License 1.1. 0.1.0 to 0.6.0 remain Apache 2.0.</p>
+<div class="footer"><span>cosmosdata.ai</span><span>pip install cosmos-semantic</span></div>
+</div></body></html>
