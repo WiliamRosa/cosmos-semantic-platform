@@ -25,6 +25,14 @@ format or the API; such changes are listed under **Changed**.
   alerts were read as standard SQL without a word. Tests now also cover an explicit `default:`
   and an alert whose metric spans two data sources (read as standard SQL, fail closed), from
   the semantic review of #245.
+- Every command refuses a connections file whose `default:` names no data source when it
+  loads the file, with an error that lists the sources and never the value written (it reads
+  the file after environment variables are expanded). Before, only `cosmos validate
+  --connections` refused it; the others failed later, at the first query, or with a
+  `KeyError`. An empty `default:` is refused too, as `cosmos validate` refuses it.
+  `cosmos reference` and `cosmos demo-data` now print an error in a connections file (this
+  one, or an unset environment variable) as `error: ...` instead of a traceback. From the
+  semantic review of #248.
 - Docs: notes from earlier reviews on a whitespace-only `COSMOS_OIDC_AUDIENCE` (#201),
   `row_filters_partially_applied` with `metric_filters` (#216), subqueries and session
   functions in rules exported to Cube and dbt (#217), and the full values in verified
@@ -466,6 +474,15 @@ format or the API; such changes are listed under **Changed**.
   alert is refused when any one has a `sensitivity` (`cosmos validate`, drafts and
   `cosmos check`). The CI docs also say plainly that `cosmos check` evaluates alerts in `warn`
   mode whenever it opens the data source, and that `--alerts off` turns them off.
+- SQL Server and DuckDB sources now enforce `timeout_seconds` (DEC-92); they used to ignore it,
+  so a runaway query ran on. On SQL Server the driver's query timeout is set before each query
+  (pymssql's `query_timeout`, or pyodbc's connection `timeout`), so a connection the pool
+  keeps after a timeout gets the right value again; on DuckDB a timer interrupts the connection, and a timer that fires after the
+  query ended does nothing, so it cannot stop a later query. Both refuse the query with "the
+  query ran longer than the source's N-second timeout". Setup scripts (demo data) still run
+  without it. The DuckDB interrupt assumes one query at a time per connection, and pymssql's
+  timeout (kept by FreeTDS for the whole process) one SQL Server query at a time per process.
+  Numbers and SQL do not change. Databricks is next. See the README's data sources.
 - Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
   bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
   customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
