@@ -7,6 +7,18 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- `explain_change` accounts for the share a row filter does not reach (DEC-119). When the
+  caller's row filters restrict the split and not the periods' totals (a `customers` row filter
+  with a split by `customers.region`), each split gets a `row_filter_gap` line: each total minus
+  the sum of the split's values, so the split and that line add up to the totals and the change.
+  `checks.contributions.row_filter_gap` records it and a `row_filter_gap:` caveat says why,
+  naming the caller's own row filters by name, never a filter's text. Ratios and averages get
+  the line too, without rate and mix effects. `contributions_sum_to_total` still checks the
+  split's values alone. `cosmos explain-change` prints it as a row of each table and CSV.
+  Without a gap the answer is unchanged; numbers, SQL and `sql_hash` are unchanged.
+
 ### Fixed
 
 - `cosmos import dbt` no longer imports a measure with `non_additive_dimension` (a balance or a

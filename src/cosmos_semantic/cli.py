@@ -593,7 +593,8 @@ def _period(option: str, text: str) -> dict[str, dt.date]:
 
 def _change_rows(result: dict) -> list[dict]:
     """The rows of an `explain_change` answer, one per dimension value in the ranked order
-    the service returns (largest contribution first), then the dimension's `other` row."""
+    the service returns (largest contribution first), then the dimension's `other` row and
+    its `row_filter_gap` row (DEC-119), when the answer has them."""
     rows = []
     for split in result["breakdowns"]:
         for rank, item in enumerate(split["values"], start=1):
@@ -607,6 +608,21 @@ def _change_rows(result: dict) -> list[dict]:
                     "rank": "other",
                     "value": f"({other['values']} more)",
                     **_flat({k: other[k] for k in keys if k in other}),
+                    "present_in": [],
+                }
+            )
+        gap = split.get("row_filter_gap")
+        if gap:
+            # The part of the totals a row filter keeps out of the split (DEC-119): no rate
+            # and mix effects, since its rows are not in the grouped queries.
+            rows.append(
+                {
+                    "dimension": split["dimension"],
+                    "rank": "row_filter_gap",
+                    "value": "(outside the row filter)",
+                    **{k: gap[k] for k in ("before", "after", "change", "share_of_change")},
+                    "rate_effect": None,
+                    "mix_effect": None,
                     "present_in": [],
                 }
             )
@@ -704,6 +720,11 @@ def _print_change_summary(ev: dict, out=typer.echo) -> None:
         f"contributions_sum_to_total {status}  total change "
         f"{_signed(checks['contributions']['total_change'])}  "
         + "  ".join(f"{d}: sum {_signed(c['sum'])}" for d, c in by_dim.items())
+        + (
+            f"  row_filter_gap {_signed(checks['contributions']['row_filter_gap'])}"
+            if "row_filter_gap" in checks["contributions"]
+            else ""
+        )
     )
     out("query_ids " + "  ".join(f"{side}={qid}" for side, qid in ev["query_ids"].items()))
 

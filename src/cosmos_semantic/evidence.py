@@ -596,6 +596,27 @@ SHIFT_SHARE_CAVEAT = (
 CONTRIBUTION_REL_TOLERANCE = 1e-9
 
 
+def _number(value: Fraction, integral: bool) -> int | float:
+    return int(value) if integral and value.denominator == 1 else float(value)
+
+
+def row_filter_gap_caveat(row_filters: list[str]) -> str:
+    """The caveat of an `explain_change` answer whose split a row filter restricts and whose
+    totals it does not (DEC-119, after DEC-83). It names the caller's own row filters by
+    ``model.name`` only, never a filter's text or another user's filter."""
+    names = ", ".join(f"`{name}`" for name in row_filters)
+    models = ", ".join(dict.fromkeys(f"`{name.split('.')[0]}`" for name in row_filters))
+    return (
+        f"row_filter_gap: the row filter {names} restricts the split, which reads "
+        f"{models}, but not the periods' totals, which do not (a row filter applies only "
+        "where its model takes part). The `row_filter_gap` line of each split is the part of "
+        "the totals outside the split's rows (each total minus the sum of the split's "
+        "values), so each split and that line add up to the totals and to the change; "
+        "`contributions_sum_to_total` checks the split's values alone. Filter by a dimension "
+        f"of {models} to restrict the totals too."
+    )
+
+
 def change_evidence(
     grids: dict[str, dict[str, Any]],
     totals_evidence: dict[str, dict[str, Any]],
@@ -604,6 +625,7 @@ def change_evidence(
     splits: dict[str, list[Fraction]],
     integral: bool,
     shift_share: bool = False,
+    row_filter_gap: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The evidence of an `explain_change` answer (DEC-63): the envelopes of its four queries
     (each a `query` envelope, replayable by its `query_id`): per period, the metric grouped by
@@ -614,7 +636,14 @@ def change_evidence(
     its values (``splits``, exact) add up to the change of the independent totals: exactly for
     integers, within ``CONTRIBUTION_REL_TOLERANCE`` of the larger period value for floats. A
     mismatch is not refused: the check fails and a caveat names the dimensions. A ratio or an
-    average (``shift_share``, DEC-84) adds the caveat on its rate and mix effects."""
+    average (``shift_share``, DEC-84) adds the caveat on its rate and mix effects.
+
+    ``row_filter_gap`` (DEC-119), given only when the caller's row filters restrict the grouped
+    queries but not the totals and the two differ, is ``{"change", "row_filters"}``: the exact
+    change of the part of the totals outside the split's rows, and the names of the row
+    filters responsible (``model.name``, the caller's own, as ``policies.row_filters`` shows
+    them). It adds ``checks.contributions.row_filter_gap`` and the `row_filter_gap` caveat;
+    the check itself is unchanged and still checks the split's values alone."""
     total_change = totals["after"] - totals["before"]
     tolerance = 0.0 if integral else CONTRIBUTION_REL_TOLERANCE
     allowed = Fraction(tolerance) * max(abs(totals["before"]), abs(totals["after"]))
@@ -641,6 +670,8 @@ def change_evidence(
             f"The contributions of {failed} do not add up to the change of the periods' "
             "totals; the split does not fully explain the change."
         )
+    if row_filter_gap is not None:
+        caveats.append(row_filter_gap_caveat(row_filter_gap["row_filters"]))
     first = grids["before"]
     warnings: list[dict[str, Any]] = []
     for envelope in queries.values():
@@ -660,6 +691,11 @@ def change_evidence(
                 "total_change": int(total_change) if integral else float(total_change),
                 "relative_tolerance": tolerance,
                 "by_dimension": by_dimension,
+                **(
+                    {"row_filter_gap": _number(row_filter_gap["change"], integral)}
+                    if row_filter_gap is not None
+                    else {}
+                ),
             },
         },
         "queries": queries,
