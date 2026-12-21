@@ -43,7 +43,7 @@ The adoption differentiator is the **ontology**. Databricks Genie has business e
 
 ## Editions (open core)
 
-Cosmos Semantic is open core ([ADR 0005](decisions/0005-open-core.md)): everything that defines or computes a number is Apache 2.0.
+Cosmos Semantic is source-available under the Business Source License 1.1 ([ADR 0020](decisions/0020-business-source-license.md)): all the code is public; commercial production use needs a license, and each version becomes Apache 2.0 after four years.
 
 | Feature | Open core (self-hosted) | Free hosted | Commercial |
 | --- | --- | --- | --- |

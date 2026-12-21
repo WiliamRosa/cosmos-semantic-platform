@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-10-16
+- **Superseded in part by:** [ADR 0020](0020-business-source-license.md) (2026-12-21): the license is the Business Source License 1.1 from version 0.7.0
 
 ## Context
 

@@ -26,7 +26,7 @@ The page is the company's, Cosmos Data&AI, with two products: Cosmos Semantic an
 | Company size | 2-10 employees |
 | Type | Self-employed |
 | Founded | 2026 |
-| Specialties | Semantic Layer, AI Agents, Model Context Protocol, Data Governance, Business Ontology, Metrics Layer, Data Engineering, Analytics Engineering, Databricks, Snowflake, BigQuery, Open Source, Data Quality, FinOps, Lakehouse, Azure Databricks |
+| Specialties | Semantic Layer, AI Agents, Model Context Protocol, Data Governance, Business Ontology, Metrics Layer, Data Engineering, Analytics Engineering, Databricks, Snowflake, BigQuery, Source-available Software, Data Quality, FinOps, Lakehouse, Azure Databricks |
 
 Add a specialty when its feature is merged (for example a new database), never before.
 
@@ -35,10 +35,10 @@ Add a specialty when its feature is merged (for example a new database), never b
 Cosmos Data&AI builds products for data and AI teams that are asked for evidence, not guesses: the number an AI agent gave, the data the company pays to keep. Each answer and each finding comes with the proof behind it, and runs where your data already is. Both products are free on the Azure Marketplace.
 
 Cosmos Semantic: the semantic layer for AI agents
-AI agents that write SQL over raw tables return numbers that look right and that nobody can explain. Cosmos Semantic is an open-source semantic layer with an ontology at its core. You define metrics, business rules and concepts once; agents and apps ask for a governed metric over MCP or REST, and every answer carries its evidence: the expanded formula, the rules applied, the row filters and hashes.
+AI agents that write SQL over raw tables return numbers that look right and that nobody can explain. Cosmos Semantic is a source-available semantic layer with an ontology at its core. You define metrics, business rules and concepts once; agents and apps ask for a governed metric over MCP or REST, and every answer carries its evidence: the expanded formula, the rules applied, the row filters and hashes.
 - The same number on Databricks, Snowflake, BigQuery, Oracle, SQL Server, PostgreSQL, MySQL, MariaDB and DuckDB.
 - A native MCP server, a business glossary, versioned business rules, reconciliation against legacy SQL, and replay of any audited answer.
-- Import from dbt, Power BI, Cube and Apache Ossie. Apache 2.0.
+- Import from dbt, Power BI, Cube and Apache Ossie. Source-available (BSL 1.1).
 
 CosmosProof: Lakehouse FinOps for Azure Databricks
 Most data lakes keep paying for data nobody reads. CosmosProof crosses Unity Catalog lineage with ADLS Gen2 storage activity and shows what costs money, creates risk or holds PII without being used. Each finding has its evidence, a confidence level and a proof hash.
