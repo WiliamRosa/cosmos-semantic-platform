@@ -1141,6 +1141,8 @@ def demo_data_cmd(
         config = load_connections(connections).data_sources[target]
     except KeyError:
         _fail(errors.ModelError(f"data source `{target}` is not in {connections}"))
+    except errors.CosmosError as exc:
+        _fail(exc)
     if config.path:
         Path(config.path).parent.mkdir(parents=True, exist_ok=True)
     connector = connect(config)
@@ -1161,6 +1163,8 @@ def _load_tpch(target: str, connections: Path, scale_factor: float, *, force: bo
         config = load_connections(connections).data_sources[target]
     except KeyError:
         _fail(errors.ModelError(f"data source `{target}` is not in {connections}"))
+    except errors.CosmosError as exc:
+        _fail(exc)
     if config.type != "duckdb":
         _fail(
             errors.ModelError(
@@ -1194,7 +1198,10 @@ def reference(
     from cosmos_semantic.reference import load_cases, run_case
 
     graph = compile_project(load_project(model))
-    conns = load_connections(connections)
+    try:
+        conns = load_connections(connections)
+    except errors.CosmosError as exc:
+        _fail(exc)
     config: DataSourceConfig = conns.data_sources[source or conns.default or "local"]
     connector = connect(config)
     resolver = _glossary_resolver(graph)

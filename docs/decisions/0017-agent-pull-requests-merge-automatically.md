@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-11-25
 - **Amends:** [ADR 0013](0013-supervised-agent-team.md) (protection of `main`, autonomy, daily cycle)
+- **Amended by:** [ADR 0019](0019-autonomous-agent-team.md) (2026-12-21): the agents decide, merge, release and publish; the maintainer vetoes with `hold`
 
 ## Context
 

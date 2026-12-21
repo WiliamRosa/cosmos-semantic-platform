@@ -1,5 +1,6 @@
-"""Import of Databricks metric views (DEC-75, DEC-86): the e-commerce export read back,
-answering the reference queries it can carry with the hand-written SQL's numbers; aggregates
+"""Import of Databricks metric views (DEC-75, DEC-86, DEC-117): the e-commerce export read
+back, answering the reference queries it can carry with the hand-written SQL's numbers, its
+ratio and derived metrics (``MEASURE()`` arithmetic in 1.1) among them; aggregates
 over expressions and measures over measures checked against hand-written SQL; and each shape
 the import skips named in a warning."""
 
@@ -27,8 +28,8 @@ from .test_interchange import SOURCES, _uses_rule
 
 LOSS_FLAGS = {"allow_policy_loss": True, "allow_metric_loss": True}
 REFERENCE = load_cases(CASES) + load_cases(CASES.with_name("queries_advanced.yml"))
-# Measures the export writes inline, as arithmetic of aggregates rather than with `MEASURE()`:
-# ratio and derived metrics.
+# Measures the 0.1 export writes inline, as arithmetic of aggregates: ratio and derived
+# metrics. The 1.1 export writes them with `MEASURE()` (DEC-117), and they come back.
 NOT_PLAIN = (
     "average_order_value",
     "net_revenue",
@@ -55,6 +56,41 @@ UNTYPED_CASES = (
     "A28",
 )
 TYPED_CASES = (*UNTYPED_CASES, "R03", "R06", "R07", "R14", "A06", "A07", "A21", "A86")
+# The cases that also need a ratio or derived metric, answered after a 1.1 round trip.
+COMPOSED_UNTYPED = ("R11",)
+COMPOSED_TYPED = (*COMPOSED_UNTYPED, "R12", "A05", "A85", "A87")
+# The ratio and derived metrics of the example, as a 1.1 round trip brings them back:
+# `orders_per_buyer`, derived as `{order_count} / {buyers}`, is a division of two measures,
+# so it comes back as the ratio of the same numbers.
+COMPOSED = [
+    {
+        "name": "average_order_value",
+        "description": "Average order value",
+        "type": "ratio",
+        "numerator": "revenue",
+        "denominator": "order_count",
+    },
+    {
+        "name": "net_revenue",
+        "description": "Gross revenue minus discounts",
+        "type": "derived",
+        "expr": "{revenue} - {discounts}",
+    },
+    {
+        "name": "discount_rate",
+        "description": "Discounts over gross revenue",
+        "type": "ratio",
+        "numerator": "discounts",
+        "denominator": "revenue",
+    },
+    {
+        "name": "orders_per_buyer",
+        "description": "Orders per buyer (division between integer counts)",
+        "type": "ratio",
+        "numerator": "order_count",
+        "denominator": "buyers",
+    },
+]
 
 
 @pytest.fixture(scope="module")
@@ -114,6 +150,12 @@ SYNONYMS = [
     "views.orders.measures.revenue: `synonyms` (Gross revenue, Receita bruta, faturamento "
     "bruto, vendas, sales) are not imported; in Cosmos they are the `alt_labels` of a glossary "
     "concept that maps to the member",
+    "views.orders.measures.average_order_value: `synonyms` (Average order value, Ticket médio, "
+    "valor médio do pedido, aov) are not imported; in Cosmos they are the `alt_labels` of a "
+    "glossary concept that maps to the member",
+    "views.orders.measures.net_revenue: `synonyms` (Net revenue, Receita líquida, faturamento "
+    "líquido, net sales) are not imported; in Cosmos they are the `alt_labels` of a glossary "
+    "concept that maps to the member",
 ]
 
 
@@ -156,14 +198,18 @@ def test_round_trip_structure(project, tmp_path, version):
         "sum",
         "CASE WHEN status = 'completed' THEN amount END",
     )
-    assert back.project.metrics == []
+    # Version 1.1 writes ratio and derived metrics with `MEASURE()`, and they come back
+    # (DEC-117); version 0.1 writes them inline, which the import skips.
+    assert [
+        m.model_dump(exclude_none=True, exclude_defaults=True) for m in back.project.metrics
+    ] == (COMPOSED if version == "1.1" else [])
     assert back.warnings == [
         *(SYNONYMS if version == "1.1" else []),
         *(
             f"views.orders.measures.{name}: its expression is not one SUM, COUNT, "
             "COUNT(DISTINCT ...), AVG, MIN or MAX of the source's columns, nor arithmetic of "
             "MEASURE() references; skipped"
-            for name in NOT_PLAIN
+            for name in (NOT_PLAIN if version == "0.1" else ())
         ),
         "dimensions: metric views do not declare types, so the 17 dimensions are imported as "
         "categorical (boolean for a comparison); set `type: time` (or number, boolean) where it "
@@ -205,7 +251,7 @@ def test_round_trip_metadata(project, tmp_path):
     measures = {x.name: x for m in back.semantic_models for x in m.measures}
     assert measures["order_count"].description == "Number of orders"
     assert measures["buyers"].description == labelled["description"]
-    [metric] = back.metrics
+    [metric] = [m for m in back.metrics if m.name == "buyer_count"]
     assert metric.model_dump(exclude_none=True, exclude_defaults=True) == {
         "name": "buyer_count",
         "type": "simple",
@@ -234,18 +280,116 @@ def test_round_trip_same_numbers(project, tmp_path, source, request, version):
     those by month, quarter, week and hour."""
     connector = request.getfixturevalue(source)
     back = _round_trip(project, tmp_path, version).project
+    composed = version == "1.1"  # ratio and derived metrics come back (DEC-117)
+    untyped_cases = (*UNTYPED_CASES, *(COMPOSED_UNTYPED if composed else ()))
+    typed_cases = (*TYPED_CASES, *(COMPOSED_TYPED if composed else ()))
     graph = compile_project(back)
     cases = _cases(back, project)
     answered = [c for c in cases if run_case(c, graph, connector).status == "pass"]
-    assert tuple(c.id for c in answered) == tuple(c.id for c in REFERENCE if c.id in UNTYPED_CASES)
+    assert tuple(c.id for c in answered) == tuple(c.id for c in REFERENCE if c.id in untyped_cases)
     typed = compile_project(_typed(back))
     by_id = {c.id: c for c in cases}
-    assert set(TYPED_CASES) <= set(by_id)
-    for case_id in TYPED_CASES:
+    assert set(typed_cases) <= set(by_id)
+    for case_id in typed_cases:
         result = run_case(by_id[case_id], typed, connector)
         assert result.status == "pass", f"{case_id}: {result.detail}"
     # The other cases need a metric the import skipped.
-    assert len(cases) == len(TYPED_CASES)
+    assert len(cases) == len(set(typed_cases))
+
+
+# Ratio and derived metrics over measures and over each other, for the 1.1 round trip
+# (DEC-117), with what each comes back as. The numbers run on every database, so no name here
+# is a reserved word; quoting one in `MEASURE()` is checked in test_databricks_export.py.
+COMPOSED_METRICS = [
+    ({"name": "gross", "type": "simple", "measure": "revenue"}, None),
+    (
+        {"name": "margin", "type": "derived", "expr": "{gross} - {discounts}"},
+        {"type": "derived", "expr": "{gross} - {discounts}"},
+    ),
+    (
+        {"name": "margin_share", "type": "derived", "expr": "{margin} / ({gross} + 1)"},
+        {"type": "derived", "expr": "{margin} / ({gross} + 1)"},
+    ),
+    (
+        {"name": "growth", "type": "derived", "expr": "({revenue} - {discounts}) / {revenue}"},
+        {"type": "derived", "expr": "({revenue} - {discounts}) / {revenue}"},
+    ),
+    (
+        {"name": "pct", "type": "derived", "expr": "100.0 * {discounts} / {revenue}"},
+        {"type": "derived", "expr": "100.0 * {discounts} / {revenue}"},
+    ),
+    (
+        {"name": "half_aov", "type": "derived", "expr": "{aov} / 2"},
+        {"type": "derived", "expr": "{aov} / 2"},
+    ),
+    (
+        {"name": "aov", "type": "ratio", "numerator": "revenue", "denominator": "order_count"},
+        {"type": "ratio", "numerator": "revenue", "denominator": "order_count"},
+    ),
+    (
+        {"name": "discount_share", "type": "ratio", "numerator": "discounts",
+         "denominator": "margin"},
+        {"type": "ratio", "numerator": "discounts", "denominator": "margin"},
+    ),
+    # A ratio with a filter is written inline (the filter goes inside both aggregations),
+    # which the import skips.
+    (
+        {"name": "discounted_aov", "type": "ratio", "numerator": "revenue",
+         "denominator": "order_count", "filter": "{has_discount}"},
+        None,
+    ),
+]  # fmt: skip
+
+
+def _composed_project(project: Project) -> Project:
+    data = project.model_dump(mode="json", exclude_none=True)
+    data["metrics"] = [metric for metric, _ in COMPOSED_METRICS]
+    for model in data["semantic_models"]:
+        model["row_filters"] = []
+    data["glossary"] = data["processes"] = data["business_rules"] = []
+    return Project.model_validate(data)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_round_trip_ratio_and_derived(project, tmp_path, source, request):
+    """Exported in 1.1 with `MEASURE()` and imported back, ratio and derived metrics have the
+    same definitions (DEC-117), in total and by status the same numbers as the original model,
+    and a ratio with a filter, written inline, is skipped with a warning."""
+    connector = request.getfixturevalue(source)
+    original = _composed_project(project)
+    result = _round_trip(original, tmp_path)
+    back = {m.name: m for m in result.project.metrics}
+    for metric, expected in COMPOSED_METRICS:
+        if expected is None:
+            assert metric["name"] not in back
+            continue
+        got = back[metric["name"]].model_dump(exclude_none=True, exclude_defaults=True)
+        assert got == {"name": metric["name"], **expected}
+    # A simple metric without a label comes back as a measure.
+    measures = {x.name: x for m in result.project.semantic_models for x in m.measures}
+    assert (measures["gross"].agg, measures["gross"].expr) == ("sum", "amount")
+    assert any(
+        w.startswith("views.orders.measures.discounted_aov: its expression is not")
+        for w in result.warnings
+    )
+    graphs = compile_project(original), compile_project(result.project)
+    for metric, expected in COMPOSED_METRICS:
+        if expected is None:
+            continue
+        for dims in ([], ["orders.status"]):
+            request_ = QueryRequest(metrics=[metric["name"]], dimensions=dims)
+            rows = []
+            for graph in graphs:
+                sql = (
+                    Planner(graph, connector.dialect, connector.config.schema_map)
+                    .plan(request_)
+                    .sql
+                )
+                rows.append(sorted(tuple(r.values()) for r in connector.execute(sql).to_pylist()))
+            assert len(rows[0]) == len(rows[1])
+            for a, b in zip(*rows, strict=True):
+                assert a[:-1] == b[:-1], (metric["name"], dims)
+                assert a[-1] == pytest.approx(b[-1], rel=1e-9), (metric["name"], dims, a, b)
 
 
 def test_reads_version_1_1_metadata(tmp_path):
@@ -479,8 +623,8 @@ def test_cli_import_databricks(project, tmp_path):
     out = tmp_path / "semantic" / "databricks.yml"
     result = CliRunner().invoke(app, ["import", "databricks", str(source.parent), "-o", str(out)])
     assert result.exit_code == 0, result.output
-    assert "warning: views.orders.measures.net_revenue: its expression" in result.output
-    assert "imported into" in result.output and "6 models, 0 metrics" in result.output
+    assert "warning: views.orders.measures.net_revenue: its expression" not in result.output
+    assert "imported into" in result.output and "6 models, 4 metrics" in result.output
     back = Project.model_validate(yaml.safe_load(out.read_text(encoding="utf-8")))
     assert {m.name for m in back.semantic_models} == {m.name for m in project.semantic_models}
 

@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-20
+- **Amended by:** [ADR 0019](0019-autonomous-agent-team.md) (2026-12-21): the agents decide, merge, release and publish; the maintainer vetoes with `hold`
 
 ## Context
 

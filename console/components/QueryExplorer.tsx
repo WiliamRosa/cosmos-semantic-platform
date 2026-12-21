@@ -79,7 +79,16 @@ type Outcome =
   | { kind: "sql"; preview: SqlPreview }
   | { kind: "error"; message: string };
 
-export function QueryExplorer({ members, initialMetric }: { members: Members; initialMetric?: string }) {
+export function QueryExplorer({
+  members,
+  initialMetric,
+  run,
+}: {
+  members: Members;
+  initialMetric?: string;
+  /** Runs the request another way (View as, DEC-109); the SQL preview is then not offered. */
+  run?: (request: QueryRequest) => Promise<QueryResult>;
+}) {
   const { t } = useI18n();
   const { requireAuth } = useSession();
 
@@ -133,7 +142,7 @@ export function QueryExplorer({ members, initialMetric }: { members: Members; in
     try {
       setOutcome(
         kind === "query"
-          ? { kind: "result", result: await endpoints.query(built.request) }
+          ? { kind: "result", result: await (run ?? endpoints.query)(built.request) }
           : { kind: "sql", preview: await endpoints.sql(built.request) },
       );
     } catch (err) {
@@ -311,10 +320,12 @@ export function QueryExplorer({ members, initialMetric }: { members: Members; in
             />
           </div>
           <div className="ml-auto flex gap-2">
-            <button type="button" className={ghost} disabled={!valid || busy !== null} onClick={() => submit("sql")}>
-              <SquareTerminal className="h-4 w-4" aria-hidden />
-              {busy === "sql" ? t("common.loading") : t("explore.showSql")}
-            </button>
+            {!run && (
+              <button type="button" className={ghost} disabled={!valid || busy !== null} onClick={() => submit("sql")}>
+                <SquareTerminal className="h-4 w-4" aria-hidden />
+                {busy === "sql" ? t("common.loading") : t("explore.showSql")}
+              </button>
+            )}
             <button
               type="button"
               disabled={!valid || busy !== null}

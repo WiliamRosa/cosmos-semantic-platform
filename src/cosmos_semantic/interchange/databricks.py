@@ -6,11 +6,15 @@ entities), as ``source.<key> = <model>.<key>``; its ``dimensions`` are the model
 of the joined models (``customers_segment``); its ``measures`` are the model's measures and the
 simple, ratio and derived metrics whose measures all live on that model.
 
-Each measure is one aggregate expression, built the way the planner builds it: a metric filter
-goes inside the aggregation (``SUM(CASE WHEN status = 'completed' THEN amount END)``), a ratio is
-``CAST(num AS DOUBLE) / NULLIF(den, 0)``, every division in a derived metric is real and null on
-a zero denominator, and ``avg`` averages ``CAST(x AS DOUBLE)``. Metrics are written inline
-rather than with ``MEASURE()`` composition, so they work on every metric view version.
+Each measure and simple metric is one aggregate expression, built the way the planner builds
+it: a metric filter goes inside the aggregation (``SUM(CASE WHEN status = 'completed' THEN
+amount END)``) and ``avg`` averages ``CAST(x AS DOUBLE)``. In version 1.1 (DEC-117) a ratio
+without a filter is ``CAST(MEASURE(`num`) AS DOUBLE) / NULLIF(MEASURE(`den`), 0)`` and a derived
+metric its expression over ``MEASURE()`` of its inputs, each division real and null on a zero
+denominator, as the planner divides; the referenced measures come first in the view, and the
+import reads this form back as the same ratio and derived metrics. A ratio with a filter (the
+filter goes inside both sides' aggregations) and every metric in version 0.1 are written inline,
+as aggregate expressions: ``CAST(num AS DOUBLE) / NULLIF(den, 0)``.
 
 What the export cannot express exactly is refused, unless the caller accepts the loss: running
 totals and rolling windows, offsets, metrics spanning models, and filters on another model, a
@@ -136,6 +140,28 @@ def _divide(num: exp.Expression, den: exp.Expression) -> exp.Expression:
     )
 
 
+def _measure(name: str) -> exp.Expression:
+    """``MEASURE(`name`)``, a reference to another measure of the same metric view; the name is
+    always quoted, so a reserved word (``order``, ``date``) still reads as a name."""
+    return exp.Anonymous(this="MEASURE", expressions=[exp.column(name, quoted=True)])
+
+
+def _dependency_order(names: list[str], refs: dict[str, list[str]]) -> list[str]:
+    """``names`` with each one after those it refers to, otherwise in their order."""
+    ordered: list[str] = []
+
+    def place(name: str, stack: tuple[str, ...]) -> None:
+        if name in ordered or name in stack or name not in names:
+            return
+        for ref in refs.get(name, ()):
+            place(ref, (*stack, name))
+        ordered.append(name)
+
+    for name in names:
+        place(name, ())
+    return ordered
+
+
 def export_databricks(
     project: Project,
     *,
@@ -188,7 +214,7 @@ def metric_views(
     warnings: list[str] = []
     refuse_policy_loss(project, "Databricks", allow_policy_loss, warnings)
 
-    writer = _Writer(graph, warnings, metadata)
+    writer = _Writer(graph, warnings, metadata, compose=metadata)
     if writer.lost and not allow_metric_loss:
         reasons = "; ".join(f"{k}: {v}" for k, v in writer.lost.items())
         raise MetricLossError(
@@ -248,7 +274,9 @@ def metric_views(
 class _Writer:
     """Builds each measure's aggregate expression and decides which view it goes on."""
 
-    def __init__(self, graph, warnings: list[str], metadata: bool = False) -> None:
+    def __init__(
+        self, graph, warnings: list[str], metadata: bool = False, compose: bool = False
+    ) -> None:
         self.graph = graph
         self.warnings = warnings
         self.metadata = metadata  # comments, display names and synonyms (version 1.1)
@@ -276,6 +304,36 @@ class _Writer:
                 )
                 continue
             self.measures[models.pop()].append((metric.name, tree))
+        if compose:
+            self._compose()
+
+    def _compose(self) -> None:
+        """Ratio (without a filter) and derived metrics as ``MEASURE()`` arithmetic of the
+        measures and metrics they use (DEC-117), each written after those it refers to. Every
+        exported metric uses only measures of its own view, and each of them is exported:
+        a metric that uses one that is not is not exported either."""
+        for model, measures in self.measures.items():
+            trees = dict(measures)
+            refs: dict[str, list[str]] = {}
+            for name, _ in measures:
+                composed = self._composed(name)
+                if composed is not None:
+                    trees[name] = composed
+                    refs[name] = [_measure_ref(c) or "" for c in _measure_calls(composed)]
+            ordered = _dependency_order([name for name, _ in measures], refs)
+            self.measures[model] = [(name, trees[name]) for name in ordered]
+
+    def _composed(self, name: str) -> exp.Expression | None:
+        metric = self.graph.metrics.get(name)
+        if isinstance(metric, RatioMetric) and not metric.filter:
+            return _divide(_measure(metric.numerator), _measure(metric.denominator))
+        if isinstance(metric, DerivedMetric) and not metric.inputs:
+            template = parse_template(metric.expr, DIALECT)
+            template.tree = template.tree.transform(
+                lambda n: _divide(n.this, n.expression) if isinstance(n, exp.Div) else n
+            )
+            return substitute(template, _measure)
+        return None
 
     # -- views ------------------------------------------------------------------------------
 
@@ -966,6 +1024,7 @@ class _Reader:
                 raise _Skip(f"it refers to the measure `{ref}`, which was not imported")
         if name in self.taken:
             raise _Skip("another measure or metric already has this name")
+        tree = _plain_divisions(tree)
         top = tree
         while isinstance(top, exp.Paren):
             top = top.this
@@ -982,6 +1041,37 @@ class _Reader:
         if measure.get("comment"):
             metric["description"] = str(measure["comment"])
         self.metrics.append(metric)
+
+
+def _plain_divisions(tree: exp.Expression) -> exp.Expression:
+    """Each division without the guards the export writes around it (DEC-117): a numerator
+    ``CAST(x AS DOUBLE)`` and a denominator ``NULLIF(y, 0)`` are ``x / y``, which in Cosmos is
+    already a real division, null on a zero denominator. Casts and ``NULLIF`` anywhere else
+    are left as they are (and the measure is skipped)."""
+
+    def grouped(node: exp.Expression, left: bool) -> exp.Expression:
+        if isinstance(node, exp.Paren | exp.Literal) or _measure_ref(node) is not None:
+            return node
+        if left and isinstance(node, exp.Mul | exp.Div):
+            return node  # left-associative: `a * b / c` is `(a * b) / c`
+        return exp.Paren(this=node)
+
+    def plain(node: exp.Expression) -> exp.Expression:
+        if not isinstance(node, exp.Div):
+            return node
+        num, den = node.this, node.expression
+        if isinstance(num, exp.Cast) and num.to.this == exp.DataType.Type.DOUBLE:
+            num = grouped(num.this, left=True)
+        if (
+            isinstance(den, exp.Nullif)
+            and isinstance(den.expression, exp.Literal)
+            and not den.expression.is_string
+            and den.expression.this == "0"
+        ):
+            den = grouped(den.this, left=False)
+        return exp.Div(this=num, expression=den)
+
+    return tree.copy().transform(plain)
 
 
 def _own_column(node: exp.Expression) -> str | None:

@@ -1,6 +1,8 @@
-"""Export to Databricks metric views (DEC-42, DEC-73): the YAML's structure, its metadata in
-version 1.1, version 0.1 unchanged, what fails closed, and the same numbers as the planner. On DuckDB each metric view is evaluated by a small emulator (the
-view's measures grouped by a dimension over the source LEFT JOINed to its joins); on Databricks
+"""Export to Databricks metric views (DEC-42, DEC-73, DEC-117): the YAML's structure, its
+metadata in version 1.1, ratio and derived metrics with ``MEASURE()`` in 1.1, version 0.1
+unchanged, what fails closed, and the same numbers as the planner. On DuckDB each metric view
+is evaluated by a small emulator (the view's measures grouped by a dimension over the source
+LEFT JOINed to its joins, ``MEASURE(x)`` read as x's aggregate); on Databricks
 the views are created and queried with ``MEASURE()``, skipped without Databricks credentials."""
 
 from __future__ import annotations
@@ -103,12 +105,14 @@ def test_structure(project):
     assert measures["completed_revenue"] == (
         "SUM(CASE WHEN source.status = 'completed' THEN source.amount END)"
     )
+    # Ratio and derived metrics are `MEASURE()` arithmetic of the measures they use (DEC-117),
+    # each division real and null on a zero denominator, as the planner divides.
     assert measures["average_order_value"] == (
-        "CAST(SUM(source.amount) AS DOUBLE) / NULLIF(COUNT(*), 0)"
+        "CAST(MEASURE(`revenue`) AS DOUBLE) / NULLIF(MEASURE(`order_count`), 0)"
     )
-    assert measures["net_revenue"] == "(SUM(source.amount) - SUM(source.discount))"
+    assert measures["net_revenue"] == "MEASURE(`revenue`) - MEASURE(`discounts`)"
     assert measures["orders_per_buyer"] == (
-        "(CAST(COUNT(*) AS DOUBLE) / NULLIF(COUNT(DISTINCT source.customer_id), 0))"
+        "CAST(MEASURE(`order_count`) AS DOUBLE) / NULLIF(MEASURE(`buyers`), 0)"
     )
     avg = {m["name"]: m["expr"] for m in views["order_items"]["measures"]}["avg_quantity"]
     assert avg == "AVG(CAST(source.quantity AS DOUBLE))"
@@ -157,6 +161,63 @@ def test_version_0_1_is_unchanged(project):
     )
 
 
+def test_measure_composition_order_and_quoting(project):
+    """A metric is written after the measures and metrics it refers to, whatever the order
+    of the project; names are quoted in ``MEASURE()``, so a reserved word stays a name. A
+    ratio with a filter stays inline: the filter goes inside both sides' aggregations."""
+    data = _ungoverned(project).model_dump(mode="json", exclude_none=True)
+    data["metrics"] = [
+        {"name": "margin_share", "type": "derived", "expr": "{margin} / ({order} + 1)"},
+        {"name": "margin", "type": "derived", "expr": "{order} - {discounts}"},
+        {"name": "order", "type": "simple", "measure": "revenue"},
+        {"name": "discount_share", "type": "ratio", "numerator": "discounts",
+         "denominator": "margin"},
+        {"name": "discounted_aov", "type": "ratio", "numerator": "revenue",
+         "denominator": "order_count", "filter": "{has_discount}"},
+    ]  # fmt: skip
+    data["glossary"] = data["processes"] = []  # they name the example's metrics
+    views, _ = metric_views(Project.model_validate(data), **LOSS_FLAGS)
+    measures = [(m["name"], m["expr"]) for m in views["orders"]["measures"]]
+    names = [name for name, _ in measures]
+    assert names[-5:] == ["order", "margin", "margin_share", "discount_share", "discounted_aov"]
+    exprs = dict(measures)
+    assert exprs["margin"] == "MEASURE(`order`) - MEASURE(`discounts`)"
+    assert exprs["margin_share"] == (
+        "CAST(MEASURE(`margin`) AS DOUBLE) / NULLIF((MEASURE(`order`) + 1), 0)"
+    )
+    assert exprs["discount_share"] == (
+        "CAST(MEASURE(`discounts`) AS DOUBLE) / NULLIF(MEASURE(`margin`), 0)"
+    )
+    assert exprs["discounted_aov"] == (
+        "CAST(SUM(CASE WHEN source.discount > 0 THEN source.amount END) AS DOUBLE) / "
+        "NULLIF(COUNT(CASE WHEN source.discount > 0 THEN 1 END), 0)"
+    )
+    # Version 0.1 keeps every metric inline, in the project's order.
+    old, _ = metric_views(Project.model_validate(data), yaml_version="0.1", **LOSS_FLAGS)
+    assert not any("MEASURE" in m["expr"] for v in old.values() for m in v["measures"])
+    assert [m["name"] for m in old["orders"]["measures"]][-5:] == [
+        m["name"] for m in data["metrics"]
+    ]
+
+
+def _expanded(view: dict, text: str) -> str:
+    """A measure's expression with each ``MEASURE(x)`` replaced by ``x``'s own expression."""
+    exprs = {m["name"]: m["expr"] for m in view["measures"]}
+
+    def swap(node: exp.Expression) -> exp.Expression:
+        if isinstance(node, exp.Anonymous) and str(node.this).upper() == "MEASURE":
+            inner = sqlglot.parse_one(
+                _expanded(view, exprs[node.expressions[0].name]), "databricks"
+            )
+            return inner if isinstance(inner, exp.Func | exp.Paren) else exp.Paren(this=inner)
+        return node
+
+    tree = sqlglot.parse_one(text, read="databricks").transform(swap)
+    while isinstance(tree, exp.Paren):
+        tree = tree.this
+    return tree.sql(dialect="databricks")
+
+
 def _without_metadata(views: dict) -> dict:
     out = {}
     for name, view in views.items():
@@ -175,13 +236,22 @@ def test_expressions_same_in_both_versions(example):
     project = load_project(example)
     old, old_warnings = metric_views(project, catalog="main", yaml_version="0.1", **LOSS_FLAGS)
     new, new_warnings = metric_views(project, catalog="main", yaml_version="1.1", **LOSS_FLAGS)
-    assert _without_metadata(new) == _without_metadata(old)
     assert list(new) == list(old)
     for name in old:
-        for key in ("dimensions", "measures"):
-            assert [(m["name"], m["expr"]) for m in new[name].get(key, [])] == [
-                (m["name"], m["expr"]) for m in old[name].get(key, [])
-            ]
+        a, b = _without_metadata(new)[name], _without_metadata(old)[name]
+        assert {k: v for k, v in a.items() if k != "measures"} == (
+            {k: v for k, v in b.items() if k != "measures"}
+        )
+        assert [(m["name"], m["expr"]) for m in new[name].get("dimensions", [])] == [
+            (m["name"], m["expr"]) for m in old[name].get("dimensions", [])
+        ]
+        # 1.1 writes ratio and derived metrics with `MEASURE()` (DEC-117): with each reference
+        # replaced by the measure's expression, they are 0.1's inline expressions.
+        olds = {m["name"]: m["expr"] for m in old[name]["measures"]}
+        news = {m["name"]: m["expr"] for m in new[name]["measures"]}
+        assert set(news) == set(olds)
+        for measure, text in news.items():
+            assert _expanded(new[name], text) == _expanded(old[name], olds[measure]), measure
     assert {v["version"] for v in old.values()} == {0.1}
     assert {v["version"] for v in new.values()} == {1.1}
     # Only the metadata warnings differ.
@@ -423,7 +493,18 @@ def _emulated_sql(view: dict, measure: str, dim: str | None) -> str:
 
     dims = {d["name"]: d["expr"] for d in view["dimensions"]}
     measures = {m["name"]: m["expr"] for m in view["measures"]}
-    select = [own(measures[measure]).as_("m")]
+
+    def measure_sql(name: str) -> exp.Expression:
+        # `MEASURE(x)` is x's aggregate, evaluated over the same group.
+        return own(measures[name]).transform(
+            lambda n: (
+                exp.Paren(this=measure_sql(n.expressions[0].name))
+                if isinstance(n, exp.Anonymous) and str(n.this).upper() == "MEASURE"
+                else n
+            )
+        )
+
+    select = [measure_sql(measure).as_("m")]
     if dim:
         select.insert(0, own(dims[dim]).as_("d"))
     query = exp.select(*select).from_(exp.to_table(view["source"]).as_("source"))

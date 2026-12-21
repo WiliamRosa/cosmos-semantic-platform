@@ -20,7 +20,7 @@ Cosmos Semantic defines metrics, business rules and concepts once, and serves th
 
 **What this offer deploys**
 
-This is a Bring-Your-Own-Azure-subscription offer. It deploys the open-source Cosmos Semantic server (REST API, MCP server, and a read-only console) as an Azure Container App inside your own subscription, alongside a Key Vault and a managed identity for secrets. You own, run and pay for the deployed resources directly; nothing is sent to the publisher.
+This is a Bring-Your-Own-Azure-subscription offer. It deploys the source-available Cosmos Semantic server (REST API, MCP server, and a read-only console) as an Azure Container App inside your own subscription, alongside a Key Vault and a managed identity for secrets. You own, run and pay for the deployed resources directly; nothing is sent to the publisher.
 
 **Capabilities**
 
@@ -30,7 +30,7 @@ This is a Bring-Your-Own-Azure-subscription offer. It deploys the open-source Co
 - Every answer is auditable: formula, rule versions, applied policies, data source, `as_of` date, model and SQL hashes. `cosmos replay` reproduces a past answer exactly.
 - Reconciliation against legacy SQL a team already relies on, with a diagnosed likely cause for each divergence.
 - A read-only console (also in this deployment) for the people who decide rather than build: metric health, business processes as a graph, the full catalog in business words, every audited answer, and usage/cost per agent.
-- Open, no lock-in: the core is Apache 2.0, with import from dbt, Power BI, Cube and Apache Ossie.
+- Open, no lock-in: source-available (Business Source License 1.1; subscribing to this offer grants the commercial license for production use), with import from dbt, Power BI, Cube and Apache Ossie.
 
 **Identity**
 
@@ -59,7 +59,7 @@ After deployment, the app's console is available at `https://<your-app-url>/cons
 
 - Documentation: https://github.com/WiliamRosa/cosmos-semantic-platform/tree/main/docs
 - Live demo of the console: https://wiliamrosa.github.io/cosmos-semantic-platform/
-- Source code (Apache 2.0): https://github.com/WiliamRosa/cosmos-semantic-platform
+- Source code (source-available, BSL 1.1): https://github.com/WiliamRosa/cosmos-semantic-platform
 - Quickstart: https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md
 
 ## Support contact

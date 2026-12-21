@@ -1,6 +1,6 @@
 # Contributing to Cosmos Semantic
 
-Thank you for helping. Cosmos Semantic is open core ([ADR 0005](docs/decisions/0005-open-core.md)): everything that defines or computes a number lives in this repository under the Apache 2.0 license.
+Thank you for helping. Cosmos Semantic is source-available under the Business Source License 1.1 ([ADR 0020](docs/decisions/0020-business-source-license.md)). You contribute under the Developer Certificate of Origin, and your contribution is licensed to the project under the Apache License 2.0, which lets it ship as part of the BSL work; your notices are kept.
 
 ## Where to start
 

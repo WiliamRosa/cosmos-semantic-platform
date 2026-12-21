@@ -9,6 +9,10 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- **License:** from this version, Cosmos Semantic is source-available under the Business Source License
+  1.1, like CosmosProof (ADR 0020). Non-production use and non-commercial production use stay free;
+  commercial production use needs a license, for example through the Azure Marketplace offer. Each
+  version becomes Apache 2.0 four years after its release. Versions 0.1.0 to 0.6.0 remain Apache 2.0.
 - The check for row filters that reach only part of an answer
   (`policies.row_filters_partially_applied`) fails closed when the compiled SQL is nested too
   deeply for the SQL parser (`RecursionError`) or the parser raises `ValueError`: every
@@ -25,10 +29,32 @@ format or the API; such changes are listed under **Changed**.
   alerts were read as standard SQL without a word. Tests now also cover an explicit `default:`
   and an alert whose metric spans two data sources (read as standard SQL, fail closed), from
   the semantic review of #245.
+- Every command refuses a connections file whose `default:` names no data source when it
+  loads the file, with an error that lists the sources and never the value written (it reads
+  the file after environment variables are expanded). Before, only `cosmos validate
+  --connections` refused it; the others failed later, at the first query, or with a
+  `KeyError`. An empty `default:` is refused too, as `cosmos validate` refuses it.
+  `cosmos reference` and `cosmos demo-data` now print an error in a connections file (this
+  one, or an unset environment variable) as `error: ...` instead of a traceback. From the
+  semantic review of #248.
 - Docs: notes from earlier reviews on a whitespace-only `COSMOS_OIDC_AUDIENCE` (#201),
   `row_filters_partially_applied` with `metric_filters` (#216), subqueries and session
   functions in rules exported to Cube and dbt (#217), and the full values in verified
   questions' `--github` annotations (#198).
+
+
+- `cosmos import powerbi` lists the row-level security warnings first, before the DAX and
+  translation warnings, so the security-relevant ones are not lost among them (DEC-118 review
+  notes). When a table has more paths to the role's table than the search follows (20), the
+  warning listing them says the search stopped there. The set of warnings and the imported
+  model are unchanged.
+- Console sign-in requires an audience (DEC-112): `cosmos serve` refuses to start when
+  `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set and `COSMOS_OIDC_AUDIENCE` is not, with a message
+  saying why. Without an audience the server accepts any token the issuer signs, including one
+  issued for another application of the same tenant, and console sign-in (DEC-99) makes such a
+  token one click away. With OIDC but without console sign-in, an issuer without an audience
+  is still allowed: `cosmos check` and the server's startup log warn that any token the issuer
+  signs is accepted. Token verification is otherwise unchanged. See `docs/console.md`.
 
 ### Added
 
@@ -63,6 +89,24 @@ format or the API; such changes are listed under **Changed**.
   server and the number of recipients only, never an address, the user or the password, and a
   failed delivery is a warning with the SMTP code or the error type that never changes the exit
   code. Standard library only. Alerts still notify and never act.
+- **View as** in the console, for admins (DEC-109, first slice): pick a user from the audit
+  log, or enter claims for the declared `user_context` fields, and a channel (a person, or an
+  AI agent through MCP), then see the row filters and personal-data rules that apply to them and
+  run requests as they would. View as only narrows: the admin's own row filters apply as well,
+  so it never shows more than the admin may see. Every answer's evidence and audit record carry
+  `view_as` (who viewed, as what, and the hash of the derived model) and a caveat; such an
+  answer does not replay, is marked in the Answers view and is counted apart in usage. New
+  endpoints `GET /v1/console/view-as`, `POST /v1/console/view-as/policies` and
+  `POST /v1/console/view-as/query`, admins only. See [View as](docs/console.md#view-as).
+- `cosmos export databricks` writes ratio and derived metrics with `MEASURE()` in metric view
+  YAML 1.1 (DEC-117): `CAST(MEASURE(`revenue`) AS DOUBLE) / NULLIF(MEASURE(`order_count`), 0)`
+  and `MEASURE(`revenue`) - MEASURE(`discounts`)` instead of their measures' aggregates inline,
+  each metric after the measures it refers to and every name quoted. `cosmos import databricks`
+  reads the cast numerator and `NULLIF(..., 0)` denominator back as a plain division (real and
+  null on zero in Cosmos), so a model's ratio and derived metrics survive an export and import
+  round trip with the same definitions and numbers; after it the e-commerce example answers 5
+  more reference queries (R11, R12, A05, A85, A87). A ratio with a filter, and every metric with
+  `--yaml-version 0.1` (unchanged), are still written inline.
 - Threshold alerts on metrics in `cosmos check` (DEC-110, first slice). A model declares
   `alerts` (name, metric, time dimension, `grain` day, week or month, optional `filters`,
   `below` or `above` a number, `for` N consecutive periods, optional owner and description),
@@ -420,21 +464,6 @@ format or the API; such changes are listed under **Changed**.
   metric, and the Ossie export keeps it in its Cosmos extension with a warning. No engine
   change; existing `sql_hash` values are unchanged.
 
-### Changed
-
-- `cosmos import powerbi` lists the row-level security warnings first, before the DAX and
-  translation warnings, so the security-relevant ones are not lost among them (DEC-118 review
-  notes). When a table has more paths to the role's table than the search follows (20), the
-  warning listing them says the search stopped there. The set of warnings and the imported
-  model are unchanged.
-- Console sign-in requires an audience (DEC-112): `cosmos serve` refuses to start when
-  `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set and `COSMOS_OIDC_AUDIENCE` is not, with a message
-  saying why. Without an audience the server accepts any token the issuer signs, including one
-  issued for another application of the same tenant, and console sign-in (DEC-99) makes such a
-  token one click away. With OIDC but without console sign-in, an issuer without an audience
-  is still allowed: `cosmos check` and the server's startup log warn that any token the issuer
-  signs is accepted. Token verification is otherwise unchanged. See `docs/console.md`.
-
 ### Fixed
 
 - `cosmos validate --connections connections.yml` reads each alert in the SQL dialect of the data
@@ -475,6 +504,15 @@ format or the API; such changes are listed under **Changed**.
   alert is refused when any one has a `sensitivity` (`cosmos validate`, drafts and
   `cosmos check`). The CI docs also say plainly that `cosmos check` evaluates alerts in `warn`
   mode whenever it opens the data source, and that `--alerts off` turns them off.
+- SQL Server and DuckDB sources now enforce `timeout_seconds` (DEC-92); they used to ignore it,
+  so a runaway query ran on. On SQL Server the driver's query timeout is set before each query
+  (pymssql's `query_timeout`, or pyodbc's connection `timeout`), so a connection the pool
+  keeps after a timeout gets the right value again; on DuckDB a timer interrupts the connection, and a timer that fires after the
+  query ended does nothing, so it cannot stop a later query. Both refuse the query with "the
+  query ran longer than the source's N-second timeout". Setup scripts (demo data) still run
+  without it. The DuckDB interrupt assumes one query at a time per connection, and pymssql's
+  timeout (kept by FreeTDS for the whole process) one SQL Server query at a time per process.
+  Numbers and SQL do not change. Databricks is next. See the README's data sources.
 - Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
   bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
   customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
