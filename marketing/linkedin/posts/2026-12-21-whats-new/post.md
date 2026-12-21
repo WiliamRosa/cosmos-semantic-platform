@@ -33,6 +33,7 @@ All from [CHANGELOG](https://github.com/WiliamRosa/cosmos-semantic-platform/blob
 
 ## Publish
 
+**Published:** 2026-12-21 on the Company Page by the local runner (ADR 0019).
 - **Suggested time:** Monday 2026-12-21, 09:00 São Paulo.
 - **Attach:** `card.png` (1080×1350). If it is missing, render `card.html` with `python marketing/linkedin/render.py marketing/linkedin/posts/2026-12-21-whats-new`.
 - After publishing, change this section to start with **Published:**.
