@@ -32,9 +32,9 @@ The deployed instance authenticates API and MCP calls against **your own** Micro
 
 [FILL IN: state plainly whether the deployed image makes any outbound network call to any publisher-controlled endpoint. As of this draft, the Dockerfile and application code in this repository make none; if that ever changes, this section and the product itself must change together.]
 
-## Open source
+## Source-available
 
-The core of Cosmos Semantic is Apache 2.0 licensed and publicly auditable: https://github.com/WiliamRosa/cosmos-semantic-platform. You, or anyone, can read exactly what the deployed code does.
+Cosmos Semantic is source-available (Business Source License 1.1) and publicly auditable: https://github.com/WiliamRosa/cosmos-semantic-platform. You, or anyone, can read exactly what the deployed code does.
 
 ## Data retention and deletion
 

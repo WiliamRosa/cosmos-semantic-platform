@@ -86,7 +86,7 @@ Not planned: governance of agent actions (it changes the product from reading to
 ## Decisions
 
 - [x] Product name: Cosmos Semantic ([ADR 0005](decisions/0005-open-core.md)).
-- [x] License: open core, with the core under Apache 2.0 ([ADR 0005](decisions/0005-open-core.md)).
+- [x] License: open core, with the core under Apache 2.0 ([ADR 0005](decisions/0005-open-core.md)); since 0.7.0, Business Source License 1.1 ([ADR 0020](decisions/0020-business-source-license.md)).
 - [x] Trademark conflict with Azure Cosmos DB: name kept; repository `cosmos-semantic-platform`.
 - [x] Connectors, data source order, identity and authoring format ([ADR 0007](decisions/0007-connectors-sources-identity-and-import.md)).
 - [x] Phase 2 differentiator: verifiable numbers ([ADR 0008](decisions/0008-verifiable-numbers-as-phase-2-differentiator.md)).

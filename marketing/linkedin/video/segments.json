@@ -1,6 +1,6 @@
 [
   {"id": "github", "scene": "github",
-   "narration": "This is Cosmos Semantic: an open-source semantic layer that makes AI agents get the number right, and prove it."},
+   "narration": "This is Cosmos Semantic: a source-available semantic layer that makes AI agents get the number right, and prove it."},
   {"id": "quickstart", "scene": "github-quickstart",
    "narration": "Getting started is one command: pip install cosmos-semantic."},
   {"id": "pip", "scene": "term", "title": "bash: ~", "prompt": "~ $",
@@ -32,5 +32,5 @@
   {"id": "process", "scene": "process",
    "narration": "Business processes become a graph, from source systems to metrics."},
   {"id": "end", "scene": "end",
-   "narration": "Cosmos Semantic. Open source, Apache 2.0. Try the live demo, no install needed."}
+   "narration": "Cosmos Semantic. Source-available. Try the live demo, no install needed."}
 ]

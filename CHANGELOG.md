@@ -9,6 +9,10 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- **License:** from this version, Cosmos Semantic is source-available under the Business Source License
+  1.1, like CosmosProof (ADR 0020). Non-production use and non-commercial production use stay free;
+  commercial production use needs a license, for example through the Azure Marketplace offer. Each
+  version becomes Apache 2.0 four years after its release. Versions 0.1.0 to 0.6.0 remain Apache 2.0.
 - The check for row filters that reach only part of an answer
   (`policies.row_filters_partially_applied`) fails closed when the compiled SQL is nested too
   deeply for the SQL parser (`RecursionError`) or the parser raises `ValueError`: every

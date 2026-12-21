@@ -1,7 +1,14 @@
 Cosmos Semantic
 Copyright 2026 Wiliam Rosa
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+Since version 0.7.0 this product is licensed under the Business Source License 1.1 (see
+LICENSE): source-available, free for non-production use and for non-commercial production use;
+commercial production use requires a commercial license. Each version converts to the Apache
+License, Version 2.0 on its Change Date. Versions 0.1.0 to 0.6.0 were released under the Apache
+License, Version 2.0, and remain under it.
+
+Contributions made under the Developer Certificate of Origin before and after this change are
+licensed to the project under the Apache License, Version 2.0, and their notices are kept.
 
 This product depends on third-party open source software, distributed under their own
 licenses, including SQLGlot (MIT), Apache Arrow (Apache 2.0), Pydantic (MIT), DuckDB (MIT),

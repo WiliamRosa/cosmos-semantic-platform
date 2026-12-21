@@ -6,17 +6,17 @@ Last updated: [FILL IN DATE OF PUBLICATION]
 
 ## What you are getting
 
-This Azure Marketplace offer ("the Offer") deploys the open-source Cosmos Semantic server (Apache 2.0, https://github.com/WiliamRosa/cosmos-semantic-platform) as an Azure Managed Application into **your own Azure subscription**. [PUBLISHER LEGAL NAME, CosmosData] ("the Publisher") provides the deployment template and, if the listing is paid, the "Get It Now" license/support fee described in the offer's pricing; the Publisher does not host, operate, or have access to the deployed instance.
+This Azure Marketplace offer ("the Offer") deploys the source-available Cosmos Semantic server (Business Source License 1.1, https://github.com/WiliamRosa/cosmos-semantic-platform) as an Azure Managed Application into **your own Azure subscription**. [PUBLISHER LEGAL NAME, CosmosData] ("the Publisher") provides the deployment template and, if the listing is paid, the "Get It Now" license/support fee described in the offer's pricing; the Publisher does not host, operate, or have access to the deployed instance.
 
 ## License
 
-The deployed software's core is licensed under the Apache License, Version 2.0, the same license published in the source repository's `LICENSE` file. These Terms of Use govern your relationship with the Publisher as a Marketplace offer, specifically:
+The deployed software is licensed under the Business Source License 1.1, the license published in the source repository's `LICENSE` file. Subscribing to this Offer grants you a commercial license for production use of the deployed version, for as long as the subscription is active. These Terms of Use govern your relationship with the Publisher as a Marketplace offer, specifically:
 
 - the right to deploy the container image referenced by this offer's template,
 - [FILL IN if the offer is paid: what the fee covers — e.g. support, updates, a specific support SLA],
 - [FILL IN if any part of the offer, such as a future paid tier, is not Apache 2.0].
 
-Nothing here restricts your rights under the Apache 2.0 license to the open-source code itself.
+Nothing here restricts your rights under the Business Source License 1.1 to the source code itself, nor under the Apache License 2.0 to versions released before 0.7.0.
 
 ## Your responsibilities
 
@@ -30,7 +30,7 @@ Nothing here restricts your rights under the Apache 2.0 license to the open-sour
 
 ## Disclaimer of warranty and limitation of liability
 
-[FILL IN with your lawyer's standard language. The underlying Apache 2.0 license already disclaims warranty for the open-source code itself (see the LICENSE file); this section should cover the Marketplace offer relationship specifically, including the deployment template and any paid support.]
+[FILL IN with your lawyer's standard language. The underlying Business Source License 1.1 already disclaims warranty for the source code itself (see the LICENSE file); this section should cover the Marketplace offer relationship specifically, including the deployment template and any paid support.]
 
 ## Changes to the Offer
 
