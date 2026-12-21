@@ -42,6 +42,20 @@ format or the API; such changes are listed under **Changed**.
   functions in rules exported to Cube and dbt (#217), and the full values in verified
   questions' `--github` annotations (#198).
 
+
+- `cosmos import powerbi` lists the row-level security warnings first, before the DAX and
+  translation warnings, so the security-relevant ones are not lost among them (DEC-118 review
+  notes). When a table has more paths to the role's table than the search follows (20), the
+  warning listing them says the search stopped there. The set of warnings and the imported
+  model are unchanged.
+- Console sign-in requires an audience (DEC-112): `cosmos serve` refuses to start when
+  `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set and `COSMOS_OIDC_AUDIENCE` is not, with a message
+  saying why. Without an audience the server accepts any token the issuer signs, including one
+  issued for another application of the same tenant, and console sign-in (DEC-99) makes such a
+  token one click away. With OIDC but without console sign-in, an issuer without an audience
+  is still allowed: `cosmos check` and the server's startup log warn that any token the issuer
+  signs is accepted. Token verification is otherwise unchanged. See `docs/console.md`.
+
 ### Added
 
 - Start without a database on either bundled demo, with a five-step guided tour (DEC-111, first
@@ -75,6 +89,15 @@ format or the API; such changes are listed under **Changed**.
   server and the number of recipients only, never an address, the user or the password, and a
   failed delivery is a warning with the SMTP code or the error type that never changes the exit
   code. Standard library only. Alerts still notify and never act.
+- **View as** in the console, for admins (DEC-109, first slice): pick a user from the audit
+  log, or enter claims for the declared `user_context` fields, and a channel (a person, or an
+  AI agent through MCP), then see the row filters and personal-data rules that apply to them and
+  run requests as they would. View as only narrows: the admin's own row filters apply as well,
+  so it never shows more than the admin may see. Every answer's evidence and audit record carry
+  `view_as` (who viewed, as what, and the hash of the derived model) and a caveat; such an
+  answer does not replay, is marked in the Answers view and is counted apart in usage. New
+  endpoints `GET /v1/console/view-as`, `POST /v1/console/view-as/policies` and
+  `POST /v1/console/view-as/query`, admins only. See [View as](docs/console.md#view-as).
 - `cosmos export databricks` writes ratio and derived metrics with `MEASURE()` in metric view
   YAML 1.1 (DEC-117): `CAST(MEASURE(`revenue`) AS DOUBLE) / NULLIF(MEASURE(`order_count`), 0)`
   and `MEASURE(`revenue`) - MEASURE(`discounts`)` instead of their measures' aggregates inline,
@@ -422,21 +445,6 @@ format or the API; such changes are listed under **Changed**.
   the example already needed); the Databricks export refuses it as it does every cumulative
   metric, and the Ossie export keeps it in its Cosmos extension with a warning. No engine
   change; existing `sql_hash` values are unchanged.
-
-### Changed
-
-- `cosmos import powerbi` lists the row-level security warnings first, before the DAX and
-  translation warnings, so the security-relevant ones are not lost among them (DEC-118 review
-  notes). When a table has more paths to the role's table than the search follows (20), the
-  warning listing them says the search stopped there. The set of warnings and the imported
-  model are unchanged.
-- Console sign-in requires an audience (DEC-112): `cosmos serve` refuses to start when
-  `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set and `COSMOS_OIDC_AUDIENCE` is not, with a message
-  saying why. Without an audience the server accepts any token the issuer signs, including one
-  issued for another application of the same tenant, and console sign-in (DEC-99) makes such a
-  token one click away. With OIDC but without console sign-in, an issuer without an audience
-  is still allowed: `cosmos check` and the server's startup log warn that any token the issuer
-  signs is accepted. Token verification is otherwise unchanged. See `docs/console.md`.
 
 ### Fixed
 

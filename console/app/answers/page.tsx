@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { AnswerList } from "@/components/AnswerList";
+import { AnswerList, viewAsWho } from "@/components/AnswerList";
 import { Pagination, TableFrame } from "@/components/table";
 import {
   BackLink,
@@ -169,6 +169,12 @@ function AnswerBody({ a }: { a: AnswerDetail }) {
           {a.subject} · {a.channel} · {date(a.at)}
         </div>
       </div>
+
+      {a.view_as && (
+        <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+          {t("answers.viewAsDetail", { viewer: a.view_as.viewer ?? "—", who: viewAsWho(a.view_as) })}
+        </div>
+      )}
 
       {a.model_changed && (
         <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
