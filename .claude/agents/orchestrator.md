@@ -44,7 +44,7 @@ If `.claude/PAUSED` exists on `main`, do nothing except post the daily report sa
 7. With nothing to do, open no pull request and propose work in the next daily.
 
 **Daily report (20:00 São Paulo, every day).**
-1. Read the state: open issues and pull requests, their checks and labels, `main`'s CI, releases, community activity, the previous daily and any comment by the maintainer, and the latest comment from the local runner.
+1. Read the state: open issues and pull requests, their checks and labels, `main`'s CI, releases, community activity, the previous daily and any comment by the maintainer, and the latest comments from the local runner, including its **environment** status (Chrome logins, Docker, Databricks, Google Cloud, Partner Center publishing). List every item it reports as DOWN under Risks and blockers with what it blocks, and do not plan work that depends on a dependency that is down (for example, do not expect a `live` status while Databricks is down).
 2. Ask `community-triage` to process new community activity.
 3. Post the daily report (format below) as a new issue labelled `daily`, and close earlier dailies.
 
