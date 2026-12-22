@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 import sqlglot
@@ -56,6 +57,12 @@ def _request(metrics=("order_count",), dimensions=(DAY,), filters=None, **extra)
         fill_periods=True,
         **extra,
     )
+
+
+def _today(graph) -> dt.date:
+    """ "Today" as the engine reads it: in the model's time zone, when it has one."""
+    zone = graph.project.timezone
+    return dt.datetime.now(ZoneInfo(zone)).date() if zone else dt.date.today()
 
 
 def _rows(graph, connector, request):
@@ -141,7 +148,7 @@ def test_every_day_between_the_bounds_is_a_row(graph, duckdb_connector):
         r["orders__ordered_at__day"]: r for r in duckdb_connector.execute(sql).to_pylist()
     }
     days = [r["orders__ordered_at__day"] for r in rows]
-    today = dt.datetime.combine(dt.date.today(), dt.time())
+    today = dt.datetime.combine(_today(graph), dt.time())
     assert days == [today - dt.timedelta(days=27 - i) for i in range(27)]
     empty = [r for r in rows if r["orders__ordered_at__day"] not in with_facts]
     assert empty and len(empty) < len(rows)  # the case proves something
@@ -234,7 +241,7 @@ def test_metric_filters_order_and_limit_apply_to_the_filled_rows(graph, duckdb_c
     _, rows = _rows(graph, duckdb_connector, request)
     days = [r["orders__ordered_at__day"] for r in rows]
     assert len(days) == 3 and days == sorted(days, reverse=True)
-    assert days[0] == dt.datetime.combine(dt.date.today() - dt.timedelta(days=1), dt.time())
+    assert days[0] == dt.datetime.combine(_today(graph) - dt.timedelta(days=1), dt.time())
 
 
 def test_a_row_filter_applies_and_the_series_does_not_depend_on_it(graph, duckdb_connector):
