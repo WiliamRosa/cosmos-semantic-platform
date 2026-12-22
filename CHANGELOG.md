@@ -9,6 +9,15 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- The console's Fresh trust badge reads freshness from the latest `cosmos check` (DEC-116).
+  It reads the freshness each check with a data source records in the runs log (DEC-90, see
+  `docs/ci.md`), so the catalog still runs no data query. Per declared model, on today's date in
+  the project's time zone: yes when the data recorded is within `max_age` today, no when it was
+  stale at the check, needs attention when the check failed or the model changed since, and
+  unknown with no record, with a record older than `max_age`, or with data that has aged past
+  `max_age` since the check. A model skipped because its row filters need a user attribute says
+  so. The badge is the worst of the declared models. Before, it was always unknown. Reasons in
+  English and Portuguese. See `docs/console.md`.
 - A per-caller rate limit on queries over REST and MCP (DEC-158). With
   `COSMOS_QUERY_RATE_LIMIT` set (`60/minute`; also `/second` and `/hour`; off by default),
   `cosmos serve` keeps a token bucket per caller (the subject of an API key or OIDC token, shared
