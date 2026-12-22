@@ -7,6 +7,18 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- The console's Fresh trust badge reads freshness from the latest `cosmos check` (DEC-116).
+  It reads the freshness each check with a data source records in the runs log (DEC-90, see
+  `docs/ci.md`), so the catalog still runs no data query. Per declared model, on today's date in
+  the project's time zone: yes when the data recorded is within `max_age` today, no when it was
+  stale at the check, needs attention when the check failed or the model changed since, and
+  unknown with no record, with a record older than `max_age`, or with data that has aged past
+  `max_age` since the check. A model skipped because its row filters need a user attribute says
+  so. The badge is the worst of the declared models. Before, it was always unknown. Reasons in
+  English and Portuguese. See `docs/console.md`.
+
 ### Fixed
 
 - Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the number of databases reaches the template as its own parameter, `dataSourceCount` (`'1'` to `'5'`), instead of inside `dataSources`. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.

@@ -106,6 +106,11 @@ and the status, never a value, the SQL or a database message.
 An error's full message is printed in the terminal only; a `--github` annotation carries the
 error type, since annotations are public on a public repository.
 
+The console's Fresh trust badge reads the latest measured entry of each model from the runs log
+(DEC-116), so the catalog runs no data query. It says unknown once that entry is older than the
+model's `max_age`: schedule the check at least that often (for `max_age: 1 day`, daily), with
+`--freshness warn` if stale data should not fail the job.
+
 ## Threshold alerts
 
 A model can declare threshold alerts on its metrics, such as "daily net revenue below 5,000 for
