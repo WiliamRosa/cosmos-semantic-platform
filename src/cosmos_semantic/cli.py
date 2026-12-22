@@ -2913,6 +2913,8 @@ def _service(model: Path, connections: Path):
 DEMO_FOLDER = Path("cosmos-demo")
 # `cosmos serve --demo` accepts calls without credentials, so it never listens beyond this host.
 DEMO_HOST = "127.0.0.1"
+# The Host headers an anonymous server on DEMO_HOST answers (Starlette ignores the port).
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 
 
 def _demo_files(demo: str) -> list[Path]:
@@ -2933,52 +2935,96 @@ def _demo_files(demo: str) -> list[Path]:
 
 def _prepare_demo(demo: str) -> Path:
     """`cosmos serve --demo`: `cosmos init --demo <demo>` and `cosmos demo-data` into
-    ./cosmos-demo, unless it already holds that demo, which is then reused as it is. Returns the
-    folder. Refuses a folder that holds anything else."""
+    ./cosmos-demo. A folder that already holds that demo, with the `connections.yml`
+    `cosmos init` generates, is reused: nothing is written if its data file exists, and only
+    the data is loaded if it does not. Anything else is refused before any write, and so is a
+    symbolic link in the way. Returns the folder."""
     import os
 
     from cosmos_semantic import demos
+    from cosmos_semantic.starter import CONNECTIONS
 
     if demo not in demos.DEMOS:
         _fail(errors.ModelError(f"unknown demo `{demo}`; choose one of: {', '.join(demos.DEMOS)}"))
     folder = DEMO_FOLDER
+    data_dir = folder / "data"
+    data_file = data_dir / f"{demo}.duckdb"
+    connections = folder / "connections.yml"
+    expected = CONNECTIONS.replace("{demo}", demo)
+
+    def refuse(reason: str) -> NoReturn:
+        _fail(
+            errors.ModelError(f"{reason}; move it or run from another folder (nothing was written)")
+        )
+        raise AssertionError  # unreachable: _fail exits
+
+    # A link could point the demo's writes (or its anonymous server) at someone else's files.
+    for path in [folder, data_dir, data_file] + [folder / p for p in _demo_files(demo)]:
+        if path.is_symlink():
+            refuse(f"./{path.as_posix()} is a symbolic link; `--demo` does not follow links")
     if folder.exists() and not folder.is_dir():
-        _fail(errors.ModelError(f"./{folder} exists and is not a folder; move it or run elsewhere"))
+        refuse(f"./{folder} exists and is not a folder")
     existing = folder.is_dir() and any(folder.iterdir())
 
     def holds(name: str) -> bool:
         return all((folder / p).is_file() for p in _demo_files(name))
 
-    if existing and not holds(demo):
-        others = [d for d in demos.DEMOS if d != demo and holds(d)]
-        if others:
-            _fail(
-                errors.ModelError(
-                    f"./{folder} holds the {others[0]} demo; run `cosmos serve --demo "
-                    f"{others[0]}`, or move the folder to start the {demo} demo"
+    if existing:
+        if not holds(demo):
+            others = [d for d in demos.DEMOS if d != demo and holds(d)]
+            if others:
+                _fail(
+                    errors.ModelError(
+                        f"./{folder} holds the {others[0]} demo; run `cosmos serve --demo "
+                        f"{others[0]}`, or move the folder to start the {demo} demo"
+                    )
                 )
+            refuse(f"./{folder} exists and is not a Cosmos {demo} demo project")
+        if connections.read_text(encoding="utf-8") != expected:
+            refuse(
+                f"./{connections.as_posix()} is not the one `cosmos init --demo {demo}` "
+                "generates, and `--demo` serves and loads only the demo's own DuckDB file"
             )
-        _fail(
-            errors.ModelError(
-                f"./{folder} exists and is not a Cosmos {demo} demo project; move it or run "
-                "from another folder (nothing was written)"
-            )
-        )
-    if not existing:
+        if data_dir.exists() and not data_dir.is_dir():
+            refuse(f"./{data_dir.as_posix()} exists and is not a folder")
+        if data_file.exists() and not data_file.is_file():
+            refuse(f"./{data_file.as_posix()} exists and is not a file")
+    else:
         typer.echo(f"creating the {demo} demo in ./{folder}")
         _write_project(folder, force=False, demo=demo)
     # The demo's data lives in its own folder, whatever COSMOS_DUCKDB_PATH says elsewhere.
-    data = (folder / "data" / f"{demo}.duckdb").resolve()
+    data = data_file.absolute()
     os.environ["COSMOS_DUCKDB_PATH"] = str(data)
+    # Never load or serve anything but that file, whatever connections.yml turned out to say.
+    parsed = load_connections(connections)
+    source = parsed.data_sources.get("local")
+    if (
+        parsed.default != "local"
+        or set(parsed.data_sources) != {"local"}
+        or source is None
+        or source.type != "duckdb"
+        or not source.path
+        or Path(source.path).absolute() != data
+    ):
+        refuse(f"./{connections.as_posix()} does not point at ./{data_file.as_posix()} only")
     if data.exists():
         typer.echo(f"reusing the {demo} demo in ./{folder}")
     else:
-        _load_demo_data(demo, "local", folder / "connections.yml")
+        _load_demo_data(demo, "local", connections)
     return folder
+
+
+def _loopback_hosts_only(api) -> None:
+    """Answers 400 to a request whose Host header is not 127.0.0.1 or localhost (any port), so
+    a web page cannot reach an anonymous loopback server through DNS rebinding."""
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+    api.add_middleware(TrustedHostMiddleware, allowed_hosts=list(LOOPBACK_HOSTS))
 
 
 @app.command()
 def serve(
+    ctx: typer.Context,
     model: ModelOpt = Path("semantic"),
     connections: ConnOpt = Path("connections.yml"),
     host: str = "127.0.0.1",
@@ -3019,13 +3065,32 @@ def serve(
                     f"only; drop --host {host}"
                 )
             )
+        given = [
+            f"--{name}"
+            for name in ("model", "connections")
+            # By name: Typer may vendor its own copy of click's ParameterSource.
+            if getattr(ctx.get_parameter_source(name), "name", None) == "COMMANDLINE"
+        ]
+        if given:
+            _fail(
+                errors.ModelError(
+                    f"--demo serves ./{DEMO_FOLDER} and takes no {' or '.join(given)}"
+                )
+            )
         folder = _prepare_demo(demo)
         model, connections = folder / "semantic", folder / "connections.yml"
         host, allow_anonymous = DEMO_HOST, True
-        typer.secho(
-            f"console: http://{DEMO_HOST}:{port}/console (development mode, no credentials)",
-            fg=typer.colors.GREEN,
-        )
+        typer.secho(f"console: http://{DEMO_HOST}:{port}/console", fg=typer.colors.GREEN)
+        identity = [n for n in ("COSMOS_OIDC_ISSUER", "COSMOS_DEV_API_KEYS") if os.environ.get(n)]
+        if identity:
+            typer.secho(
+                f"warning: {' and '.join(identity)} set: credentials are checked when sent, "
+                "but --demo also accepts calls without them",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+        else:
+            typer.echo("development mode: calls without credentials are accepted")
     try:
         service, authenticator = _service(model, connections)
     except errors.CosmosError as exc:
@@ -3052,6 +3117,8 @@ def serve(
         mcp_app=mcp_app,
         public_url=os.environ.get("COSMOS_PUBLIC_URL"),
     )
+    if allow_anonymous and host == DEMO_HOST:
+        _loopback_hosts_only(api)
     uvicorn.run(api, host=host, port=port)
 
 

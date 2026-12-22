@@ -52,7 +52,7 @@ rules, row filters, personal data and connecting an AI agent over MCP. Extras: `
 
 ## Console
 
-`cosmos serve` also serves a read-only [console](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/console.md) at `/console`, in English or Portuguese, for people who decide rather than build. To try it on demo data in one command, `pip install "cosmos-semantic[duckdb,testdata,server]"` and run `cosmos serve --demo ecommerce` (or `tpch`): it creates `./cosmos-demo` and serves it on `127.0.0.1` only, without credentials. The console shows:
+`cosmos serve` also serves a read-only [console](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/console.md) at `/console`, in English or Portuguese, for people who decide rather than build. To try it on demo data in one command, `pip install "cosmos-semantic[duckdb,testdata,server]"` and run `cosmos serve --demo ecommerce` (or `tpch`): it creates (or reuses) `./cosmos-demo` and serves it on `127.0.0.1` only, without credentials; see the [quickstart](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md#the-console-in-one-command) for what it refuses. The console shows:
 
 - metric health and ownership;
 - business processes as graphs colored by health;

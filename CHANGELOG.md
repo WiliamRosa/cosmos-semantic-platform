@@ -9,7 +9,11 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
-- `cosmos serve --demo ecommerce|tpch` (DEC-140): a working console in one command. It runs `cosmos init --demo <name>` and `cosmos demo-data` into `./cosmos-demo`, then serves it in development mode (no credentials) on `127.0.0.1` only; any other `--host` is refused before anything is written. An existing demo folder is reused without writing anything; a `cosmos-demo` folder that holds anything else, or the other demo, is refused. The demo's data stays in `cosmos-demo/data/` whatever `COSMOS_DUCKDB_PATH` says. Without `--demo`, `cosmos serve` is unchanged.
+- `cosmos serve --demo ecommerce|tpch` (DEC-140): a working console in one command. It runs `cosmos init --demo <name>` and `cosmos demo-data` into `./cosmos-demo`, then serves it in development mode (calls without credentials are accepted; it warns when `COSMOS_OIDC_ISSUER` or `COSMOS_DEV_API_KEYS` is set) on `127.0.0.1` only: any other `--host`, and `--model` or `--connections`, are refused before anything is written. A folder that holds that demo's files with the generated `connections.yml` is reused: nothing is written when its data file exists, and only the data is loaded when it does not. A folder without those files, holding the other demo or with an edited `connections.yml`, and a symbolic link at `cosmos-demo`, its `data/` or the data file, are refused without writing. The demo's data goes only into `cosmos-demo/data/<name>.duckdb`, whatever `COSMOS_DUCKDB_PATH` says. Without `--demo`, `cosmos serve` is unchanged except as below.
+
+### Changed
+
+- `cosmos serve --allow-anonymous` bound to `127.0.0.1` (and `serve --demo`) answers only requests whose `Host` header is `127.0.0.1` or `localhost`, on any port; others get 400. A web page can no longer reach the anonymous server through DNS rebinding. A server bound to another address, or with credentials required, accepts any `Host` as before.
 
 ### Fixed
 

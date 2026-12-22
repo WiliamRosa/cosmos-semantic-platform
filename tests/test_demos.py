@@ -277,9 +277,22 @@ def served(monkeypatch, tmp_path):
     # `serve --demo` points COSMOS_DUCKDB_PATH at the demo's file; restore it after the test.
     monkeypatch.setenv("COSMOS_DUCKDB_PATH", str(tmp_path / "elsewhere.duckdb"))
     monkeypatch.chdir(tmp_path)
-    calls = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append(kw))
+    calls = _Calls()
+
+    def run(app, **kw):
+        calls.append(kw)
+        calls.apps.append(app)
+
+    monkeypatch.setattr(uvicorn, "run", run)
     return calls
+
+
+class _Calls(list):
+    """The keyword arguments of each uvicorn.run call; `apps` holds the apps it was given."""
+
+    def __init__(self):
+        super().__init__()
+        self.apps = []
 
 
 def _snapshot(folder):
@@ -298,6 +311,7 @@ def test_serve_demo_creates_the_folder_and_serves_on_loopback(served, tmp_path):
         assert con.execute("SELECT count(*) FROM public.customers").fetchone()[0] == 2_000
     assert served == [{"host": "127.0.0.1", "port": 8080}]
     assert "http://127.0.0.1:8080/console" in result.output
+    assert "development mode: calls without credentials are accepted" in result.output
 
 
 def test_serve_demo_reuses_an_existing_demo_and_writes_nothing(served, tmp_path):
@@ -387,3 +401,100 @@ def test_serve_without_demo_is_unchanged(served, tmp_path):
     assert result.exit_code == 0, result.output
     assert served == [{"host": "0.0.0.0", "port": 8080}]
     assert not (tmp_path / "cosmos-demo").exists()
+
+
+def _get(app, host, path="/v1/members"):
+    from fastapi.testclient import TestClient
+
+    # No lifespan (`with`): the MCP session manager may start only once per app.
+    return TestClient(app).get(path, headers={"host": host})
+
+
+def test_serve_demo_answers_loopback_host_names_only(served):
+    # DNS rebinding: a page on evil.example whose name resolves to 127.0.0.1 sends its own Host.
+    assert CliRunner().invoke(app, ["serve", "--demo", "ecommerce"]).exit_code == 0
+    api = served.apps[0]
+    for host in ("127.0.0.1:8080", "localhost:8080", "127.0.0.1", "localhost"):
+        assert _get(api, host).status_code == 200, host
+    for host in ("evil.example", "evil.example:8080", "127.0.0.1.evil.example", "0.0.0.0:8080"):
+        assert _get(api, host).status_code == 400, host
+        assert _get(api, host, "/console").status_code == 400, host
+
+
+def test_anonymous_loopback_serve_checks_the_host_too(served, tmp_path):
+    write_starter(tmp_path)
+    runner = CliRunner()
+    assert runner.invoke(app, ["serve", "--allow-anonymous"]).exit_code == 0
+    assert _get(served.apps[-1], "localhost:8080").status_code == 200
+    assert _get(served.apps[-1], "evil.example").status_code == 400
+    # Bound elsewhere on purpose, the server keeps answering any Host, as before.
+    assert runner.invoke(app, ["serve", "--allow-anonymous", "--host", "0.0.0.0"]).exit_code == 0
+    assert _get(served.apps[-1], "evil.example").status_code == 200
+
+
+def test_serve_demo_refuses_an_edited_connections_file(served, tmp_path):
+    folder = tmp_path / "cosmos-demo"
+    write_starter(folder)
+    elsewhere = tmp_path / "mine.duckdb"
+    text = (folder / "connections.yml").read_text(encoding="utf-8")
+    (folder / "connections.yml").write_text(
+        text.replace("${COSMOS_DUCKDB_PATH:-data/ecommerce.duckdb}", str(elsewhere)),
+        encoding="utf-8",
+    )
+    before = _snapshot(folder)
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 1
+    assert "is not the one `cosmos init --demo ecommerce` generates" in result.output
+    assert _snapshot(folder) == before and served == [] and not elsewhere.exists()
+
+
+@pytest.mark.parametrize(
+    "link", ["cosmos-demo", "cosmos-demo/data", "cosmos-demo/data/ecommerce.duckdb"]
+)
+def test_serve_demo_refuses_symbolic_links(served, tmp_path, link):
+    target = tmp_path / "target"
+    target.mkdir()
+    if link != "cosmos-demo":
+        write_starter(tmp_path / "cosmos-demo")
+        (tmp_path / "cosmos-demo" / "data").mkdir(exist_ok=True)
+        if link.endswith(".duckdb"):
+            target = target / "real.duckdb"
+            target.write_bytes(b"")
+        else:
+            (tmp_path / "cosmos-demo" / "data").rmdir()
+    try:
+        (tmp_path / link).symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 1 and "is a symbolic link" in result.output
+    assert served == [] and list(tmp_path.joinpath("target").iterdir()) in ([], [target])
+    assert not target.is_file() or target.stat().st_size == 0
+
+
+def test_serve_demo_refuses_a_dangling_symbolic_link(served, tmp_path):
+    try:
+        (tmp_path / "cosmos-demo").symlink_to(tmp_path / "gone", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 1 and "is a symbolic link" in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert not (tmp_path / "gone").exists() and served == []
+
+
+@pytest.mark.parametrize("option", [["--model", "semantic"], ["-c", "connections.yml"]])
+def test_serve_demo_takes_no_model_or_connections(served, tmp_path, option):
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce", *option])
+    assert result.exit_code == 1 and "takes no" in result.output
+    assert served == [] and not (tmp_path / "cosmos-demo").exists()
+
+
+def test_serve_demo_warns_when_identity_is_configured(served, tmp_path, monkeypatch):
+    keys = tmp_path / "keys.yml"
+    keys.write_text("keys: {k1: {subject: a@example.com, user: {region: Midwest}}}\n")
+    monkeypatch.setenv("COSMOS_DEV_API_KEYS", str(keys))
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 0, result.output
+    assert "warning: COSMOS_DEV_API_KEYS set" in result.output
+    assert "calls without credentials are accepted" not in result.output
