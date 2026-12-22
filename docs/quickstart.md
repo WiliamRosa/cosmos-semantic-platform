@@ -68,12 +68,15 @@ queries, evidence and row filters work as on any other source. The rules:
   reported by table name only (`could not read the file behind table customers`), never with
   the file's rows or path. Errors in `connections.yml` name `files.<table>`; `cosmos validate`
   shows the path as written in the file, never the value of an environment variable.
-- CSV column types are detected from every row of the file. Numbers with a decimal point
+- CSV column types are detected from every row of the file, so each CSV is read in full when
+  Cosmos connects. Numbers with a decimal point
   are `DOUBLE` (floating point: `0.1 + 0.2 + 0.3` is `0.6000000000000001`), and a date such as
   `01/02/2026` is read day-first (1 February). Write dates as ISO (`2026-02-01`), and use
   Parquet, which keeps its `DECIMAL` and `DATE` types, for exact amounts.
 - A view reads its file again on every query, so an answer, its evidence and a replay reflect
   the file as it is at that moment: a changed file gives a different number for the same SQL.
+  A file whose columns changed is reported as not matching the columns of its table: reconnect
+  (restart the server) after changing a file's columns.
 - Whoever can write to the folder of `connections.yml` is trusted: the paths are checked when
   Cosmos connects, and DuckDB reads the files when a query runs, so a file or folder replaced
   in between (by a symlink, say) is read as it is then.

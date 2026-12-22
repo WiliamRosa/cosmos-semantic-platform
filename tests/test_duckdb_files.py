@@ -525,3 +525,33 @@ def test_csv_types_are_detected_from_every_row(tmp_path):
     connector = connect(config)
     assert connector.execute("SELECT sum(x) AS s FROM vals").to_pylist() == [{"s": 30001.5}]
     connector.close()
+
+
+def test_a_file_replaced_without_a_header_does_not_leak_its_first_row(tmp_path):
+    """DuckDB's binder error would list the new first row as candidate column names."""
+    conns = load_connections(_project(tmp_path, FILES))
+    graph = compile_project(load_project(tmp_path / "semantic"))
+    engine = Engine(graph, conns)
+    service = SemanticService(engine, audit_path=tmp_path / "audit.jsonl")
+    request = QueryRequest(metrics=["revenue"], dimensions=["customers.region"])
+    assert service.query(request, NORTH)["rows"]
+    (tmp_path / "data" / "customers.csv").write_text(
+        "Ann,victim.person@secret.test\nBob,other.person@secret.test\n", encoding="utf-8"
+    )
+    with pytest.raises(ConnectorError) as info:
+        service.query(request, NORTH)
+    message = str(info.value)
+    assert "does not match the columns of the file behind" in message
+    assert "reconnect if the file changed" in message
+    for value in ("Ann", "victim.person", "secret.test", "Candidate", str(tmp_path)):
+        assert value not in message
+    assert info.value.__cause__ is None and info.value.__suppress_context__
+    engine.close()
+
+
+def test_binder_errors_on_other_tables_keep_their_text(tmp_path):
+    conns = load_connections(_project(tmp_path, {"customers": "data/customers.csv"}))
+    connector = connect(conns.data_sources["files"])
+    with pytest.raises(ConnectorError, match="nope"):
+        connector.execute("SELECT nope FROM range(3)")
+    connector.close()

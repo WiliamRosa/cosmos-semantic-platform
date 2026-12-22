@@ -432,6 +432,20 @@ class DuckDBConnector(Connector):
             if state["interrupted"]:
                 raise _timeout_error(self.config) from None
             raise
+        except self._duckdb.BinderException as exc:
+            # A file replaced after connect (by one without a header, say) makes DuckDB list
+            # its first row as candidate column names: name the table only (DEC-161). The
+            # file's columns reach the query through its view only, so a query that reads no
+            # `files` table keeps DuckDB's message (its candidates are other tables' columns).
+            tables = self._query_file_tables(sql) if self._file_paths else []
+            if not tables:
+                raise
+            log.warning("binder error on the files behind %s (%s)", tables, type(exc).__name__)
+            noun = "table" if len(tables) == 1 else "tables"
+            raise ConnectorError(
+                f"the query does not match the columns of the file behind {noun} "
+                f"{', '.join(f'`{t}`' for t in tables)}; reconnect if the file changed"
+            ) from None
         except (
             self._duckdb.DataError,
             self._duckdb.InvalidInputException,
@@ -457,17 +471,17 @@ class DuckDBConnector(Connector):
         """The `files` tables an error is about: those whose path it names, else those the
         query reads, else all of them."""
         named = [t for t, p in self._file_paths.items() if p in error]
-        if named:
-            return named
+        return named or self._query_file_tables(sql) or list(self._file_paths)
+
+    def _query_file_tables(self, sql: str) -> list[str]:
+        """The `files` tables the query reads, by name."""
         with contextlib.suppress(Exception):
             read = {
                 ".".join(part for part in (table.db, table.name) if part).lower()
                 for table in sqlglot.parse_one(sql, read="duckdb").find_all(exp.Table)
             }
-            found = [t for t in self._file_paths if t.lower() in read]
-            if found:
-                return found
-        return list(self._file_paths)
+            return [t for t in self._file_paths if t.lower() in read]
+        return []
 
     def run_script(self, sql: str) -> None:
         self._con.execute(sql)
