@@ -12,10 +12,11 @@ caller, and refuse a case when a row filter applies to it: row filters cannot be
 hand-written SQL, so its row diff could show rows the caller may not see.
 
 ``COSMOS_QUERY_RATE_LIMIT`` (DEC-158, off by default) limits how many queries each caller runs:
-``query``, ``dimension_values`` and ``explain_change`` (one request each) take a token from the
-caller's bucket (``QueryRateLimiter``); over the limit they raise a RateLimitError, audited,
-before anything is compiled or run. Showing SQL (``compile``) does not reach the database and
-is not limited."""
+``query``, ``dimension_values``, ``explain_change`` and ``replay`` with a requester (one request
+each) take a token from the caller's bucket (``QueryRateLimiter``); over the limit they raise a
+RateLimitError, audited, before anything is compiled or run. Showing SQL (``compile``) does not
+reach the database and is not limited. Reconciliation is bounded by
+``COSMOS_RECONCILE_MIN_INTERVAL`` instead, not by this limit."""
 
 from __future__ import annotations
 
@@ -1656,6 +1657,10 @@ class SemanticService:
             # An answer produced under View as (DEC-109) ran with another user's claims
             # narrowed by the viewer's own; replaying it as a plain query could widen it.
             raise PolicyError(f"query `{query_id}` was produced under View as; it does not replay")
+        if requester is not None:
+            # A replay runs SQL: it counts against the caller's query rate limit (DEC-158).
+            # The CLI (no requester) is not limited.
+            self.admit_query(requester, record["request"], event="replay")
         request = QueryRequest.model_validate(record["request"])
         principal = Principal(
             user=original.get("user_context") or {},

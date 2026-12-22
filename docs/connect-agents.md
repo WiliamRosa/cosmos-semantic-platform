@@ -30,9 +30,10 @@ Authorization: Bearer <token>
 | Anonymous (local development and demos) | `cosmos serve --allow-anonymous` | Nothing. Anyone who reaches the server can use it |
 
 When the server sets `COSMOS_QUERY_RATE_LIMIT` (such as `60/minute`, DEC-158), each user runs at
-most that many queries; past it, the tools `query`, `dimension_values` and `explain_change`
-answer `RateLimitError` with `retry_after_seconds`, and REST answers 429 with `Retry-After`.
-Showing SQL is not limited. See [the architecture](architecture.md#security).
+most that many queries; past it, the tools `query`, `dimension_values`, `explain_change` and
+`replay` answer `RateLimitError` with `retry_after_seconds`, and REST answers 429 with
+`Retry-After`. Showing SQL is not limited. Reconciliation is bounded by
+`COSMOS_RECONCILE_MIN_INTERVAL` instead, not by this limit. See [the architecture](architecture.md#security).
 
 The MCP endpoint is an OAuth protected resource. A request without a valid token gets HTTP 401
 with a `WWW-Authenticate` header that points to `/.well-known/oauth-protected-resource`, which

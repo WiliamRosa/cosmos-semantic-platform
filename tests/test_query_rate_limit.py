@@ -333,3 +333,39 @@ def test_service_query_raises_rate_limit_error_with_retry_after(graph, duckdb_co
     with pytest.raises(RateLimitError) as raised:
         service.query(QueryRequest(**REQUEST), who)
     assert 1 <= raised.value.retry_after <= 60
+
+
+# -- replay ------------------------------------------------------------------------------------
+
+
+def test_rest_replay_is_limited(graph, duckdb_connector, tmp_path):
+    service = _service(graph, duckdb_connector, tmp_path, "")
+    _limited(service, 2, 60.0)
+    client = TestClient(create_app(service, _authenticator(graph)))
+    a = {"X-API-Key": "key-a"}
+    answer = client.post("/v1/query", headers=a, json=REQUEST)
+    query_id = answer.json()["evidence"]["query_id"]
+    replayed = client.post(f"/v1/replay/{query_id}", headers=a)
+    assert replayed.status_code == 200 and replayed.json()["verdict"] == "identical"
+    over = client.post(f"/v1/replay/{query_id}", headers=a)
+    assert over.status_code == 429 and over.headers["Retry-After"] == "30"
+    refusal = _refusals(service)[-1]
+    assert refusal["event"] == "replay" and refusal["principal"]["subject"] == "a@example.com"
+    # The command line (no requester) is not limited.
+    assert service.replay(query_id)["verdict"] == "identical"
+    # Another user's query is refused for ownership before the limit is consulted.
+    b = {"X-API-Key": "key-b"}
+    assert client.post(f"/v1/replay/{query_id}", headers=b).status_code == 403
+
+
+def test_mcp_replay_is_limited(graph, duckdb_connector, tmp_path, monkeypatch):
+    service = _service(graph, duckdb_connector, tmp_path, "")
+    _limited(service, 2, 60.0)
+    server = build_mcp(service, _authenticator(graph))
+    monkeypatch.setenv("COSMOS_API_KEY", "key-a")
+    query_id = _call(server, "query", metrics=["order_count"])["evidence"]["query_id"]
+    assert _call(server, "replay", query_id=query_id)["verdict"] == "identical"
+    refused = _call(server, "replay", query_id=query_id)
+    assert refused["error"] == "RateLimitError" and refused["retry_after_seconds"] == 30
+    refusal = _refusals(service)[-1]
+    assert refusal["event"] == "replay" and refusal["principal"]["channel"] == "mcp"
