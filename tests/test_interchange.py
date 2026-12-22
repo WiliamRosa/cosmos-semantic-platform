@@ -3078,6 +3078,151 @@ def test_dbt_import_skips_to_date_over_avg_or_distinct_count(tmp_path, spec, agg
     assert validated.exit_code == 0, validated.output
 
 
+_NON_ADDITIVE = {"name": "balance_at", "window_choice": "max"}
+
+
+@pytest.mark.parametrize("spec", ["legacy", "latest"])
+def test_dbt_import_skips_non_additive_measures(tmp_path, spec):
+    """A measure with `non_additive_dimension` (a balance: MetricFlow reads the last value
+    over `balance_at`) does not add up over that dimension, so it is not imported as a plain
+    sum: it is skipped with a warning, with every metric built on it, while a measure next to
+    it still imports (DEC-155)."""
+    if spec == "legacy":
+        doc = {
+            "semantic_models": [
+                {
+                    "name": "accounts",
+                    "model": "ref('accounts')",
+                    "entities": [{"name": "account", "type": "primary", "expr": "account_id"}],
+                    "dimensions": [{"name": "balance_at", "type": "time"}],
+                    "measures": [
+                        {
+                            "name": "balance",
+                            "agg": "sum",
+                            "expr": "amount",
+                            "non_additive_dimension": _NON_ADDITIVE,
+                        },
+                        {"name": "deposits", "agg": "sum", "expr": "deposit"},
+                    ],
+                }
+            ],
+            "metrics": [
+                {"name": "total_balance", "type": "simple", "type_params": {"measure": "balance"}},
+                {
+                    "name": "balance_k",
+                    "type": "derived",
+                    "type_params": {"expr": "total_balance / 1000", "metrics": ["total_balance"]},
+                },
+                {
+                    "name": "balance_per_deposit",
+                    "type": "ratio",
+                    "type_params": {"numerator": "balance", "denominator": "deposits"},
+                },
+                {
+                    "name": "balance_ytd",
+                    "type": "cumulative",
+                    "type_params": {"measure": "balance", "grain_to_date": "year"},
+                },
+                {
+                    "name": "total_deposits",
+                    "type": "simple",
+                    "type_params": {"measure": "deposits"},
+                },
+                {
+                    "name": "deposits_k",
+                    "type": "derived",
+                    "type_params": {"expr": "total_deposits / 1000", "metrics": ["total_deposits"]},
+                },
+            ],
+        }
+        where = "semantic_models.accounts"
+        dependents = [
+            ("total_balance", "balance"),
+            ("balance_k", "total_balance"),
+            ("balance_per_deposit", "balance"),
+            ("balance_ytd", "balance"),
+        ]
+        kept = {"total_deposits", "deposits_k"}
+    else:
+        doc = {
+            "models": [
+                {
+                    "name": "accounts",
+                    "semantic_model": True,
+                    "columns": [
+                        {"name": "account_id", "entity": {"type": "primary", "name": "account"}},
+                        {"name": "balance_at", "dimension": {"type": "time"}},
+                    ],
+                    "metrics": [
+                        {
+                            "name": "balance",
+                            "type": "simple",
+                            "agg": "sum",
+                            "expr": "amount",
+                            "non_additive_dimension": _NON_ADDITIVE,
+                        },
+                        {"name": "deposits", "type": "simple", "agg": "sum", "expr": "deposit"},
+                        {
+                            "name": "balance_k",
+                            "type": "derived",
+                            "expr": "balance / 1000",
+                            "input_metrics": ["balance"],
+                        },
+                        {
+                            "name": "balance_per_deposit",
+                            "type": "ratio",
+                            "numerator": "balance",
+                            "denominator": "deposits",
+                        },
+                        {
+                            "name": "balance_ytd",
+                            "type": "cumulative",
+                            "input_metric": "balance",
+                            "grain_to_date": "year",
+                        },
+                        {
+                            "name": "deposits_k",
+                            "type": "derived",
+                            "expr": "deposits / 1000",
+                            "input_metrics": ["deposits"],
+                        },
+                    ],
+                }
+            ]
+        }
+        where = "models.accounts"
+        dependents = [
+            ("balance_k", "balance"),
+            ("balance_per_deposit", "balance"),
+            ("balance_ytd", "balance"),
+        ]
+        kept = {"deposits_k"}
+    path = tmp_path / "dbt" / "models.yml"
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    graph, warnings = imported("dbt", path.parent, schema="public")
+    assert "balance" not in graph.measure_owner
+    assert graph.measure_owner["deposits"] == "accounts"
+    assert set(graph.metrics) == kept
+    assert warnings == [
+        f"{where}: measure `balance` has `non_additive_dimension: balance_at`; it does not add "
+        "up over `balance_at` (MetricFlow reads one end of it, as for a balance or a snapshot), "
+        "which Cosmos does not compute yet; measure skipped, with the metrics built on it",
+        *(
+            f"metrics.{name}: depends on `{ref}`, which was not imported; skipped"
+            for name, ref in dependents
+        ),
+    ]
+    runner = CliRunner()
+    out = tmp_path / "imported.yml"
+    imported_cli = runner.invoke(
+        app, ["import", "dbt", str(path.parent), "-o", str(out), "--schema", "public"]
+    )
+    assert imported_cli.exit_code == 0, imported_cli.output
+    validated = runner.invoke(app, ["validate", "-m", str(out)])
+    assert validated.exit_code == 0, validated.output
+
+
 def test_cube_export_states_each_reason(graph):
     data = _without_policies(_without_business(graph.project))
     data["metrics"] += [

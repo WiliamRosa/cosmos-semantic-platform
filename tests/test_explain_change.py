@@ -288,11 +288,49 @@ def test_row_filters_apply_to_every_period_query(source, graph, request):
     assert evidence["checks"]["contributions_sum_to_total"] is True
 
 
-def test_a_split_the_total_does_not_share_fails_the_check(graph, duckdb_connector):
+def hand_written_aov(connector, period: dict[str, str], extra: str = "") -> tuple[float, int]:
+    """Revenue and the number of orders in a period, written by hand as `hand_written`."""
+
+    def day(value: str) -> str:
+        return f"'{value}'" if connector.dialect == "tsql" else f"DATE '{value}'"
+
+    end = (dt.date.fromisoformat(period["end"]) + dt.timedelta(days=1)).isoformat()
+    sql = (
+        "SELECT SUM(o.amount) AS revenue, COUNT(*) AS orders "
+        "FROM public.orders o LEFT JOIN public.customers c ON o.customer_id = c.customer_id "
+        f"WHERE o.ordered_at >= {day(period['start'])} AND o.ordered_at < {day(end)} {extra}"
+    )
+    sql = remap_sql(sql, connector.dialect, connector.config.schema_map)
+    revenue, orders = tuple(connector.execute(sql).to_pylist()[0].values())
+    return float(revenue), int(orders)
+
+
+def _assert_gap_caveat(evidence: dict) -> None:
+    """The `row_filter_gap` caveat (DEC-119) names the caller's own row filter by name, never
+    its text, besides the DEC-83 caveat of the totals."""
+    caveats = evidence["caveats"]
+    (gap,) = [c for c in caveats if c.startswith("row_filter_gap:")]
+    assert "`customers.by_region`" in gap and "`row_filter_gap` line" in gap
+    assert "$user" not in gap and "{region}" not in gap and "Midwest" not in gap
+    assert any(c.startswith("row_filter_not_applied:") for c in caveats)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_a_split_the_totals_do_not_share_gets_a_row_filter_gap_line(source, graph, request):
     """Grouping by a customer's region joins `customers`, whose row filter then applies; the
-    ungrouped total does not join it, so `query` returns every region's revenue. The split
-    does not explain that total: the check fails and a caveat says so, rather than silently."""
-    service = _service(graph, duckdb_connector)
+    ungrouped totals do not join it, so `query` returns every region's revenue (DEC-83). The
+    check of the split alone still fails, and the `row_filter_gap` line (DEC-119) is each total
+    minus the Midwest revenue, so the split and that line add up to the totals."""
+    connector = request.getfixturevalue(source)
+    service = _service(graph, connector)
+    midwest = {
+        side: hand_written(connector, period, "AND c.region = 'Midwest'")["Midwest"]
+        for side, period in (("before", BEFORE), ("after", AFTER))
+    }
+    every = {
+        side: sum(hand_written(connector, period).values())
+        for side, period in (("before", BEFORE), ("after", AFTER))
+    }
     change = ChangeRequest(
         metric="revenue", before=BEFORE, after=AFTER, dimensions=["customers.region"]
     )
@@ -300,14 +338,107 @@ def test_a_split_the_total_does_not_share_fails_the_check(graph, duckdb_connecto
     evidence = result["evidence"]
     assert evidence["queries"]["before"]["policies"]["row_filters"]
     assert evidence["queries"]["before_total"]["policies"]["row_filters"] == []
-    assert result["before"]["value"] == pytest.approx(
-        sum(hand_written(duckdb_connector, BEFORE).values())
+    for side in ("before", "after"):
+        assert result[side]["value"] == pytest.approx(every[side], rel=1e-9)
+
+    (split,) = result["breakdowns"]
+    assert [v["value"] for v in split["values"]] == ["Midwest"]
+    assert list(split) == ["dimension", "values", "other", "row_filter_gap", "value_count"]
+    gap = split["row_filter_gap"]
+    assert gap["before"] == pytest.approx(every["before"] - midwest["before"], rel=1e-9)
+    assert gap["after"] == pytest.approx(every["after"] - midwest["after"], rel=1e-9)
+    expected = (every["after"] - midwest["after"]) - (every["before"] - midwest["before"])
+    assert gap["change"] == pytest.approx(expected, rel=1e-9, abs=1e-6)
+    # The split and the line add up to the totals and their change, to the last digit.
+    (value,) = split["values"]
+    for key in ("before", "after", "change"):
+        whole = result["change"] if key == "change" else result[key]["value"]
+        assert Fraction(value[key]) + Fraction(gap[key]) == pytest.approx(
+            Fraction(whole), rel=1e-12, abs=1e-9
+        )
+    assert value["share_of_change"] + gap["share_of_change"] == pytest.approx(1.0)
+
+    # The check of the split alone is unchanged: it fails, and still says so.
+    checks = evidence["checks"]
+    assert checks["contributions_sum_to_total"] is False
+    assert checks["contributions"]["by_dimension"]["customers.region"]["passed"] is False
+    assert checks["contributions"]["row_filter_gap"] == gap["change"]
+    assert any("`customers.region` do not add up" in c for c in evidence["caveats"])
+    _assert_gap_caveat(evidence)
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_a_ratio_split_the_totals_do_not_share_gets_a_row_filter_gap_line(source, graph, request):
+    """The same gap for a ratio (DEC-84): the split's values add up to the Midwest average
+    order value, the totals are every region's, and the line is the difference."""
+    connector = request.getfixturevalue(source)
+    service = _service(graph, connector)
+    expected = {}
+    for side, period in (("before", BEFORE), ("after", AFTER)):
+        revenue, orders = hand_written_aov(connector, period)
+        mw_revenue, mw_orders = hand_written_aov(connector, period, "AND c.region = 'Midwest'")
+        expected[side] = revenue / orders - mw_revenue / mw_orders
+    change = ChangeRequest(
+        metric="average_order_value",
+        before=BEFORE,
+        after=AFTER,
+        dimensions=["customers.region"],
     )
-    assert evidence["checks"]["contributions_sum_to_total"] is False
-    assert (
-        evidence["checks"]["contributions"]["by_dimension"]["customers.region"]["passed"] is False
+    result = service.explain_change(change, MIDWEST)
+    (split,) = result["breakdowns"]
+    gap = split["row_filter_gap"]
+    assert set(gap) == {"before", "after", "change", "share_of_change"}  # no rate and mix
+    assert gap["before"] == pytest.approx(expected["before"], rel=1e-9)
+    assert gap["after"] == pytest.approx(expected["after"], rel=1e-9)
+    assert gap["change"] == pytest.approx(
+        expected["after"] - expected["before"], rel=1e-6, abs=1e-9
     )
-    assert "`customers.region` do not add up" in evidence["caveats"][-1]
+    (value,) = split["values"]
+    for key in ("before", "after"):
+        assert value[key] + gap[key] == pytest.approx(result[key]["value"], rel=1e-12)
+    assert value["change"] + gap["change"] == pytest.approx(result["change"], abs=1e-9)
+    assert result["evidence"]["checks"]["contributions"]["row_filter_gap"] == gap["change"]
+    _assert_gap_caveat(result["evidence"])
+
+
+def test_no_gap_keeps_the_answer_shape(graph, open_graph, duckdb_connector):
+    """Without a gap (no row filter, or one every query applies), no line, no check entry and
+    no caveat: the answer is the one before DEC-119."""
+    for g, filters in ((open_graph, []), (graph, [REGION_KNOWN])):
+        change = ChangeRequest(
+            metric="revenue",
+            before=BEFORE,
+            after=AFTER,
+            dimensions=["customers.region"],
+            filters=filters,
+        )
+        result = _service(g, duckdb_connector).explain_change(change, MIDWEST)
+        (split,) = result["breakdowns"]
+        assert list(split) == ["dimension", "values", "other", "value_count"]
+        evidence = result["evidence"]
+        assert "row_filter_gap" not in evidence["checks"]["contributions"]
+        assert not any(c.startswith("row_filter_gap:") for c in evidence["caveats"])
+
+
+def test_a_row_filter_that_keeps_every_row_adds_no_line():
+    """A row filter only the grouped queries apply, but which keeps every row: no gap."""
+    from cosmos_semantic.service import _row_filter_gap
+
+    def answer(filters):
+        return {"evidence": {"policies": {"row_filters": filters}}}
+
+    applied = [{"model": "customers", "name": "by_region", "applied_in": "orders"}]
+    results = {side: answer(applied) for side in ("before", "after")}
+    whole = {side: answer([]) for side in ("before", "after")}
+    totals = {"before": Fraction(10), "after": Fraction(12)}
+    assert _row_filter_gap(results, whole, totals, dict(totals), True) is None
+    # Floats: within the relative tolerance of the evidence check.
+    near = {side: v + Fraction(1, 10**12) for side, v in totals.items()}
+    assert _row_filter_gap(results, whole, totals, near, False) is None
+    gap = _row_filter_gap(results, whole, totals, {"before": 7, "after": 12}, True)
+    assert gap == {"before": 3, "after": 0, "change": -3, "row_filters": ["customers.by_region"]}
+    # The same filter applied to the totals too: no gap to attribute to it.
+    assert _row_filter_gap(results, results, totals, {"before": 7, "after": 12}, True) is None
 
 
 def test_rest_and_mcp_return_the_service_answer(open_clients, monkeypatch):

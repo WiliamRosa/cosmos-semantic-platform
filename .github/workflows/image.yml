@@ -1,0 +1,60 @@
+name: image
+
+# Pushing a tag `vX.Y.Z` builds the Azure Marketplace image (deploy/azure/Dockerfile) and publishes
+# it as ghcr.io/wiliamrosa/cosmos-semantic-demo:X.Y.Z, with this workflow's GITHUB_TOKEN (no stored
+# token). main.bicep pins that versioned tag, so a Managed Application package always deploys the
+# image it was certified with; the release that bumps the version also bumps the pin.
+#
+# The package was first pushed by hand. For GITHUB_TOKEN to write to it, the package's settings on
+# GitHub must give this repository write access ("Manage Actions access"), once.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build and push, without the v (must match pyproject.toml)"
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref }}
+      - name: Version
+        id: version
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          expected="${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}"
+          test "$version" = "${expected#v}" || { echo "pyproject.toml says $version, not ${expected#v}"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/azure/Dockerfile
+          push: true
+          tags: ghcr.io/wiliamrosa/cosmos-semantic-demo:${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/WiliamRosa/cosmos-semantic-platform
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.licenses=BUSL-1.1
+      - name: Smoke test the published image
+        run: |
+          image=ghcr.io/wiliamrosa/cosmos-semantic-demo:${{ steps.version.outputs.version }}
+          docker run -d --name smoke -p 8080:8080 "$image"
+          for i in $(seq 1 30); do curl -fs http://localhost:8080/healthz && break; sleep 2; done
+          curl -fs http://localhost:8080/healthz
+          docker rm -f smoke

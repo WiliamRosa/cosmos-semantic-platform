@@ -12,7 +12,14 @@ Semantic layer with a verifiable ontology: agents get the same number everywhere
 
 (99 characters)
 
+## Summary (Azure portal)
+
+Defines metrics, business rules and a bilingual glossary once, then serves them to AI agents over MCP and to BI tools, with evidence on every answer. Runs in your own Azure subscription.
+
 ## Description (long)
+
+Partner Center's description editor drops anything that looks like an HTML tag, so the text below never uses angle brackets (a `<placeholder>` here once cut the description short and failed certification policy 100.1.3.1 on 2026-12-22). Check the end of the pasted text before submitting.
+
 
 AI agents that write SQL over raw tables return numbers that look right and that nobody can explain: "revenue" has three definitions, "active customer" means 60 days to one team and 90 to another.
 
@@ -24,7 +31,7 @@ This is a Bring-Your-Own-Azure-subscription offer. It deploys the source-availab
 
 **Capabilities**
 
-- Multi-database: the same model runs unmodified on Databricks, Snowflake, BigQuery, Oracle, SQL Server, Postgres, MySQL, MariaDB and DuckDB.
+- Multi-database: the same model runs unmodified on Databricks, Snowflake, Oracle, SQL Server, Postgres, MySQL, MariaDB, DuckDB, BigQuery and Trino.
 - A bilingual (English/Portuguese) business glossary in SKOS, versioned business rules with owners and tests, and a knowledge graph linking metrics to the teams, systems and processes that depend on them.
 - A native MCP server: agents find a concept, ask for a governed metric, and get deterministic SQL back, never raw table access.
 - Every answer is auditable: formula, rule versions, applied policies, data source, `as_of` date, model and SQL hashes. `cosmos replay` reproduces a past answer exactly.
@@ -32,13 +39,17 @@ This is a Bring-Your-Own-Azure-subscription offer. It deploys the source-availab
 - A read-only console (also in this deployment) for the people who decide rather than build: metric health, business processes as a graph, the full catalog in business words, every audited answer, and usage/cost per agent.
 - Open, no lock-in: source-available (Business Source License 1.1; subscribing to this offer grants the commercial license for production use), with import from dbt, Power BI, Cube and Apache Ossie.
 
+**Your data**
+
+Start with the bundled demo, or connect up to five of your own databases in the same deployment: PostgreSQL, Azure SQL Database and SQL Server, MySQL and MariaDB, Oracle, Snowflake, Databricks and Trino. Enter a host and a login, or paste the connection string you already have (JDBC, ADO.NET or native). Every password and connection string is stored in the deployment's own Key Vault.
+
 **Identity**
 
 Authenticates every API and MCP call against your own Microsoft Entra ID tenant. No separate user database, no credentials held by the publisher.
 
 **Getting started**
 
-After deployment, the app's console is available at `https://<your-app-url>/console`. See the [quickstart](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md) for defining your own semantic model, and the [documentation](https://github.com/WiliamRosa/cosmos-semantic-platform/tree/main/docs) for connecting a real data source and Microsoft Entra ID.
+After deployment, open the managed application in the Azure portal: its Outputs list `consoleUrl`, the address of the console. See the [quickstart](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md) for defining your own semantic model, and the [documentation](https://github.com/WiliamRosa/cosmos-semantic-platform/tree/main/docs) for connecting a real data source and Microsoft Entra ID.
 
 ## Search keywords (max 3)
 

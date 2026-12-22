@@ -18,6 +18,56 @@ format or the API; such changes are listed under **Changed**.
   SQL of every request without the other dimension is unchanged on every dialect. Reference
   cases A96 and A97.
 
+### Fixed
+
+- Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the number of databases reaches the template as its own parameter, `dataSourceCount` (`'1'` to `'5'`), instead of inside `dataSources`. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.
+
+## [0.8.0] - 2026-12-22
+
+This release lets the Azure Marketplace deployment connect several of your own databases at once, of seven types, each by host and login or by the connection string you already have (JDBC, ADO.NET or native). The Azure image now ships those drivers, and is published to GHCR by a workflow on every release tag. It is the engine and image behind Marketplace package 1.2.0. Deployments of package 1.1.0 keep working.
+
+### Added
+
+- Azure Marketplace: several databases in one deployment, each by host and login or by
+  connection string (#271). The wizard's Data source step now offers **My databases**: up to
+  five databases of any of PostgreSQL, Azure SQL Database / SQL Server, MySQL / MariaDB, Oracle,
+  Snowflake, Databricks and Trino, the first one being the default source. A connection string
+  can be a JDBC URL (`jdbc:postgresql://`, `jdbc:sqlserver://`, `jdbc:mysql://`,
+  `jdbc:oracle:thin:@`, `jdbc:snowflake://`, `jdbc:databricks://`, `jdbc:trino://`), the ADO.NET
+  string the Azure portal shows, or the native URI; `cosmos_semantic.connection_strings` turns
+  it into the driver's settings, reads only the properties it knows and refuses any other by
+  name, and keeps TLS on unless the string turns it off. Each password and connection string is
+  a Key Vault secret read through a Key Vault reference; the container's start-up
+  (`cosmos_semantic.azure_runtime`) keeps them in the environment only. The Azure image now
+  ships the MySQL, Oracle, Snowflake, Databricks and Trino drivers (1.2 GB, from 0.7 GB).
+  Deployments of package 1.1.0 (one database, `dataSourceMode=customer`) keep working.
+- An `image` workflow builds and publishes the Azure image to GHCR on every release tag.
+
+## [0.7.1] - 2026-12-21
+
+This patch release fixes a wrong number: `cosmos import dbt` imported a measure with `non_additive_dimension`, such as a balance or a snapshot, as a plain `sum` with no warning; it now skips that measure and the metrics built on it, and names them in a warning. If you imported a dbt project that has such measures, run the import again. It also adds a `row_filter_gap` line to `explain_change` and `cosmos explain-change`, for the share of a change that a row filter keeps out of a split.
+
+### Added
+
+- `explain_change` accounts for the share a row filter does not reach (DEC-119). When the
+  caller's row filters restrict the split and not the periods' totals (a `customers` row filter
+  with a split by `customers.region`), each split gets a `row_filter_gap` line: each total minus
+  the sum of the split's values, so the split and that line add up to the totals and the change.
+  `checks.contributions.row_filter_gap` records it and a `row_filter_gap:` caveat says why,
+  naming the caller's own row filters by name, never a filter's text. Ratios and averages get
+  the line too, without rate and mix effects. `contributions_sum_to_total` still checks the
+  split's values alone. `cosmos explain-change` prints it as a row of each table and CSV.
+  Without a gap the answer is unchanged; numbers, SQL and `sql_hash` are unchanged.
+
+### Fixed
+
+- `cosmos import dbt` no longer imports a measure with `non_additive_dimension` (a balance or a
+  snapshot, which MetricFlow reads at one end of that dimension) as a plain `sum`, which gave a
+  wrong number with no warning. The measure, or a latest-spec simple metric with it, is skipped
+  with a warning that names it and its non-additive dimension, together with every metric built
+  on it (simple, ratio, derived, cumulative); Cosmos does not compute non-additive measures yet.
+  Imports without `non_additive_dimension` are unchanged (DEC-155).
+
 ## [0.7.0] - 2026-12-21
 
 This release changes the license: from 0.7.0, Cosmos Semantic is source-available under the Business Source License 1.1 (ADR 0020); non-commercial production use stays free, commercial production use needs a license (for example through the Azure Marketplace offer), and 0.1.0 to 0.6.0 remain Apache 2.0. It adds threshold alerts on metrics in `cosmos check`, delivered by webhook or email; signed evidence and `cosmos verify`; CSV answers from the REST API for Excel and Power Query; stale data in `cosmos check`; Ready for agents with verified questions; MCP prompts; `cosmos diff` and `cosmos explain-change`; and Power BI dynamic row-level security as row filters. The console gains sign-in through the identity provider, trust badges, "Why this number?", "Why did this change?", Test the connection, a Create my model draft, a "View as" preview, CSV downloads and a guided tour on either bundled demo. `cosmos check` now evaluates alerts by default (in `warn` mode; `--alerts off` turns them off), console sign-in requires an audience, alerts refuse personal data more thoroughly, and Oracle no longer rejects a request grouped by a time dimension reached through a bridge.
@@ -1703,7 +1753,9 @@ and on the lowest dependency versions this release allows.
   `GET /v1/glossary`.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
-[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.1...v0.8.0
+[0.7.1]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.4.0...v0.5.0
