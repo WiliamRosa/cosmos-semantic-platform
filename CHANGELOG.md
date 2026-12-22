@@ -9,6 +9,15 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- The console's Fresh trust badge reads freshness from the latest `cosmos check` (DEC-116).
+  It reads the freshness each check with a data source records in the runs log (DEC-90, see
+  `docs/ci.md`), so the catalog still runs no data query. Per declared model, on today's date in
+  the project's time zone: yes when the data recorded is within `max_age` today, no when it was
+  stale at the check, needs attention when the check failed or the model changed since, and
+  unknown with no record, with a record older than `max_age`, or with data that has aged past
+  `max_age` since the check. A model skipped because its row filters need a user attribute says
+  so. The badge is the worst of the declared models. Before, it was always unknown. Reasons in
+  English and Portuguese. See `docs/console.md`.
 - `cosmos serve --demo ecommerce|tpch` (DEC-140): a working console in one command. It runs `cosmos init --demo <name>` and `cosmos demo-data` into `./cosmos-demo`, then serves it in development mode (calls without credentials are accepted; when `COSMOS_OIDC_ISSUER` or `COSMOS_DEV_API_KEYS` is set, it warns and requires credentials, as `cosmos serve` does) on `127.0.0.1` only: any other `--host`, and `--model` or `--connections`, are refused before anything is written. A folder that holds that demo's files with the generated `connections.yml` is reused: nothing is written when its data file exists, and only the data is loaded when it does not. A folder without those files, holding the other demo or with an edited `connections.yml`, and a symbolic link at `cosmos-demo`, its `data/` or the data file, are refused without writing. The demo's data goes only into `cosmos-demo/data/<name>.duckdb`, whatever `COSMOS_DUCKDB_PATH` says. Without `--demo`, `cosmos serve` is unchanged except as below.
 
 ### Changed
