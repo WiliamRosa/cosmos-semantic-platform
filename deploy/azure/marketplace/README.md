@@ -14,4 +14,4 @@ Prepared while the Partner Center business verification for `administrator@cosmo
 - Legal review and finalization of the privacy policy and terms of use, then publishing them at stable URLs (e.g. as pages on the GitHub Pages blog or a CosmosData site) so `listing.md`'s placeholder links can be filled in.
 - A support email decision.
 - Waiting for Partner Center business verification to clear (ETA 2026-11-25 as of this writing).
-- The container image: `main.bicep` pins `ghcr.io/wiliamrosa/cosmos-semantic-demo:0.7.0`, public on GHCR (pushed 2026-12-21). Each release pushes a new versioned tag and updates the default before `az bicep build`.
+- The container image: `main.bicep` pins `ghcr.io/wiliamrosa/cosmos-semantic-demo:0.8.0`, public on GHCR (published by `image.yml` on 2026-12-22). Each `v*` tag publishes a new versioned image; bump this default to it before `az bicep build`.

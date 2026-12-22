@@ -27,9 +27,9 @@ docker rm -f cosmos-demo
 `main.bicep`'s `containerImage` parameter defaults to a versioned public image, `ghcr.io/wiliamrosa/cosmos-semantic-demo:<version>` (0.7.0 today): a published offer should use a public image, since the customer's subscription needs no registry credentials to pull it, and a versioned tag, so a package always deploys the image it was certified with. The `image` workflow (`.github/workflows/image.yml`) builds and pushes `ghcr.io/wiliamrosa/cosmos-semantic-demo:<version>` on every release tag, with the workflow's own token, and smoke-tests it; the release that bumps the version also bumps this default. To push one by hand instead:
 
 ```bash
-docker tag cosmos-semantic-demo:local ghcr.io/wiliamrosa/cosmos-semantic-demo:0.7.0
+docker tag cosmos-semantic-demo:local ghcr.io/wiliamrosa/cosmos-semantic-demo:0.8.0
 echo "$GITHUB_TOKEN" | docker login ghcr.io -u WiliamRosa --password-stdin
-docker push ghcr.io/wiliamrosa/cosmos-semantic-demo:0.7.0
+docker push ghcr.io/wiliamrosa/cosmos-semantic-demo:0.8.0
 ```
 
 (Needs a GitHub token with `write:packages`.)
@@ -53,7 +53,7 @@ az group create --name cosmos-semantic-test --location eastus2
 az deployment group create \
   --resource-group cosmos-semantic-test \
   --template-file deploy/azure/mainTemplate.json \
-  --parameters containerImage=ghcr.io/wiliamrosa/cosmos-semantic-demo:0.7.0
+  --parameters containerImage=ghcr.io/wiliamrosa/cosmos-semantic-demo:0.8.0
 ```
 
 The deployment outputs `appUrl` and `consoleUrl`. Tear it down when done:
