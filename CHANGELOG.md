@@ -19,6 +19,22 @@ format or the API; such changes are listed under **Changed**.
   so. The badge is the worst of the declared models. Before, it was always unknown. Reasons in
   English and Portuguese. See `docs/console.md`.
 - CSV and Parquet files queried with no database (DEC-161): a `duckdb` data source in `connections.yml` can list `files`, such as `files: {public.orders: data/orders.parquet, customers: data/customers.csv}`. On connect, Cosmos creates a view per file named as the table the model reads (in an in-memory database without `path`; temporary views on a database file, which is not changed), so queries, evidence and row filters work as on any other source. Paths resolve against the connections file's folder and must stay inside it after `..` and symlinks are resolved; URLs (`https://`, `s3://`, any `scheme://`) and glob characters (in the path as written or in the resolved path) are refused, and only `.csv`, `.csv.gz` and `.parquet` are read. The connection can read the listed files only: DuckDB's external access is off, with those files as the only allowed paths, the setting is locked, no extension is installed or loaded automatically, and DuckDB spills to a private temporary folder. A file that cannot be read or a value that does not convert is reported by table name only, never with the file's rows or path, and path errors never show the value of an environment variable. Whoever can write to the connections file's folder is trusted: files are checked on connect and read at query time. CSV types are detected from every row (`sample_size=-1`, so each CSV is read in full on connect), so a decimal after the first 20,480 rows is not rounded; CSV decimals are `DOUBLE` and ambiguous dates are read day-first, so Parquet is recommended for exact amounts. A view re-reads its file on every query: evidence and replay reflect the file's current content. `files` on another source type is refused. `cosmos validate --connections` reports a missing file, a path outside the folder, a URL or a glob.
+- A per-caller rate limit on queries over REST and MCP (DEC-158). With
+  `COSMOS_QUERY_RATE_LIMIT` set (`60/minute`; also `/second` and `/hour`; off by default),
+  `cosmos serve` keeps a token bucket per caller (the subject of an API key or OIDC token, shared
+  by REST and MCP, or the anonymous caller). Over the limit, `POST /v1/query`, the dimension
+  values routes, `POST /v1/explain-change` and `POST /v1/replay/{query_id}` answer 429 with a
+  `Retry-After` header, and the MCP tools `query`, `dimension_values`, `explain_change` and
+  `replay` answer a `RateLimitError` with `retry_after_seconds`; every refusal is written to the
+  audit log. Showing SQL and `cosmos replay` on the command line are not limited;
+  reconciliation is bounded by `COSMOS_RECONCILE_MIN_INTERVAL`, not by this limit. An invalid
+  value stops the server at startup. The 429 of `COSMOS_RECONCILE_MIN_INTERVAL` now
+  carries `Retry-After` too. See [the architecture](docs/architecture.md#security).
+- `cosmos serve --demo ecommerce|tpch` (DEC-140): a working console in one command. It runs `cosmos init --demo <name>` and `cosmos demo-data` into `./cosmos-demo`, then serves it in development mode (calls without credentials are accepted; when `COSMOS_OIDC_ISSUER` or `COSMOS_DEV_API_KEYS` is set, it warns and requires credentials, as `cosmos serve` does) on `127.0.0.1` only: any other `--host`, and `--model` or `--connections`, are refused before anything is written. A folder that holds that demo's files with the generated `connections.yml` is reused: nothing is written when its data file exists, and only the data is loaded when it does not. A folder without those files, holding the other demo or with an edited `connections.yml`, and a symbolic link at `cosmos-demo`, its `data/` or the data file, are refused without writing. The demo's data goes only into `cosmos-demo/data/<name>.duckdb`, whatever `COSMOS_DUCKDB_PATH` says. Without `--demo`, `cosmos serve` is unchanged except as below.
+
+### Changed
+
+- `cosmos serve --allow-anonymous` bound to `127.0.0.1` or `localhost` (and `serve --demo`) answers only requests whose `Host` header is `127.0.0.1` or `localhost`, on any port; others get 400. A web page can no longer reach the anonymous server through DNS rebinding. A server bound to another address, or with credentials required, accepts any `Host` as before.
 
 ### Fixed
 

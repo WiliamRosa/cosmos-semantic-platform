@@ -129,14 +129,7 @@ def init(
 ) -> None:
     """Creates a starter project with an example model (e-commerce or TPC-H) and a local DuckDB
     source."""
-    from cosmos_semantic.starter import write_starter
-
-    try:
-        written = write_starter(directory, force=force, demo=demo)
-    except errors.CosmosError as exc:
-        _fail(exc)
-    for path in written:
-        typer.echo(f"  created {path}")
+    _write_project(directory, force=force, demo=demo)
     where = "" if directory == Path(".") else f"cd {directory} && "
     typer.secho("next steps:", bold=True)
     if demo == "tpch":
@@ -147,6 +140,18 @@ def init(
     typer.echo(f"  {where}cosmos demo-data            # synthetic data into data/ecommerce.duckdb")
     typer.echo("  cosmos query revenue --by orders.status --evidence")
     typer.echo("  cosmos explain rule:active_customer")
+
+
+def _write_project(directory: Path, *, force: bool, demo: str) -> None:
+    """`cosmos init`'s work: writes the starter project and lists what it created."""
+    from cosmos_semantic.starter import write_starter
+
+    try:
+        written = write_starter(directory, force=force, demo=demo)
+    except errors.CosmosError as exc:
+        _fail(exc)
+    for path in written:
+        typer.echo(f"  created {path}")
 
 
 @app.command()
@@ -1189,6 +1194,32 @@ def demo_data_cmd(
     ] = False,
 ) -> None:
     """Generates the demo data (e-commerce or TPC-H) and loads it into a data source."""
+    _load_demo_data(
+        demo,
+        target,
+        connections,
+        customers=customers,
+        seed=seed,
+        anchor=anchor,
+        locale=locale,
+        scale_factor=scale_factor,
+        force=force,
+    )
+
+
+def _load_demo_data(
+    demo: str,
+    target: str,
+    connections: Path,
+    *,
+    customers: int = 2_000,
+    seed: int = 42,
+    anchor: str | None = None,
+    locale: str = "en_US",
+    scale_factor: float = 0.01,
+    force: bool = False,
+) -> None:
+    """`cosmos demo-data`'s work, shared with `cosmos serve --demo`."""
     from cosmos_semantic import demo_data, demos
 
     if demo not in demos.DEMOS:
@@ -2927,8 +2958,121 @@ def _service(model: Path, connections: Path):
     return SemanticService(engine), Authenticator(settings, engine.graph.project.user_context)
 
 
+DEMO_FOLDER = Path("cosmos-demo")
+# `cosmos serve --demo` accepts calls without credentials, so it never listens beyond this host.
+DEMO_HOST = "127.0.0.1"
+# The Host headers an anonymous server on DEMO_HOST answers (Starlette ignores the port).
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
+
+
+def _demo_files(demo: str) -> list[Path]:
+    """The files `cosmos init --demo <demo>` writes (see `starter.write_starter`), relative to
+    the project folder."""
+    from cosmos_semantic.demos import TPCH_MODEL
+    from cosmos_semantic.packs import PACKS_DIR
+
+    if demo == "tpch":
+        models = [TPCH_MODEL]
+    else:
+        models = sorted((PACKS_DIR / "retail" / "semantic").glob("*.yml"))
+    return [Path("semantic") / m.name for m in models] + [
+        Path("connections.yml"),
+        Path("dev-keys.yml"),
+    ]
+
+
+def _prepare_demo(demo: str) -> Path:
+    """`cosmos serve --demo`: `cosmos init --demo <demo>` and `cosmos demo-data` into
+    ./cosmos-demo. A folder that already holds that demo, with the `connections.yml`
+    `cosmos init` generates, is reused: nothing is written if its data file exists, and only
+    the data is loaded if it does not. Anything else is refused before any write, and so is a
+    symbolic link in the way. Returns the folder."""
+    import os
+
+    from cosmos_semantic import demos
+    from cosmos_semantic.starter import CONNECTIONS
+
+    if demo not in demos.DEMOS:
+        _fail(errors.ModelError(f"unknown demo `{demo}`; choose one of: {', '.join(demos.DEMOS)}"))
+    folder = DEMO_FOLDER
+    data_dir = folder / "data"
+    data_file = data_dir / f"{demo}.duckdb"
+    connections = folder / "connections.yml"
+    expected = CONNECTIONS.replace("{demo}", demo)
+
+    def refuse(reason: str) -> NoReturn:
+        _fail(
+            errors.ModelError(f"{reason}; move it or run from another folder (nothing was written)")
+        )
+        raise AssertionError  # unreachable: _fail exits
+
+    # A link could point the demo's writes (or its anonymous server) at someone else's files.
+    for path in [folder, data_dir, data_file] + [folder / p for p in _demo_files(demo)]:
+        if path.is_symlink():
+            refuse(f"./{path.as_posix()} is a symbolic link; `--demo` does not follow links")
+    if folder.exists() and not folder.is_dir():
+        refuse(f"./{folder} exists and is not a folder")
+    existing = folder.is_dir() and any(folder.iterdir())
+
+    def holds(name: str) -> bool:
+        return all((folder / p).is_file() for p in _demo_files(name))
+
+    if existing:
+        if not holds(demo):
+            others = [d for d in demos.DEMOS if d != demo and holds(d)]
+            if others:
+                _fail(
+                    errors.ModelError(
+                        f"./{folder} holds the {others[0]} demo; run `cosmos serve --demo "
+                        f"{others[0]}`, or move the folder to start the {demo} demo"
+                    )
+                )
+            refuse(f"./{folder} exists and is not a Cosmos {demo} demo project")
+        if connections.read_text(encoding="utf-8") != expected:
+            refuse(
+                f"./{connections.as_posix()} is not the one `cosmos init --demo {demo}` "
+                "generates, and `--demo` serves and loads only the demo's own DuckDB file"
+            )
+        if data_dir.exists() and not data_dir.is_dir():
+            refuse(f"./{data_dir.as_posix()} exists and is not a folder")
+        if data_file.exists() and not data_file.is_file():
+            refuse(f"./{data_file.as_posix()} exists and is not a file")
+    else:
+        typer.echo(f"creating the {demo} demo in ./{folder}")
+        _write_project(folder, force=False, demo=demo)
+    # The demo's data lives in its own folder, whatever COSMOS_DUCKDB_PATH says elsewhere.
+    data = data_file.absolute()
+    os.environ["COSMOS_DUCKDB_PATH"] = str(data)
+    # Never load or serve anything but that file, whatever connections.yml turned out to say.
+    parsed = load_connections(connections)
+    source = parsed.data_sources.get("local")
+    if (
+        parsed.default != "local"
+        or set(parsed.data_sources) != {"local"}
+        or source is None
+        or source.type != "duckdb"
+        or not source.path
+        or Path(source.path).absolute() != data
+    ):
+        refuse(f"./{connections.as_posix()} does not point at ./{data_file.as_posix()} only")
+    if data.exists():
+        typer.echo(f"reusing the {demo} demo in ./{folder}")
+    else:
+        _load_demo_data(demo, "local", connections)
+    return folder
+
+
+def _loopback_hosts_only(api) -> None:
+    """Answers 400 to a request whose Host header is not 127.0.0.1 or localhost (any port), so
+    a web page cannot reach an anonymous loopback server through DNS rebinding."""
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+    api.add_middleware(TrustedHostMiddleware, allowed_hosts=list(LOOPBACK_HOSTS))
+
+
 @app.command()
 def serve(
+    ctx: typer.Context,
     model: ModelOpt = Path("semantic"),
     connections: ConnOpt = Path("connections.yml"),
     host: str = "127.0.0.1",
@@ -2936,6 +3080,13 @@ def serve(
     allow_anonymous: Annotated[
         bool, typer.Option(help="Accept calls without credentials (development only).")
     ] = False,
+    demo: Annotated[
+        str | None,
+        typer.Option(
+            help="ecommerce or tpch: create (or reuse) ./cosmos-demo with that demo and its "
+            "data, and serve it in development mode (no credentials) on 127.0.0.1 only.",
+        ),
+    ] = None,
 ) -> None:
     """Starts the REST API (/v1) and the MCP server (/mcp) in the same process.
 
@@ -2952,6 +3103,42 @@ def serve(
     from cosmos_semantic.api import create_app
     from cosmos_semantic.mcp_server import build_mcp
 
+    if demo is not None:
+        # Development mode accepts calls without credentials: refuse any other address before
+        # anything is written, rather than serve the demo to the network.
+        if host != DEMO_HOST:
+            _fail(
+                errors.ModelError(
+                    f"--demo accepts calls without credentials and listens on {DEMO_HOST} "
+                    f"only; drop --host {host}"
+                )
+            )
+        given = [
+            f"--{name}"
+            for name in ("model", "connections")
+            # By name: Typer may vendor its own copy of click's ParameterSource.
+            if getattr(ctx.get_parameter_source(name), "name", None) == "COMMANDLINE"
+        ]
+        if given:
+            _fail(
+                errors.ModelError(
+                    f"--demo serves ./{DEMO_FOLDER} and takes no {' or '.join(given)}"
+                )
+            )
+        folder = _prepare_demo(demo)
+        model, connections = folder / "semantic", folder / "connections.yml"
+        host, allow_anonymous = DEMO_HOST, True
+        typer.secho(f"console: http://{DEMO_HOST}:{port}/console", fg=typer.colors.GREEN)
+        identity = [n for n in ("COSMOS_OIDC_ISSUER", "COSMOS_DEV_API_KEYS") if os.environ.get(n)]
+        if identity:
+            typer.secho(
+                f"warning: {' and '.join(identity)} set: --demo requires credentials, as "
+                "`cosmos serve` does; unset them to use the demo without credentials",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+        else:
+            typer.echo("development mode: calls without credentials are accepted")
     try:
         service, authenticator = _service(model, connections)
     except errors.CosmosError as exc:
@@ -2978,6 +3165,8 @@ def serve(
         mcp_app=mcp_app,
         public_url=os.environ.get("COSMOS_PUBLIC_URL"),
     )
+    if allow_anonymous and host in LOOPBACK_HOSTS:
+        _loopback_hosts_only(api)
     uvicorn.run(api, host=host, port=port)
 
 

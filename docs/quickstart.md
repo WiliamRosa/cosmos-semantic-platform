@@ -38,6 +38,35 @@ them, to replace any other table or view called `lineitem`, `orders`, `customer`
 `region`, `part`, `partsupp` or `supplier` (your own data, or the e-commerce demo's `orders`),
 unless you pass `--force`. The rest of this quickstart uses the e-commerce demo.
 
+### The console in one command
+
+```bash
+pip install "cosmos-semantic[duckdb,testdata,server]"
+cosmos serve --demo ecommerce      # or: cosmos serve --demo tpch
+```
+
+`cosmos serve --demo` (DEC-140) does `cosmos init --demo <name>` and `cosmos demo-data` into a
+`cosmos-demo` folder of the current directory, then serves it: open
+<http://127.0.0.1:8080/console>. It runs in development mode, which accepts calls without
+credentials. (When `COSMOS_OIDC_ISSUER` or `COSMOS_DEV_API_KEYS` is set, it warns and requires
+credentials, as `cosmos serve` does; unset them to use the demo without credentials.) So:
+
+- it listens on `127.0.0.1` only and refuses any other `--host`, and answers only requests whose
+  `Host` is `127.0.0.1` or `localhost` (any port; others get 400), so a web page cannot reach it
+  through DNS rebinding. `cosmos serve --allow-anonymous` on `127.0.0.1` or `localhost` checks
+  the `Host` the same way;
+- it takes no `--model` or `--connections`;
+- the demo's data goes only into `cosmos-demo/data/<name>.duckdb`, whatever `COSMOS_DUCKDB_PATH`
+  says.
+
+Run it again and it reuses the folder when it holds that demo's files with the `connections.yml`
+`cosmos init` generates: it writes nothing if the data file exists, and loads only the data if it
+does not (say, an earlier `--demo tpch` run had no network). It refuses, writing nothing, a
+`cosmos-demo` folder without those files (or holding the other demo), one whose `connections.yml`
+was edited, and a symbolic link at `cosmos-demo`, `cosmos-demo/data` or the data file. Edit the
+model files of a reused demo as you like; to point it at other data, use `cosmos init` and
+`cosmos serve` instead. `--demo tpch` downloads DuckDB's `tpch` extension the first time.
+
 ### Query your own CSV or Parquet files
 
 No database needed (DEC-161): a `duckdb` source can list files, each named as the table the
