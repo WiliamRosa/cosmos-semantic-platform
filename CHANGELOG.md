@@ -7,6 +7,10 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
+This release lets the Azure Marketplace deployment connect several of your own databases at once, of seven types, each by host and login or by the connection string you already have (JDBC, ADO.NET or native). The Azure image now ships those drivers, and is published to GHCR by a workflow on every release tag. It is the engine and image behind Marketplace package 1.2.0. Deployments of package 1.1.0 keep working.
+
 ### Added
 
 - Azure Marketplace: several databases in one deployment, each by host and login or by
@@ -1734,7 +1738,8 @@ and on the lowest dependency versions this release allows.
   `GET /v1/glossary`.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
-[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
