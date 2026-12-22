@@ -1054,6 +1054,8 @@ class Console:
 
         as_principal, marker = self._view_as(principal, target)
         marker["shadow_model_hash"] = self._view_as_shadow_hash
+        # The admin asking is the caller the query rate limit counts (DEC-158).
+        self.service.admit_query(principal, request, view_as=marker)
         try:
             return self._view_as_service.query(request, as_principal, view_as=marker)
         except PolicyError as exc:

@@ -17,6 +17,31 @@ format or the API; such changes are listed under **Changed**.
   other dimension, cumulative metrics, offsets and hour, quarter or year grain stay refused. The
   SQL of every request without the other dimension is unchanged on every dialect. Reference
   cases A96 and A97.
+- The console's Fresh trust badge reads freshness from the latest `cosmos check` (DEC-116).
+  It reads the freshness each check with a data source records in the runs log (DEC-90, see
+  `docs/ci.md`), so the catalog still runs no data query. Per declared model, on today's date in
+  the project's time zone: yes when the data recorded is within `max_age` today, no when it was
+  stale at the check, needs attention when the check failed or the model changed since, and
+  unknown with no record, with a record older than `max_age`, or with data that has aged past
+  `max_age` since the check. A model skipped because its row filters need a user attribute says
+  so. The badge is the worst of the declared models. Before, it was always unknown. Reasons in
+  English and Portuguese. See `docs/console.md`.
+- A per-caller rate limit on queries over REST and MCP (DEC-158). With
+  `COSMOS_QUERY_RATE_LIMIT` set (`60/minute`; also `/second` and `/hour`; off by default),
+  `cosmos serve` keeps a token bucket per caller (the subject of an API key or OIDC token, shared
+  by REST and MCP, or the anonymous caller). Over the limit, `POST /v1/query`, the dimension
+  values routes, `POST /v1/explain-change` and `POST /v1/replay/{query_id}` answer 429 with a
+  `Retry-After` header, and the MCP tools `query`, `dimension_values`, `explain_change` and
+  `replay` answer a `RateLimitError` with `retry_after_seconds`; every refusal is written to the
+  audit log. Showing SQL and `cosmos replay` on the command line are not limited;
+  reconciliation is bounded by `COSMOS_RECONCILE_MIN_INTERVAL`, not by this limit. An invalid
+  value stops the server at startup. The 429 of `COSMOS_RECONCILE_MIN_INTERVAL` now
+  carries `Retry-After` too. See [the architecture](docs/architecture.md#security).
+- `cosmos serve --demo ecommerce|tpch` (DEC-140): a working console in one command. It runs `cosmos init --demo <name>` and `cosmos demo-data` into `./cosmos-demo`, then serves it in development mode (calls without credentials are accepted; when `COSMOS_OIDC_ISSUER` or `COSMOS_DEV_API_KEYS` is set, it warns and requires credentials, as `cosmos serve` does) on `127.0.0.1` only: any other `--host`, and `--model` or `--connections`, are refused before anything is written. A folder that holds that demo's files with the generated `connections.yml` is reused: nothing is written when its data file exists, and only the data is loaded when it does not. A folder without those files, holding the other demo or with an edited `connections.yml`, and a symbolic link at `cosmos-demo`, its `data/` or the data file, are refused without writing. The demo's data goes only into `cosmos-demo/data/<name>.duckdb`, whatever `COSMOS_DUCKDB_PATH` says. Without `--demo`, `cosmos serve` is unchanged except as below.
+
+### Changed
+
+- `cosmos serve --allow-anonymous` bound to `127.0.0.1` or `localhost` (and `serve --demo`) answers only requests whose `Host` header is `127.0.0.1` or `localhost`, on any port; others get 400. A web page can no longer reach the anonymous server through DNS rebinding. A server bound to another address, or with credentials required, accepts any `Host` as before.
 
 ### Fixed
 

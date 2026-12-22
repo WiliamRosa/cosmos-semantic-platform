@@ -20,7 +20,7 @@ from pydantic import Field
 
 from cosmos_semantic.auth import Authenticator, AuthError
 from cosmos_semantic.compiler import SemanticGraph, metric_refs, metrics_under
-from cosmos_semantic.errors import CosmosError, QueryError
+from cosmos_semantic.errors import CosmosError, QueryError, RateLimitError
 from cosmos_semantic.evidence import engine_version
 from cosmos_semantic.planner import Filter, Principal, QueryRequest
 from cosmos_semantic.service import (
@@ -96,6 +96,12 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
         def run(*args, **kwargs):
             try:
                 return fn(*args, **kwargs)
+            except RateLimitError as exc:
+                # DEC-158: over the caller's query rate limit; say when to ask again.
+                error = {"error": type(exc).__name__, "detail": str(exc)}
+                if exc.retry_after is not None:
+                    error["retry_after_seconds"] = exc.retry_after
+                return error
             except CosmosError as exc:
                 return {"error": type(exc).__name__, "detail": str(exc)}
 
