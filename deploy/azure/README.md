@@ -24,7 +24,7 @@ docker rm -f cosmos-demo
 
 ## 2. Push to a registry you control
 
-`main.bicep`'s `containerImage` parameter defaults to a versioned public image, `ghcr.io/wiliamrosa/cosmos-semantic-demo:<version>` (0.7.0 today): a published offer should use a public image, since the customer's subscription needs no registry credentials to pull it, and a versioned tag, so a package always deploys the image it was certified with. Push a new tag for each release and update the default before building the package:
+`main.bicep`'s `containerImage` parameter defaults to a versioned public image, `ghcr.io/wiliamrosa/cosmos-semantic-demo:<version>` (0.7.0 today): a published offer should use a public image, since the customer's subscription needs no registry credentials to pull it, and a versioned tag, so a package always deploys the image it was certified with. The `image` workflow (`.github/workflows/image.yml`) builds and pushes `ghcr.io/wiliamrosa/cosmos-semantic-demo:<version>` on every release tag, with the workflow's own token, and smoke-tests it; the release that bumps the version also bumps this default. To push one by hand instead:
 
 ```bash
 docker tag cosmos-semantic-demo:local ghcr.io/wiliamrosa/cosmos-semantic-demo:0.7.0
@@ -91,64 +91,83 @@ az group delete --name rg-cosmos-semantic-appdef --yes
 # plus the managed resource group an instance created, named after the instance (rg-cosmos-semantic-demo-<timestamp> or similar)
 ```
 
-## Connect your own database
+## Connect your own databases
 
 The wizard's **Data source** step chooses what the deployed instance answers from:
 
 - **Demo data (e-commerce sample)**, the default: the bundled e-commerce model on the DuckDB file baked into the image, with no database to set up. With this choice the deployment is exactly the demo deployment it has always been: no Key Vault secret, no Container Apps secret, no extra environment variable.
-- **My database**: your own **PostgreSQL** (including Azure Database for PostgreSQL) or **Azure SQL Database / SQL Server**. The step asks for the type, host, port (empty means 5432 or 1433), database, user, password and, optionally, the schema to model (empty means `public` or `dbo`).
+- **My databases**: up to five of your own databases in the same deployment, such as a PostgreSQL, a SQL Server and an Oracle. Pick how many, then fill in one section per database. The first one is the default source; the others are reached by name (`source:` in the model, `--source` on the command line).
 
-Use a dedicated read-only login. Cosmos Semantic only runs read-only queries, but the login is what actually limits what it can read. The wizard asks for a password of at least 12 characters (the Marketplace rule for password boxes); if the login you would use has a shorter one, that is one more reason to create a dedicated login.
+Each database has a **name** (lowercase letters, digits and `_`, unique in the deployment), a **type**, and connects in one of two ways:
 
-The database must accept connections from the Container App. It has no virtual network in this slice, so it connects over the public internet from the environment's outbound IP addresses (`az containerapp show -n <app> -g <managed-rg> --query properties.outboundIpAddresses`): add a firewall rule for them, or, on Azure, allow access from Azure services. Private endpoints are not supported yet.
+| Type | Host and login | Connection string |
+| --- | --- | --- |
+| PostgreSQL (incl. Azure Database for PostgreSQL) | yes | `jdbc:postgresql://host:5432/db?user=…`, `postgresql://…` |
+| Azure SQL Database / SQL Server | yes | `jdbc:sqlserver://host:1433;databaseName=…;user=…`, the ADO.NET string from the Azure portal (`Server=tcp:…;Initial Catalog=…`), `mssql://…` |
+| MySQL / MariaDB (incl. Azure Database for MySQL) | yes | `jdbc:mysql://…`, `jdbc:mariadb://…`, `mysql://…` |
+| Oracle Database | yes (the database field is the service name) | `jdbc:oracle:thin:@//host:1521/service`, `jdbc:oracle:thin:@host:1521:SID`, `jdbc:oracle:thin:@tcps://…`, a `(DESCRIPTION=…)`, `oracle://…` |
+| Snowflake | no | `jdbc:snowflake://<account>.snowflakecomputing.com/?user=…&db=…&warehouse=…`, `snowflake://…` |
+| Databricks SQL warehouse | no | `jdbc:databricks://<host>:443/default;httpPath=/sql/1.0/warehouses/…;AuthMech=3;UID=token;PWD=<token>`, `databricks://…` |
+| Trino | no | `jdbc:trino://host:443/catalog?user=…&SSL=true`, `trino://…` |
 
-**Your own database requires Microsoft Entra ID sign-in.** The app's ingress is public, so the instance never serves a customer database anonymously:
+**Host and login** asks for the host, port (empty means the type's default), database, user, password and, optionally, the schema to model. **Connection string** takes what you already have, usually copied from a tool or the Azure portal; JDBC URLs often leave the login out, so the section also has an optional user and password that fill in, or replace, the string's.
 
-- the wizard does not let you finish "My database" until the issuer URL and the audience are filled in on the Identity step;
-- `entrypoint.sh` refuses to start with a customer database unless `COSMOS_OIDC_ISSUER` and `COSMOS_OIDC_AUDIENCE` are both set (development API keys are not enough), and never passes `--allow-anonymous` in that case;
-- ARM has no clean way to fail a deployment on a combination of parameters, so a direct `az deployment group create` with `dataSourceMode=customer` and no OIDC succeeds, but its container stops at start-up with a message saying so.
+The image runs Python drivers, not Java, so a JDBC URL is read, not passed to a JDBC driver (`cosmos_semantic/connection_strings.py`):
+
+- host, port, database and login are taken from it and turned into the URI or options of that type's driver;
+- only the properties the table's engines use are read (TLS, database, login, schema, warehouse, role, `httpPath`…); any other property stops the container with its name in the message, so a Java-only setting (`socketFactory`, `allowLoadLocalInfile`, `integratedSecurity`…) never silently changes behavior;
+- Databricks takes personal access tokens only (`AuthMech=3`), Snowflake a user and password (or a programmatic access token as the password).
+
+Use dedicated read-only logins. Cosmos Semantic only runs read-only queries, but the login is what actually limits what it can read. The wizard asks for passwords of at least 12 characters (the Marketplace rule for password boxes).
+
+The databases must accept connections from the Container App. It has no virtual network in this slice, so it connects over the public internet from the environment's outbound IP addresses (`az containerapp show -n <app> -g <managed-rg> --query properties.outboundIpAddresses`): add a firewall rule for them, or, on Azure, allow access from Azure services. Private endpoints are not supported yet.
+
+**Your own databases require Microsoft Entra ID sign-in.** The app's ingress is public, so the instance never serves a customer database anonymously:
+
+- the wizard does not let you finish "My databases" until the issuer URL and the audience are filled in on the Identity step;
+- the container refuses to start with a customer database unless `COSMOS_OIDC_ISSUER` and `COSMOS_OIDC_AUDIENCE` are both set (development API keys are not enough), and never passes `--allow-anonymous` in that case;
+- ARM has no clean way to fail a deployment on a combination of parameters, so a direct `az deployment group create` without OIDC succeeds, but its container stops at start-up with a message saying so.
 
 Anonymous/test mode remains for the demo only.
 
-**The connection is encrypted.** For PostgreSQL the URI carries `sslmode=require` (traffic is encrypted; the server certificate is not verified against a CA). For Azure SQL Database / SQL Server it carries `encryption=require`, which SQLAlchemy passes to `pymssql.connect` (pymssql 2.4 with FreeTDS 1.5 accepts `off`, `request` and `require`; FreeTDS does not verify the server certificate unless a CA file is configured). The deployment always uses these defaults. Outside Azure, `COSMOS_DATA_SOURCE_SSLMODE` (any libpq `sslmode`, such as `verify-full` with a CA available to libpq, or `disable`) and `COSMOS_DATA_SOURCE_ENCRYPTION` (`off`, `request`, `require`) change them explicitly; any other value stops the container.
+**Connections are encrypted** unless a connection string turns it off explicitly: PostgreSQL gets `sslmode=require` (or the string's `sslmode`), SQL Server `encryption=require` (the string's `encrypt=false` turns it off), MySQL verifies the server certificate against the image's CA bundle (`sslMode=REQUIRED` skips the host name check, `DISABLED` turns TLS off), Trino uses HTTPS unless `SSL=false` (and refuses a password over HTTP), and Oracle uses TLS with a `tcps://` address. Host and login always use the encrypted defaults.
 
 ### What is stored where
 
 | Value | Where it goes |
 | --- | --- |
-| Password | A secret named `data-source-password` in the deployment's own Key Vault (`<namePrefix>kv<suffix>` in the managed resource group). The Container App reads it through a [Key Vault reference](https://learn.microsoft.com/azure/container-apps/manage-secrets#reference-secret-from-key-vault) with its user-assigned managed identity, which has only "Key Vault Secrets User" on that vault, and passes it to the container as `COSMOS_DATA_SOURCE_PASSWORD` (a `secretRef`). It is a `@secure()` parameter, so it is not kept in the deployment history; it is never a plain environment variable, an output or a log line. |
-| Type, host, port, database, user, schema | Plain environment variables of the container: `COSMOS_DATA_SOURCE_TYPE`, `_HOST`, `_PORT`, `_DATABASE`, `_USER`, `_SCHEMA`. |
-| `connections.yml` and the model | Written by `entrypoint.sh` at start-up to `/tmp/cosmos-semantic` (`COSMOS_RUNTIME_DIR`), never over the demo files in `/app`. The connection URI, built with every part URL-encoded, lives only in the process environment as `COSMOS_DATA_SOURCE_URI`; the file names it as `${COSMOS_DATA_SOURCE_URI}`, so the password is never written to disk. |
+| Each password or connection string | A secret named `ds-<n>-secret` in the deployment's own Key Vault (`<namePrefix>kv<suffix>` in the managed resource group), and `ds-<n>-password` for a password typed next to a connection string. The Container App reads them through [Key Vault references](https://learn.microsoft.com/azure/container-apps/manage-secrets#reference-secret-from-key-vault) with its user-assigned managed identity, which has only "Key Vault Secrets User" on that vault, and passes them to the container as `COSMOS_DS_SECRET_<n>` / `COSMOS_DS_PASSWORD_<n>` (`secretRef`). They come from the `@secure()` parameter `dataSources`, so they are not kept in the deployment history; none is ever a plain environment variable, an output or a log line. |
+| Name, type, connection mode, host, port, database, user, schema | One plain environment variable, `COSMOS_DATA_SOURCES` (JSON). |
+| `connections.yml` and the model | Written at start-up by `cosmos_semantic.azure_runtime` to `/tmp/cosmos-semantic` (`COSMOS_RUNTIME_DIR`), never over the demo files in `/app`. Every URI, password and token lives only in the process environment (`COSMOS_DS_<n>_URI`, `_PASSWORD`, `_TOKEN`); the file names them as `${…}`, so no secret is written to disk. The raw `COSMOS_DS_SECRET_*` variables are removed before `cosmos serve` starts. |
 
-When `COSMOS_DATA_SOURCE_TYPE` is set, the container stops at start-up with a message naming the problem, instead of silently serving the demo, when:
+The container stops at start-up with a message naming the database (never its secret), instead of silently serving the demo, when a name is invalid or used twice, a type is unknown, a field or the login is missing, a host is malformed, or a connection string has the wrong scheme for its type or a property outside the list.
 
-- the host, database, user or password is missing, or the OIDC issuer or audience is;
-- the host holds anything but letters, digits, dots and hyphens, the port is not a number of at most 5 digits, or the schema is not letters, digits, `_` and `$`, not starting with a digit (the wizard's own rules);
-- the TLS setting is not one of the values above.
-
-Neither the start-up messages nor the connector's errors show the password: a driver error that would contain one of the source's secrets is raised with the secret replaced by `***` and without the original exception chained (`redact_secrets` in `connectors.py`). The PostgreSQL (ADBC/libpq) and SQL Server (pymssql) drivers were checked not to put it in their errors in the first place.
+Neither the start-up messages nor the connector's errors show a password: a driver error that would contain one of the source's secrets is raised with the secret replaced by `***` and without the original exception chained (`redact_secrets` in `connectors.py`).
 
 To try the same thing locally, without Azure:
 
 ```bash
-read -rs COSMOS_DATA_SOURCE_PASSWORD && export COSMOS_DATA_SOURCE_PASSWORD
+read -rs PG_PASSWORD && read -rs ERP_CONNECTION_STRING
 docker run --rm -p 8080:8080 \
-  -e COSMOS_DATA_SOURCE_TYPE=postgres -e COSMOS_DATA_SOURCE_HOST=host.docker.internal \
-  -e COSMOS_DATA_SOURCE_DATABASE=sales -e COSMOS_DATA_SOURCE_USER=cosmos_reader \
-  -e COSMOS_DATA_SOURCE_PASSWORD \
+  -e COSMOS_DATA_SOURCES='[{"name":"sales","type":"postgres","mode":"fields","host":"host.docker.internal","database":"sales","user":"cosmos_reader"},{"name":"erp","type":"sqlserver","mode":"connectionString"}]' \
+  -e COSMOS_DS_SECRET_0="$PG_PASSWORD" -e COSMOS_DS_SECRET_1="$ERP_CONNECTION_STRING" \
   -e COSMOS_OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0 \
   -e COSMOS_OIDC_AUDIENCE=<application-client-id> \
   cosmos-semantic-demo:local
 ```
 
+### A single database deployed by package 1.1.0
+
+Package 1.1.0 deployed one database through the `dataSource*` parameters (`dataSourceMode=customer`). `main.bicep` keeps those parameters and that path, so a managed application deployed then keeps working when it is updated: its password stays in the `data-source-password` secret, and `entrypoint.sh` builds its connection from the `COSMOS_DATA_SOURCE_*` variables as before. For PostgreSQL the URI carries `sslmode=require`; for SQL Server `encryption=require`. Outside Azure, `COSMOS_DATA_SOURCE_SSLMODE` and `COSMOS_DATA_SOURCE_ENCRYPTION` change them explicitly. New deployments use **My databases**.
+
 ### Rotate the password
 
-Change the password on the database, then store it as a new version of the same secret and restart the app so the container reads it again. The Key Vault reference names no version, so it always takes the latest one:
+Change the password on the database, then store it as a new version of the same secret (`ds-<n>-secret` for database `<n>`, counting from 0; `data-source-password` for a package 1.1.0 deployment) and restart the app so the container reads it again. The Key Vault reference names no version, so it always takes the latest one:
 
 ```bash
 read -rs NEW_PASSWORD   # not on the command line, so not in your shell history
 printf '%s' "$NEW_PASSWORD" > /dev/shm/pw && \
-  az keyvault secret set --vault-name <vault> --name data-source-password --file /dev/shm/pw; \
+  az keyvault secret set --vault-name <vault> --name ds-0-secret --file /dev/shm/pw; \
   rm -f /dev/shm/pw; unset NEW_PASSWORD
 az containerapp revision restart -n <app> -g <managed-rg> \
   --revision "$(az containerapp show -n <app> -g <managed-rg> --query properties.latestRevisionName -o tsv)"
@@ -158,7 +177,7 @@ Writing the secret needs a data-plane role on the vault, such as "Key Vault Secr
 
 ### From connected to a first model
 
-The bundled e-commerce model does not match your tables, so with **My database** the instance starts with an empty model (one file, `version: 1`). It serves, `/healthz` answers, and the console's overview says that there is no model yet. The next step is to draft one with `cosmos bootstrap` (keys, joins, dimensions and measures from the catalog, without AI), from a machine that reaches the database:
+The bundled e-commerce model does not match your tables, so with **My databases** the instance starts with an empty model (one file, `version: 1`). It serves, `/healthz` answers, and the console's overview says that there is no model yet. The next step is to draft one with `cosmos bootstrap` (keys, joins, dimensions and measures from the catalog, without AI), from a machine that reaches the database:
 
 ```bash
 pip install "cosmos-semantic[postgres]"        # or [sqlserver]
@@ -209,15 +228,16 @@ It reads `createUiDefinition.json` as JSON and `main.bicep` as text, and fails w
 - a TextBox puts `regex` or `validationMessage` directly under `constraints` instead of in `constraints.validations` entries with `regex` and `message` (fixed in #137);
 - a validation `message` is missing or empty, or a `regex` is empty, does not compile, uses syntax only Python understands (`(?P<...>)`, `\A`, `\Z`, inline flags), or has a top-level alternative not anchored with `^` and `$`;
 - an optional TextBox's `defaultValue` does not match its own regex;
-- two elements of the same step share a name;
+- two sibling elements (of a step, or of a section) share a name;
 - a `Microsoft.Common.PasswordBox` has no anchored `constraints.regex` requiring at least 12 characters, or no `validationMessage`;
-- a PasswordBox feeds a parameter that is not `@secure()`, or a `@secure()` parameter is fed by anything but a PasswordBox;
-- "My database" can be completed without the Identity step's issuer and audience;
-- the data source password is used in `main.bicep` anywhere but the Key Vault secret, reaches the container other than as a Key Vault reference and a `secretRef`, or appears in an output; or the demo choice would add a secret or a data source variable;
+- a PasswordBox feeds a parameter that is not `@secure()`, or a `@secure()` parameter is fed by anything but a PasswordBox (references inside sections, such as `steps('dataSource').database1.password`, included);
+- `createUiDefinition.json` is not what `build_ui_definition.py` generates (the Data source step repeats one section per database, so it is generated: edit the script and run `python deploy/azure/build_ui_definition.py`);
+- "My databases" can be completed without the Identity step's issuer and audience, a database section misses a field or a type, or a later database may reuse an earlier name;
+- a password or connection string reaches the container other than as a Key Vault secret, a Key Vault reference and a `secretRef`, lands in `COSMOS_DATA_SOURCES`, or appears in an output; the single-database parameters of package 1.1.0 lose their defaults; or the demo choice would add a secret or a data source variable;
 - a wizard output is not a `param` of `main.bicep`, or refers to a step or element that does not exist;
 - a `main.bicep` parameter without a default value is not supplied by a wizard output. Parameters with a default (`containerImage`, `registryServer`, ...) may be left out of the wizard on purpose: the publisher fixes them.
 
-`tests/test_azure_entrypoint.py` runs `entrypoint.sh` with a fake `cosmos` on `PATH` and checks that the demo arguments are unchanged, that with the `COSMOS_DATA_SOURCE_*` variables the generated `connections.yml` and starter model are in `COSMOS_RUNTIME_DIR` with no password in them, that the URI carries `sslmode=require` or `encryption=require`, that a customer database without both OIDC settings stops the container and with them never gets `--allow-anonymous`, and that incomplete or malformed settings stop the container. `tests/test_connector_secrets.py` checks that connection and query errors never show the password, with a fake driver and with the real PostgreSQL and SQL Server drivers against a closed port.
+`tests/test_connection_strings.py` checks the JDBC, ADO.NET and native forms of every engine, the refused properties and schemes, the TLS defaults, and that an error never quotes the string. `tests/test_azure_runtime.py` checks three databases of different types and modes, the Entra ID rule, every refused setting, and that secrets reach `cosmos serve` only through its environment. `tests/test_azure_entrypoint.py` runs `entrypoint.sh` with a fake `cosmos` on `PATH` and checks that `COSMOS_DATA_SOURCES` hands over to `azure_runtime`, that the demo arguments are unchanged, that with the `COSMOS_DATA_SOURCE_*` variables the generated `connections.yml` and starter model are in `COSMOS_RUNTIME_DIR` with no password in them, that the URI carries `sslmode=require` or `encryption=require`, that a customer database without both OIDC settings stops the container and with them never gets `--allow-anonymous`, and that incomplete or malformed settings stop the container. `tests/test_connector_secrets.py` checks that connection and query errors never show the password, with a fake driver and with the real PostgreSQL and SQL Server drivers against a closed port.
 
 These are offline approximations of the arm-ttk tests, not a replacement for them: a change to the wizard still needs the private Service Catalog test in step 4 before a Partner Center submission.
 

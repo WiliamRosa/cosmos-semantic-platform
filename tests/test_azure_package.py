@@ -48,6 +48,7 @@ PYTHON_ONLY = [
 
 _PARAM = re.compile(r"^[ \t]*param[ \t]+([A-Za-z_]\w*)[ \t]+([^\s=]+)[ \t]*(=)?", re.MULTILINE)
 _STEP_REF = re.compile(r"steps\('([^']+)'\)\.([A-Za-z_]\w*)")
+_STEP_PATH = re.compile(r"steps\('([^']+)'\)((?:\.[A-Za-z_]\w*)+)")
 _BASICS_REF = re.compile(r"basics\('([A-Za-z_]\w*)'\)")
 _SECURE_PARAM = re.compile(
     r"^[ \t]*@secure\(\)[ \t]*\n(?:[ \t]*@.*\n)*[ \t]*param[ \t]+([A-Za-z_]\w*)", re.MULTILINE
@@ -79,6 +80,35 @@ def iter_elements(elements: list[dict]):
     for element in elements:
         yield element
         yield from iter_elements(element.get("elements", []))
+
+
+def sibling_groups(ui: dict):
+    """(location, elements) for every list of sibling elements: a step's, or a section's."""
+
+    def walk(where: str, elements: list[dict]):
+        yield where, elements
+        for element in elements:
+            if element.get("elements"):
+                yield from walk(f"{where}.{element.get('name')}", element["elements"])
+
+    params = ui["parameters"]
+    yield from walk("basics", params.get("basics", []))
+    for step in params.get("steps", []):
+        yield from walk(step["name"], step.get("elements", []))
+
+
+def resolve(ui: dict, step: str, path: str) -> dict | None:
+    """The element ``steps('<step>').a.b`` names, descending into sections; None if missing."""
+    steps = {s["name"]: s for s in ui["parameters"].get("steps", [])}
+    if step not in steps:
+        return None
+    elements, element = steps[step].get("elements", []), None
+    for name in path.strip(".").split("."):
+        element = next((e for e in elements if e.get("name") == name), None)
+        if element is None:
+            return None
+        elements = element.get("elements", [])
+    return element
 
 
 def all_elements(ui: dict) -> dict[str, list[dict]]:
@@ -204,10 +234,12 @@ def package_problems(ui: dict, bicep_text: str) -> list[str]:
     """Every rule of this module applied to one wizard and one template."""
     problems = []
     elements = all_elements(ui)
-    for location, items in elements.items():
-        names = [e.get("name") for e in items]
+    # Names are unique among siblings; two sections may each hold a "name" field.
+    for location, siblings in sibling_groups(ui):
+        names = [e.get("name") for e in siblings]
         for dup in sorted({n for n in names if names.count(n) > 1}):
             problems.append(f"{location}: element name {dup!r} is used more than once")
+    for items in elements.values():
         for element in items:
             if element.get("type") == TEXTBOX:
                 problems += textbox_problems(element)
@@ -220,21 +252,19 @@ def package_problems(ui: dict, bicep_text: str) -> list[str]:
     for key, value in outputs.items():
         if key not in params:
             problems.append(f"wizard output {key!r} is not a parameter of main.bicep")
-        for step, field in _STEP_REF.findall(str(value)):
+        refs = _STEP_PATH.findall(json.dumps(value))
+        for step, path in refs:
             if step not in elements or step == "basics":
                 problems.append(f"output {key!r} refers to unknown step {step!r}")
-            elif field not in {e.get("name") for e in elements[step]}:
-                problems.append(f"output {key!r} refers to unknown element {step}.{field}")
+            elif resolve(ui, step, path) is None:
+                problems.append(f"output {key!r} refers to unknown element {step}{path}")
         for field in _BASICS_REF.findall(str(value)):
             if field not in {e.get("name") for e in elements["basics"]}:
                 problems.append(f"output {key!r} refers to unknown basics element {field!r}")
         # A password typed in the wizard must land in a @secure() parameter, or the deployment
         # history shows it; and a @secure() parameter is typed in a PasswordBox.
         from_password = any(
-            e.get("type") == PASSWORDBOX
-            for step, field in _STEP_REF.findall(str(value))
-            for e in elements.get(step, [])
-            if e.get("name") == field
+            (resolve(ui, step, path) or {}).get("type") == PASSWORDBOX for step, path in refs
         )
         if from_password and key not in secure:
             problems.append(
@@ -287,86 +317,176 @@ def test_outputs_and_bicep_parameters_agree():
 
 # --------------------------------------------------------------------------- the data source step
 
-DATA_SOURCE_PARAMS = [
-    "dataSourceMode",
-    "dataSourceType",
-    "dataSourceHost",
-    "dataSourcePort",
-    "dataSourceDatabase",
-    "dataSourceUser",
-    "dataSourcePassword",
-    "dataSourceSchema",
-]
+
+def _builder():
+    """deploy/azure/build_ui_definition.py, which generates the Data source step."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "build_ui_definition", AZURE / "build_ui_definition.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _step(ui: dict, name: str) -> dict:
     return next(s for s in ui["parameters"]["steps"] if s["name"] == name)
 
 
-def test_data_source_step_maps_to_bicep():
+def _code() -> str:
+    return re.sub(r"//.*", "", MAIN_BICEP.read_text(encoding="utf-8"))
+
+
+def test_data_source_step_is_generated():
+    """createUiDefinition.json is what build_ui_definition.py writes: run it after editing it."""
+    builder = _builder()
     ui = load_ui_definition()
-    elements = {e["name"]: e for e in _step(ui, "dataSource")["elements"]}
-    outputs = ui["parameters"]["outputs"]
-    params = bicep_parameters(MAIN_BICEP.read_text(encoding="utf-8"))
-    for name in DATA_SOURCE_PARAMS:
-        assert outputs[name] == f"[steps('dataSource').{name}]"
-        assert name in elements
-        # Optional for a direct deployment: the defaults are the demo.
-        assert params[name] is True, f"{name} needs a default value"
+    assert UI_DEFINITION.read_text(encoding="utf-8") == builder.render(
+        builder.build(copy.deepcopy(ui))
+    )
 
 
 def test_data_source_defaults_to_the_demo():
+    builder = _builder()
     ui = load_ui_definition()
     elements = {e["name"]: e for e in _step(ui, "dataSource")["elements"]}
     mode = elements["dataSourceMode"]
     values = {o["label"]: o["value"] for o in mode["constraints"]["allowedValues"]}
-    assert values == {"Demo data (e-commerce sample)": "demo", "My database": "customer"}
+    assert values == {"Demo data (e-commerce sample)": "demo", "My databases": "databases"}
     assert values[mode["defaultValue"]] == "demo"
-    types = {o["value"] for o in elements["dataSourceType"]["constraints"]["allowedValues"]}
-    assert types == {"postgres", "sqlserver"}
-    bicep = MAIN_BICEP.read_text(encoding="utf-8")
-    assert re.search(r"param dataSourceMode string = 'demo'", bicep)
-    # Every field of "My database" is hidden, and so not validated, in demo mode.
-    customer_only = "[equals(steps('dataSource').dataSourceMode, 'customer')]"
-    for name in DATA_SOURCE_PARAMS[1:]:
-        assert elements[name].get("visible") == customer_only, name
+    assert re.search(
+        r"param dataSourceMode string = 'demo'", MAIN_BICEP.read_text(encoding="utf-8")
+    )
+    count = elements["databaseCount"]
+    assert [o["value"] for o in count["constraints"]["allowedValues"]] == [
+        str(n) for n in range(1, builder.MAX_DATABASES + 1)
+    ]
+    assert count["visible"] == "[equals(steps('dataSource').dataSourceMode, 'databases')]"
+    # Every database section is hidden, and so not validated, in demo mode.
+    for i in range(1, builder.MAX_DATABASES + 1):
+        section = elements[f"database{i}"]
+        assert section["type"] == "Microsoft.Common.Section"
+        assert section["visible"].startswith(
+            "[and(equals(steps('dataSource').dataSourceMode, 'databases')"
+        )
+        assert f"databaseCount), {i})" in section["visible"]
 
 
-def test_own_database_requires_entra_id_in_the_wizard():
-    """The ingress is public, so "My database" cannot go on without an issuer and audience."""
+def test_each_database_section_has_every_field():
+    builder = _builder()
+    ui = load_ui_definition()
+    elements = {e["name"]: e for e in _step(ui, "dataSource")["elements"]}
+    for i in range(1, builder.MAX_DATABASES + 1):
+        fields = {e["name"]: e for e in elements[f"database{i}"]["elements"]}
+        assert tuple(fields) == builder.ITEM_FIELDS
+        types = {o["value"] for o in fields["type"]["constraints"]["allowedValues"]}
+        assert types == {
+            "postgres",
+            "sqlserver",
+            "mysql",
+            "oracle",
+            "snowflake",
+            "databricks",
+            "trino",
+        }
+        for secret in ("password", "connectionString", "csPassword"):
+            assert fields[secret]["type"] == PASSWORDBOX
+            assert passwordbox_problems(fields[secret]) == []
+        # A later database cannot reuse an earlier name.
+        rules = [
+            r["isValid"] for r in fields["name"]["constraints"]["validations"] if "isValid" in r
+        ]
+        for j in range(1, i):
+            assert (
+                f"[not(equals(steps('dataSource').database{i}.name, steps('dataSource').database{j}.name))]"
+                in rules
+            )
+
+
+def test_own_databases_require_entra_id_in_the_wizard():
+    """The ingress is public, so "My databases" cannot go on without an issuer and audience."""
     ui = load_ui_definition()
     steps = [s["name"] for s in ui["parameters"]["steps"]]
     # A step can only refer to the steps before it.
     assert steps.index("identity") < steps.index("dataSource")
-    elements = {e["name"]: e for e in _step(ui, "dataSource")["elements"]}
-    rules = [r for r in elements["dataSourceHost"]["constraints"]["validations"] if "isValid" in r]
+    section = next(e for e in _step(ui, "dataSource")["elements"] if e["name"] == "database1")
+    name = next(e for e in section["elements"] if e["name"] == "name")
+    rules = [r for r in name["constraints"]["validations"] if "isValid" in r]
     assert len(rules) == 1
-    condition = rules[0]["isValid"].replace(" ", "")
-    assert condition == (
+    assert rules[0]["isValid"].replace(" ", "") == (
         "[and(not(empty(steps('identity').oidcIssuer)),not(empty(steps('identity').oidcAudience)))]"
     )
     assert "Microsoft Entra ID" in rules[0]["message"]
-    # The rule lives on a field shown only for "My database", so the demo is not affected.
-    assert elements["dataSourceHost"]["visible"] == (
-        "[equals(steps('dataSource').dataSourceMode, 'customer')]"
-    )
-    identity = {e["name"] for e in _step(ui, "identity")["elements"]}
-    for _, field in _STEP_REF.findall(condition):
-        assert field in identity
 
 
-def test_data_source_password_is_secure():
-    ui = load_ui_definition()
-    elements = {e["name"]: e for e in _step(ui, "dataSource")["elements"]}
-    assert elements["dataSourcePassword"]["type"] == PASSWORDBOX
-    assert passwordbox_problems(elements["dataSourcePassword"]) == []
+def test_outputs_carry_every_field_of_every_database():
+    builder = _builder()
+    outputs = load_ui_definition()["parameters"]["outputs"]
+    assert outputs["dataSourceMode"] == "[steps('dataSource').dataSourceMode]"
+    data = outputs["dataSources"]
+    assert data["count"] == "[steps('dataSource').databaseCount]"
+    assert len(data["items"]) == builder.MAX_DATABASES
+    for i, item in enumerate(data["items"], start=1):
+        assert item == {k: f"[steps('dataSource').database{i}.{k}]" for k in builder.ITEM_FIELDS}
+    # The single-database parameters of package 1.1.0 are no longer typed in the wizard.
+    assert not [
+        k
+        for k in outputs
+        if k.startswith("dataSource") and k not in ("dataSourceMode", "dataSources")
+    ]
+
+
+def test_data_sources_parameter_is_secure_and_optional():
     bicep = MAIN_BICEP.read_text(encoding="utf-8")
-    assert "dataSourcePassword" in bicep_secure_parameters(bicep)
+    assert "dataSources" in bicep_secure_parameters(bicep)
+    # arm-ttk: a secure parameter has no default but an empty one.
+    assert "param dataSources object = {}" in bicep
+
+
+def test_database_secrets_reach_the_container_only_through_key_vault():
+    code = _code()
+    for resource in ("dsSecrets", "dsPasswords"):
+        body = re.search(
+            rf"resource {resource} 'Microsoft\.KeyVault/vaults/secrets@[\w-]+' = \[(.*?)\n\}}\]",
+            code,
+            re.S,
+        )
+        assert body and "parent: keyVault" in body.group(1)
+    # Container Apps secrets are Key Vault references read with the user-assigned identity.
+    for var in ("dsSecretRefs", "dsPasswordRefs"):
+        body = re.search(rf"var {var} = \[(.*?)\n\]", code, re.S).group(1)
+        assert "keyVaultUrl:" in body and "identity: identity.id" in body and "value:" not in body
+    # The environment takes each secret by secretRef; the plain settings hold no secret field.
+    for var in ("dsSecretEnv", "dsPasswordEnv"):
+        body = re.search(rf"var {var} = \[(.*?)\n\]", code, re.S).group(1)
+        assert "secretRef:" in body and "value:" not in body
+    public = re.search(r"var dsPublic = \[(.*?)\n\}\]", code, re.S).group(1)
+    for secret in ("password", "connectionString", "csPassword"):
+        assert f"item.?{secret}" not in public
+    for output in re.findall(r"^output .*$", code, re.MULTILINE):
+        assert "dataSources" not in output and "ds" not in output.split()[1]
+
+
+def test_single_database_of_package_1_1_0_still_deploys():
+    """A managed app deployed by package 1.1.0 keeps its parameters when it is updated."""
+    params = bicep_parameters(MAIN_BICEP.read_text(encoding="utf-8"))
+    for name in (
+        "dataSourceType",
+        "dataSourceHost",
+        "dataSourcePort",
+        "dataSourceDatabase",
+        "dataSourceUser",
+        "dataSourcePassword",
+        "dataSourceSchema",
+    ):
+        assert params[name] is True, f"{name} needs a default value"
+    assert "dataSourcePassword" in bicep_secure_parameters(MAIN_BICEP.read_text(encoding="utf-8"))
+    assert "'customer'" in _code().split("param dataSourceMode", 1)[0]
 
 
 def test_data_source_password_reaches_the_container_only_through_key_vault():
-    bicep = MAIN_BICEP.read_text(encoding="utf-8")
-    code = re.sub(r"//.*", "", bicep)
+    code = _code()
     # Used in exactly two places: its declaration and the Key Vault secret's value.
     uses = [
         line.strip() for line in code.splitlines() if re.search(r"\bdataSourcePassword\b", line)
@@ -380,30 +500,36 @@ def test_data_source_password_reaches_the_container_only_through_key_vault():
     )
     assert secret and "parent: keyVault" in secret.group(1)
     assert "value: dataSourcePassword" in secret.group(1)
-    # The Container Apps secret is a Key Vault reference read with the user-assigned identity.
-    reference = re.search(r"secrets: \[\s*\{(.*?)\}", code, re.DOTALL)
+    reference = re.search(
+        r"var dataSourceConfiguration = customerDatabase \? \{\s*secrets: \[\s*\{(.*?)\}",
+        code,
+        re.DOTALL,
+    )
     assert reference
     assert "keyVaultUrl:" in reference.group(1)
     assert "identity: identity.id" in reference.group(1)
     assert "value:" not in reference.group(1)
-    # The environment variable takes it by secretRef, never as a plain value.
     env = re.search(r"name: 'COSMOS_DATA_SOURCE_PASSWORD'\s*\n\s*(\w+):", code)
     assert env and env.group(1) == "secretRef"
-    # No output mentions the password or its secret.
     for output in re.findall(r"^output .*$", code, re.MULTILINE):
         assert "assword" not in output
 
 
 def test_demo_mode_adds_nothing():
     """With the defaults, the Container App gets no secret and no data source variable."""
-    code = re.sub(r"//.*", "", MAIN_BICEP.read_text(encoding="utf-8"))
+    code = _code()
     assert "var customerDatabase = dataSourceMode == 'customer'" in code
+    assert "var multiDatabase = dataSourceMode == 'databases'" in code
+    assert "var dsItems = multiDatabase ? take(" in code
     assert re.search(
-        r"var dataSourceConfiguration = customerDatabase \? \{.*?\} : \{\}", code, re.S
+        r"var dataSourceConfiguration = customerDatabase \? \{.*?\} : multiDatabase \? \{.*?\} : \{\}",
+        code,
+        re.S,
     )
     assert re.search(r"var dataSourceEnv = customerDatabase \? \[.*?\] : \[\]", code, re.S)
+    assert re.search(r"var dsEnv = multiDatabase \? concat\(.*?\) : \[\]", code, re.S)
     assert "configuration: union(appConfiguration, dataSourceConfiguration)" in code
-    assert "env: concat(identityEnv, dataSourceEnv)" in code
+    assert "env: concat(identityEnv, dataSourceEnv, dsEnv)" in code
     assert "COSMOS_DATA_SOURCE_" not in code.split("var dataSourceEnv", 1)[0]
 
 
@@ -560,18 +686,17 @@ def test_required_bicep_parameter_without_output_is_caught():
 
 def test_password_into_a_plain_parameter_is_caught():
     ui, bicep = _package()
-    bicep = bicep.replace("@secure()\nparam dataSourcePassword", "param dataSourcePassword")
+    bicep = bicep.replace("@secure()\nparam dataSources", "param dataSources")
     problems = package_problems(ui, bicep)
-    assert (
-        "output 'dataSourcePassword' comes from a PasswordBox; its parameter needs @secure()"
-        in (problems)
+    assert "output 'dataSources' comes from a PasswordBox; its parameter needs @secure()" in (
+        problems
     )
 
 
 def test_secure_parameter_from_a_textbox_is_caught():
     ui, bicep = _package()
-    bicep = bicep.replace("param dataSourceUser string", "@secure()\nparam dataSourceUser string")
-    assert "@secure() parameter 'dataSourceUser' is not typed in a PasswordBox" in (
+    bicep = bicep.replace("param oidcAudience string", "@secure()\nparam oidcAudience string")
+    assert "@secure() parameter 'oidcAudience' is not typed in a PasswordBox" in (
         package_problems(ui, bicep)
     )
 

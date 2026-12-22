@@ -41,7 +41,11 @@ def run(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess, list[s
     cosmos = bin_dir / "cosmos"
     cosmos.write_text(FAKE_COSMOS, encoding="utf-8")
     cosmos.chmod(0o755)
-    (bin_dir / "python3").symlink_to(sys.executable)
+    # A wrapper, not a symlink: a symlinked interpreter loses its virtual environment, and
+    # with it cosmos_semantic, which the several-databases path imports.
+    python3 = bin_dir / "python3"
+    python3.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    python3.chmod(0o755)
     base = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
         "FAKE_OUT": str(out),
@@ -212,3 +216,63 @@ def test_incomplete_settings_fail_clearly(tmp_path, overrides, message):
     assert proc.returncode != 0
     assert message in proc.stderr
     assert args == []
+
+
+def test_several_databases_go_through_azure_runtime(tmp_path):
+    """COSMOS_DATA_SOURCES (package 1.2.0) hands over to cosmos_semantic.azure_runtime."""
+    import json
+
+    items = [
+        {
+            "name": "sales",
+            "type": "postgres",
+            "mode": "fields",
+            "host": "pg.local",
+            "port": "",
+            "database": "sales",
+            "user": "reader",
+            "schema": "",
+        },
+        {
+            "name": "erp",
+            "type": "sqlserver",
+            "mode": "connectionString",
+            "user": "",
+            "host": "",
+            "port": "",
+            "database": "",
+            "schema": "",
+        },
+    ]
+    proc, args, seen = run(
+        tmp_path,
+        COSMOS_OIDC_ISSUER="https://login.microsoftonline.com/tenant/v2.0",
+        COSMOS_OIDC_AUDIENCE="api://cosmos-semantic",
+        COSMOS_DATA_SOURCES=json.dumps(items),
+        COSMOS_DS_SECRET_0=PASSWORD,
+        COSMOS_DS_SECRET_1="jdbc:sqlserver://erp.local:1433;databaseName=erp;user=r;password=Erp-Pass-123",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert args[:1] == ["serve"]
+    assert "--allow-anonymous" not in args
+    assert "COSMOS_DS_SECRET_0" not in seen and "COSMOS_DS_SECRET_1" not in seen
+    assert "erp.local:1433/erp" in seen["COSMOS_DS_1_URI"]
+    assert PASSWORD not in proc.stdout + proc.stderr
+    assert "Erp-Pass-123" not in proc.stdout + proc.stderr
+    connections = tmp_path / "runtime" / "connections.yml"
+    assert "Erp-Pass-123" not in connections.read_text(encoding="utf-8")
+    os.environ.update({k: v for k, v in seen.items() if k.startswith("COSMOS_DS_")})
+    try:
+        conns = load_connections(connections)
+    finally:
+        for k in [k for k in os.environ if k.startswith("COSMOS_DS_")]:
+            del os.environ[k]
+    assert conns.default == "sales"
+    assert set(conns.data_sources) == {"sales", "erp"}
+
+
+def test_several_databases_require_entra_id(tmp_path):
+    proc, args, _ = run(tmp_path, COSMOS_DATA_SOURCES='[{"name": "a", "type": "postgres"}]')
+    assert proc.returncode == 1
+    assert args == []
+    assert "Microsoft Entra ID" in proc.stderr

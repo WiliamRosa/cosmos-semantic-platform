@@ -6,9 +6,9 @@
 # COSMOS_OIDC_ISSUER/COSMOS_OIDC_AUDIENCE (Microsoft Entra ID) and drop the
 # anonymous fallback.
 #
-# Data source: without COSMOS_DATA_SOURCE_TYPE, the baked-in e-commerce demo
+# Data source: without COSMOS_DATA_SOURCES or COSMOS_DATA_SOURCE_TYPE, the baked-in e-commerce demo
 # (semantic/ and connections.yml in /app). With it, the customer's own database
-# (main.bicep, dataSourceMode 'customer'):
+# (main.bicep, dataSourceMode 'customer', the single database of package 1.1.0):
 # - Microsoft Entra ID is required (COSMOS_OIDC_ISSUER and COSMOS_OIDC_AUDIENCE)
 #   and --allow-anonymous is never passed, since the ingress is public;
 # - the connection is encrypted: sslmode=require for postgres
@@ -21,6 +21,14 @@
 # which connections.yml names as ${COSMOS_DATA_SOURCE_URI}. Neither is written
 # to disk or printed.
 set -eu
+
+# Several databases (the wizard of package 1.2.0 and later): COSMOS_DATA_SOURCES lists them
+# and COSMOS_DS_SECRET_<i> holds each password or connection string (Key Vault references).
+# cosmos_semantic.azure_runtime validates them, writes connections.yml with every secret left in
+# the environment, and execs `cosmos serve` itself; see its docstring.
+if [ -n "${COSMOS_DATA_SOURCES:-}" ]; then
+    exec python3 -m cosmos_semantic.azure_runtime
+fi
 
 fail() {
     printf '%s\n' "$1" >&2

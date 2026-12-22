@@ -7,6 +7,23 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- Azure Marketplace: several databases in one deployment, each by host and login or by
+  connection string (#271). The wizard's Data source step now offers **My databases**: up to
+  five databases of any of PostgreSQL, Azure SQL Database / SQL Server, MySQL / MariaDB, Oracle,
+  Snowflake, Databricks and Trino, the first one being the default source. A connection string
+  can be a JDBC URL (`jdbc:postgresql://`, `jdbc:sqlserver://`, `jdbc:mysql://`,
+  `jdbc:oracle:thin:@`, `jdbc:snowflake://`, `jdbc:databricks://`, `jdbc:trino://`), the ADO.NET
+  string the Azure portal shows, or the native URI; `cosmos_semantic.connection_strings` turns
+  it into the driver's settings, reads only the properties it knows and refuses any other by
+  name, and keeps TLS on unless the string turns it off. Each password and connection string is
+  a Key Vault secret read through a Key Vault reference; the container's start-up
+  (`cosmos_semantic.azure_runtime`) keeps them in the environment only. The Azure image now
+  ships the MySQL, Oracle, Snowflake, Databricks and Trino drivers (1.2 GB, from 0.7 GB).
+  Deployments of package 1.1.0 (one database, `dataSourceMode=customer`) keep working.
+- An `image` workflow builds and publishes the Azure image to GHCR on every release tag.
+
 ## [0.7.1] - 2026-12-21
 
 This patch release fixes a wrong number: `cosmos import dbt` imported a measure with `non_additive_dimension`, such as a balance or a snapshot, as a plain `sum` with no warning; it now skips that measure and the metrics built on it, and names them in a warning. If you imported a dbt project that has such measures, run the import again. It also adds a `row_filter_gap` line to `explain_change` and `cosmos explain-change`, for the share of a change that a row filter keeps out of a split.
