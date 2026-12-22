@@ -148,7 +148,7 @@ A `foreign` entity in model A and the same `primary` or `unique` entity in model
           max_age: 1 day      # whole days or weeks
 ```
 
-Every answer that reads the model then carries, in its evidence, `data_through`: the latest day with rows of the model, in the model's time zone, under the model's own row filters for the caller (and those of models its own filters need). Row filters that reach the model only through joins from other models do not apply: a caller restricted by a `customers` row filter sees the latest order day across all customers, as `dimension_values` already shows; when the answer applies such a filter, the entry lists it in `row_filters_not_applied` with a caveat (DEC-91). Only days up to the answer's `as_of` count. When `data_through` is more than `max_age` before the answer's `as_of`, the evidence adds a `stale_data` warning and caveat; the numbers are returned as usual. With `max_age: 1 day`, data through yesterday is fresh and data through the day before is stale. Without `freshness`, answers run no extra query and their evidence is unchanged. See [the evidence envelope](architecture.md#evidence-envelope). `cosmos check` with a data source records each declared model's `data_through` for the console's Fresh trust badge (DEC-116, [Checking a model in CI](ci.md#data-freshness)).
+Every answer that reads the model then carries, in its evidence, `data_through`: the latest day with rows of the model, in the model's time zone, under the model's own row filters for the caller (and those of models its own filters need). Row filters that reach the model only through joins from other models do not apply: a caller restricted by a `customers` row filter sees the latest order day across all customers, as `dimension_values` already shows; when the answer applies such a filter, the entry lists it in `row_filters_not_applied` with a caveat (DEC-91). Only days up to the answer's `as_of` count. When `data_through` is more than `max_age` before the answer's `as_of`, the evidence adds a `stale_data` warning and caveat; the numbers are returned as usual. With `max_age: 1 day`, data through yesterday is fresh and data through the day before is stale. Without `freshness`, answers run no extra query and their evidence is unchanged. See [the evidence envelope](architecture.md#evidence-envelope). `cosmos check` with a data source records each declared model's `data_through` for the console's Fresh trust badge (DEC-116, [Checking a model in CI](ci.md#stale-data)).
 
 Time dimensions accept a grain suffix in requests: `orders.ordered_at__day`, `__week` (ISO, starting on Monday), `__month`, `__quarter`, `__year` and `__hour`.
 
@@ -161,13 +161,34 @@ Time dimensions accept a grain suffix in requests: `orders.ordered_at__day`, `__
 | Type | Fields | Behavior |
 | --- | --- | --- |
 | `simple` | `measure`, optional `filter` | The measure, with an optional filter |
-| `ratio` | `numerator`, `denominator` | Real division, safe against zero; each side aggregated at its own grain |
+| `ratio` | `numerator`, `denominator`, optional `filter` and `denominator_over` | Real division, safe against zero; each side aggregated at its own grain. `denominator_over: all` divides by the total over all groups ([share of the total](#share-of-the-total)) |
 | `derived` | `expr` with `{measure}` or `{metric}` references, optional `inputs` | Expression over already aggregated values; division is real and safe against zero. `inputs` reads references at an earlier period ([period over period](#period-over-period)) |
 | `cumulative` | `measure`, and `grain_to_date` or `window` | Running total (or running minimum or maximum) within each period (`grain_to_date`), or over a rolling window (`window`); requires exactly one time dimension in the request |
 
 Because the planner aggregates each measure at its own grain before combining them, ratios and derived metrics can use measures from different models without row multiplication.
 
 Every metric also takes the optional fields `description`, `label`, `owner` and `reconciliation` ([reconciliation tolerance](#reconciliation-tolerance)).
+
+#### Share of the total
+
+A ratio with `denominator_over: all` (DEC-79) computes its denominator without the request's grouping dimensions, so each row reads its share of the total: "each region's share of revenue" is one governed metric.
+
+```yaml
+metrics:
+  - name: revenue_share
+    type: ratio
+    numerator: revenue
+    denominator: revenue
+    denominator_over: all
+```
+
+- **Numbers.** By `customers.region`, each row is the region's revenue divided by the revenue of all regions; the shares of the rows add up to 1 (a null region is a row of its own). Without dimensions, the share is the numerator over the denominator of the whole request.
+- **Filters and row filters.** The request's `filters`, the metric's `filter` and the row filters apply to both sides. The denominator joins the models the request's dimensions reach, without grouping by them, so a row filter that restricts the numerator restricts the total too: a user who sees only the Midwest gets each segment's share of the Midwest's revenue. A row filter on a model the request does not reach applies to neither side, as for any metric (DEC-83): grouping only by an `orders` dimension gives shares of all regions' revenue, and the evidence lists the filter under `row_filters_not_applied` with a caveat.
+- **SQL.** The denominator is a CTE of its own (`<model>_agg_total`), one row with no `GROUP BY`, CROSS JOINed to the grouped result; the division is the ratio's (`CAST(numerator AS DOUBLE) / NULLIF(total, 0)`), on every database. A ratio without `denominator_over` keeps exactly the SQL, and the `sql_hash`, it had before.
+- **Evidence.** The metric's entry has `denominator_over: {"over": "all", "ignores": [...]}`, the request's dimensions its denominator ignores, and `caveats` says the denominator is computed over every row the filters and row filters keep.
+- **First slice.** The numerator and denominator are measures, simple metrics or ratios, and no other metric uses a share. The planner refuses, with an error that says so, a share requested with `metric_filters`, `fill_periods`, cumulative metrics or metrics that read an input at an earlier period, and a share by a dimension reached through a one-to-many bridge (such as `products.category` for order revenue), whose groups can overlap. `explain-change` refuses shares. The Cube, dbt and Databricks exports do not carry them yet and list them among the metrics not exported; the Ossie export keeps them only in the Cosmos extension, with a warning, and `cosmos import ossie` restores them. A list of dimensions to ignore (instead of `all`) is not available yet.
+
+Reference cases A90 to A93 check the numbers against hand-written SQL on every database: by order status, by segment for a Midwest user with a request filter (the row filter restricts the total), next to a metric of another model, and by quarter with a filter; A94 and A95 check two refusals.
 
 #### Period to date
 
@@ -522,7 +543,68 @@ verified_questions:
 - **The runs log keeps no value.** A run records each question's outcome and a detail without
   values (how many rows, or which columns, differ): the runs log and the console reach every
   signed-in user, and the values were computed under the question's own `user` context. The
-  values that differ appear only in the terminal and the CI annotations of `cosmos check`.
+  values that differ appear only in the terminal and the CI annotations of `cosmos check`, in
+  full: on a public repository, `--github` annotations show them to everyone ([CI](ci.md)).
+
+## Threshold alerts
+
+A threshold alert watches a metric and notifies when it stays below or above a number for a
+number of periods in a row (DEC-110), such as "daily net revenue below 5,000 for 3 days". It
+never acts on another system. `cosmos check` evaluates the alerts on the data source and
+reports, and optionally POSTs to a webhook or emails, the ones that fire; see
+[CI: threshold alerts](ci.md#threshold-alerts) and
+[examples/ecommerce/semantic/alerts.yml](../examples/ecommerce/semantic/alerts.yml).
+
+```yaml
+alerts:
+  - name: daily_net_revenue_low
+    description: Net revenue of completed orders below 5,000 a day for 3 days in a row
+    owner: controllership          # optional: who is notified and acts on it
+    metric: net_revenue            # a metric or a measure
+    time_dimension: orders.ordered_at
+    grain: day                     # day (default), week (from Monday) or month
+    filters: ["{orders.status} = 'completed'"]   # optional, as `query` takes them
+    below: 5000                    # or `above:`; exactly one
+    for: 3                         # consecutive periods; default 1
+```
+
+- **The periods** are the last `for` complete periods before the check's `as_of` (today in the
+  project's time zone): the current, partial period is left out. With `grain: week` and `for: 2`
+  on a Wednesday, they are the two weeks before the current one.
+- **The numbers** come from the request the alert stands for: the metric at the grain, under
+  its `filters`, between the bounds of those periods, with `fill_periods`, planned and run as
+  any answer, so they are the numbers a query returns, with the same evidence.
+- **The condition is strict**: `below: 5000` fires on 4,999.99, not on 5,000. The alert fires
+  when every one of the `for` periods meets it.
+- **A period with no value does not meet it.** A period without facts is still returned: a
+  `count` or `count_distinct` metric is 0 there (so `below: 1` fires on days without orders),
+  while a sum, an average or a minimum is NULL and does not meet the condition, nor does a
+  NULL value. The run records how many periods had no value (`periods_without_value`).
+- **No personal or sensitive data.** An alert whose `time_dimension` or `filters` reference a
+  dimension with a `sensitivity` is refused by `cosmos validate`, draft validation and
+  `cosmos check` (which runs nothing for it): the check runs as an operator, and a value per
+  period filtered on one person's e-mail or tax id would describe that person and could leave
+  for a webhook or an email. A filter member that could mean several dimensions, such as a bare
+  name declared on two models or a `{rule.name}` that applies to several models, counts all of
+  them: if any one has a `sensitivity`, the alert is refused. The watched metric is checked
+  too: an alert is refused when a measure it aggregates (directly or through the metrics it
+  uses) reads the column of a dimension with a `sensitivity`, such as `count_distinct` of
+  `email`, or when the filter of one of those metrics references such a dimension or, written
+  with column names (`email = 'ana@example.com'`), reads its column on the model of a measure
+  under that metric. In `cosmos check` such a filter is read in the data source's dialect as
+  the planner reads it. `cosmos validate --connections connections.yml` does the same with
+  the dialect of the source the alert's metric lives on (it reads only each source's `type`,
+  so it needs no credentials, and refuses a source without a known `type`, as `cosmos check`
+  does, or a `default:` that names no source, which every command refuses);
+  without `--connections`, a filter with backticks or brackets
+  counts every identifier in it, and one that standard SQL cannot parse cannot be checked. A business rule input bound to a column or SQL expression instead of a
+  dimension, such as `bind: {address: "lower(email)"}`, has no `sensitivity` of its own: an
+  alert that uses the rule is refused when that binding reads the column of a dimension with a `sensitivity`.
+  Bindings to other columns, such as `amount` in `{orders.order_net_value} > 3000`, are fine.
+- **Not yet supported** (`cosmos validate` says so): cumulative metrics and metrics that read
+  an earlier period (offsets), which `fill_periods` does not take; hour, quarter and year
+  grains; an alert per value of a dimension (one alert per region, say); a user context for
+  row filters.
 
 ### Ready for agents
 
@@ -735,6 +817,7 @@ Whatever Cube does not represent the same way produces a warning on export:
 - A decision table without `otherwise`.
 - A rule test whose result differs from the expected one (`cosmos test`).
 - A verified question with a duplicate id, an invalid request or one an agent cannot ask (`cosmos validate`, `cosmos check`).
+- A threshold alert with a duplicate name, an unknown metric, a `time_dimension` that is not a time dimension (or is written with a grain), both or neither of `below` and `above`, a `time_dimension` or a filter on a dimension with a `sensitivity`, or a request the planner refuses, such as one on a cumulative metric (`cosmos validate`).
 
 ## Not in the MVP
 

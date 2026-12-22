@@ -1,0 +1,8 @@
+{
+  "prs_per_day": 3,
+  "min": 2,
+  "max": 10,
+  "updated": "2026-12-21",
+  "by": "maintainer",
+  "reason": "Starting value under ADR 0019; the capacity planner adjusts it every evening."
+}

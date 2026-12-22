@@ -262,7 +262,7 @@ def test_a_model_whose_row_filters_need_a_user_is_skipped(duckdb_connector):
     }
     assert entries["customers"]["status"] == "skipped"
     assert entries["customers"]["reason"] == "row_filters_need_user"
-    assert entries["customers"]["detail"].startswith("PolicyError:")
+    assert entries["customers"]["detail"] == "a row filter needs a user attribute"
     assert "data_through" not in entries["customers"]
     assert entries["orders"]["status"] in ("ok", "stale")
     # The badge says why it stays unknown.

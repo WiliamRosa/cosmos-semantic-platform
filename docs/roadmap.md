@@ -75,6 +75,7 @@ Redefined by [ADR 0009](decisions/0009-business-context-as-phase-3-differentiato
 - **Managed hosting on Azure — reframed, first slice done** ([ADR 0015](decisions/0015-azure-marketplace-managed-application.md)): not a self-run SaaS (still paused, same reasoning as ADR 0009), but an Azure Marketplace **Managed Application** offer, whose resources deploy and bill into the customer's own subscription. `deploy/azure/` has a working Dockerfile (`cosmos serve` plus the e-commerce example and a baked-in DuckDB dataset, no external database needed), a Bicep template (Container App, Key Vault, managed identity) that compiles cleanly (`az bicep build`, not yet deployed against a real subscription), and a one-step `createUiDefinition.json` wizard for Microsoft Entra ID wiring. The wizard's "Data source" step connects an instance to the customer's own PostgreSQL or Azure SQL Database, with the password as a Key Vault secret read through a Container Apps Key Vault reference; the instance then starts with an empty model for `cosmos bootstrap`. Not done: serving a reviewed model from the deployed instance, and the actual Partner Center listing, pricing and certification.
 
 - **Guided onboarding — accepted** ([ADR 0018](decisions/0018-guided-onboarding.md), [comparison with Fabric IQ](product/fabric-iq-comparison.md)): a "Get started" page, a "Connect an agent" guide, a visual model map, and a data source step in the Azure wizard first; then generating a model in the UI and publishing it as a reviewed draft. The adoption package (DEC-104 to DEC-111, [details](product/fabric-iq-comparison.md#adoption-package-approved-2026-12-06)) adds readiness for agents with verified questions, trust badges, a visual "why this number?", an agent connection test, a "create my model" wizard, "view as", threshold alerts and a first-run demo choice.
+- **Console admin mode — accepted** ([ADR 0021](decisions/0021-console-admin-mode.md)): maintain a deployed instance from the console, signed in with Microsoft Entra ID. In order: a model home that survives restarts (Azure storage by default, or Git), an Admin area with tabs, a model editor with live validation, diff and publish, data source tests and write-only secret replacement, and admin dashboards. Packages 1.3.0 and 1.4.0.
 
 ## On the radar
 
@@ -86,7 +87,7 @@ Not planned: governance of agent actions (it changes the product from reading to
 ## Decisions
 
 - [x] Product name: Cosmos Semantic ([ADR 0005](decisions/0005-open-core.md)).
-- [x] License: open core, with the core under Apache 2.0 ([ADR 0005](decisions/0005-open-core.md)).
+- [x] License: open core, with the core under Apache 2.0 ([ADR 0005](decisions/0005-open-core.md)); since 0.7.0, Business Source License 1.1 ([ADR 0020](decisions/0020-business-source-license.md)).
 - [x] Trademark conflict with Azure Cosmos DB: name kept; repository `cosmos-semantic-platform`.
 - [x] Connectors, data source order, identity and authoring format ([ADR 0007](decisions/0007-connectors-sources-identity-and-import.md)).
 - [x] Phase 2 differentiator: verifiable numbers ([ADR 0008](decisions/0008-verifiable-numbers-as-phase-2-differentiator.md)).

@@ -11,7 +11,18 @@ them in English or Portuguese.
 Who sees what: any authenticated user sees the model, the graph and the health. The audit
 records (who asked what) and usage per person are shown only to the subjects listed in
 ``COSMOS_CONSOLE_ADMINS``; everyone else sees only their own answers. A reconciliation's
-stored row diff (DEC-65) is shown only to a viewer who could run the case themselves.
+stored row diff (DEC-65) is shown only to a viewer who could run the case themselves. A
+model's freshness from ``cosmos check`` (DEC-90) is metadata measured with no user context;
+its ``data_through`` and age are withheld when the model's row filters now need a user
+attribute, since one record cannot stand for every user.
+
+"Create my model" (DEC-108, ``cosmos_semantic.drafts``) is the one view that queries the data
+source without a governed request: admins only, the catalog and aggregate checks only, and
+the draft it returns is written nowhere.
+
+"View as" (DEC-109, ``cosmos_semantic.view_as``) is for admins only: an answer as another
+user would get it, with the viewer's own row filters applied too, so it never shows more
+than the viewer may see; its evidence and audit record say it was produced under View as.
 """
 
 from __future__ import annotations
@@ -24,18 +35,20 @@ from typing import TYPE_CHECKING, Any
 
 from cosmos_semantic.checks import run_ok
 from cosmos_semantic.errors import CosmosError, NotFoundError, PolicyError, QueryError
-from cosmos_semantic.expressions import describe_filter
-from cosmos_semantic.health import RANK, Health, _latest_cases, _parse_at
+from cosmos_semantic.expressions import USER_RE, describe_filter
+from cosmos_semantic.health import RANK, Health, _latest_cases, _parse_at, latest_freshness
 
 if TYPE_CHECKING:
     from cosmos_semantic.auth import AuthSettings
-    from cosmos_semantic.planner import Principal
+    from cosmos_semantic.planner import Principal, QueryRequest
     from cosmos_semantic.service import SemanticService
     from cosmos_semantic.trust import TrustBadges
 
 
-# The DuckDB file `cosmos demo-data` fills by default, which the Azure Marketplace image ships.
+# The DuckDB files of the demo projects `cosmos init` writes (DEC-111): `ecommerce.duckdb`, which
+# the Azure Marketplace image also ships, and `tpch.duckdb` for `cosmos init --demo tpch`.
 DEMO_DUCKDB = "ecommerce.duckdb"
+DEMO_DUCKDB_FILES = (DEMO_DUCKDB, "tpch.duckdb")
 
 
 def _worst(*states: str) -> str:
@@ -102,6 +115,79 @@ class Console:
 
     def _runs(self) -> list[dict[str, Any]]:
         return self.health.runs()
+
+    def _freshness_withheld(self, time_dimension: str) -> bool:
+        """Whether a model's freshness depends on who asks (DEC-90): its freshness query does
+        not compile without a user context, because a row filter needs a user attribute. Any
+        other failure to compile withholds it too."""
+        from cosmos_semantic.planner import Principal
+
+        try:
+            self.service.engine.compile_time_range(time_dimension, Principal(channel="api"))
+        except (CosmosError, KeyError):
+            return True
+        return False
+
+    def _scoped_freshness(
+        self, entries: list[dict[str, Any]], principal: Principal | None = None
+    ) -> list[dict[str, Any]]:
+        """Freshness entries without the day and age of a model whose freshness depends on
+        the user (``withheld: row_filters``). Only admins see an entry's ``detail``; everyone
+        sees its ``status`` and ``reason``."""
+        admin = principal is not None and self.is_admin(principal)
+        out = []
+        cache: dict[str, bool] = {}
+        for entry in entries:
+            if not admin and "detail" in entry:
+                entry = {k: v for k, v in entry.items() if k != "detail"}
+            member = entry.get("time_dimension")
+            if not isinstance(member, str) or entry.get("data_through") is None:
+                out.append(entry)
+                continue
+            if member not in cache:
+                cache[member] = self._freshness_withheld(member)
+            if cache[member]:
+                entry = {**entry, "data_through": None, "age_days": None, "withheld": "row_filters"}
+            out.append(entry)
+        return out
+
+    def freshness(
+        self, runs: list[dict[str, Any]] | None = None, principal: Principal | None = None
+    ) -> list[dict[str, Any]]:
+        """The latest freshness of each model that declares it (DEC-90), for the Checks page:
+        one row per model, ``not_checked`` when no check run has measured it."""
+        latest = latest_freshness(self._runs() if runs is None else runs)
+        rows = []
+        for name in sorted(self.graph.models):
+            dim = self.graph.models[name].spec.freshness_dimension()
+            if dim is None or dim.freshness is None:
+                continue
+            row = {
+                "model": name,
+                "time_dimension": f"{name}.{dim.name}",
+                "max_age": dim.freshness.max_age,
+            }
+            record = latest.get(name)
+            if record is None:
+                row["status"] = "not_checked"
+            else:
+                row |= {
+                    k: record.get(k)
+                    for k in (
+                        "status",
+                        "as_of",
+                        "data_through",
+                        "age_days",
+                        "at",
+                        "run_id",
+                        "freshness_mode",
+                    )
+                }
+                for key in ("reason", "detail"):
+                    if key in record:
+                        row[key] = record[key]
+            rows.append(row)
+        return self._scoped_freshness(rows, principal)
 
     # -- health ----------------------------------------------------------------------
 
@@ -185,6 +271,7 @@ class Console:
             },
             "latest_check": _run_summary(latest) if latest else None,
             "checks": [_run_summary(r) for r in full[-30:]],
+            "freshness": self.freshness(runs, principal),
             "usage": {
                 "available": self.service.audit_path is not None,
                 "queries_30d": len(recent),
@@ -302,7 +389,7 @@ class Console:
         config = sources[name]
         params: dict[str, Any] = {"source": name, "type": config.type, "sources": len(sources)}
         # The Azure Marketplace image and `cosmos demo-data` load the example into this file.
-        demo = config.type == "duckdb" and Path(config.path or "").name == DEMO_DUCKDB
+        demo = config.type == "duckdb" and Path(config.path or "").name in DEMO_DUCKDB_FILES
         params["demo"] = demo
         if any(r.get("outcome") == "ok" and r.get("data_source") == name for r in audit or []):
             verified = "answers"
@@ -667,13 +754,22 @@ class Console:
         report = usage_report(self.service.audit_path, self.service.engine.connections, self.graph)
         return {"available": True, **report}
 
-    def runs(self, *, limit: int = 30, offset: int = 0) -> dict[str, Any]:
-        """Check runs, newest first, one page at a time; ``total`` counts every run."""
+    def runs(
+        self, principal: Principal | None = None, *, limit: int = 30, offset: int = 0
+    ) -> dict[str, Any]:
+        """Check runs, newest first, one page at a time; ``total`` counts every run. Freshness
+        entries are scoped for ``principal`` (``_scoped_freshness``)."""
         runs = list(reversed(self._runs()))
         limit, offset = max(limit, 1), max(offset, 0)
+        page = [
+            {**r, "freshness": self._scoped_freshness(r["freshness"], principal)}
+            if r.get("freshness")
+            else r
+            for r in runs[offset : offset + limit]
+        ]
         return {
             "available": self.runs_path is not None,
-            "runs": runs[offset : offset + limit],
+            "runs": page,
             "total": len(runs),
             "offset": offset,
             "limit": limit,
@@ -771,6 +867,198 @@ class Console:
             return "row_filters"
         return None
 
+    # -- Create my model (DEC-108): drafts, admins only, never written -------------
+
+    def draft_catalog(
+        self, principal: Principal, *, data_source: str | None = None, schema: str | None = None
+    ) -> dict[str, Any]:
+        """The tables a draft can be made from (``cosmos_semantic.drafts.catalog``)."""
+        from cosmos_semantic import drafts
+
+        self._require_admin(principal)
+        return drafts.catalog(self.service, data_source=data_source, schema=schema)
+
+    def draft_model(
+        self,
+        principal: Principal,
+        *,
+        tables: list[str],
+        data_source: str | None = None,
+        schema: str | None = None,
+    ) -> dict[str, Any]:
+        """A draft model to download and publish through review (``cosmos_semantic.drafts``)."""
+        from cosmos_semantic import drafts
+
+        self._require_admin(principal)
+        return drafts.draft(
+            self.service, principal, tables=tables, data_source=data_source, schema=schema
+        )
+
+    # -- View as (DEC-109): admins only, never more than the viewer sees ------------
+
+    @cached_property
+    def _view_as_service(self) -> SemanticService:
+        from cosmos_semantic.view_as import viewer_service
+
+        return viewer_service(self.service)
+
+    @cached_property
+    def _view_as_shadow_hash(self) -> str:
+        from cosmos_semantic.view_as import shadow_model_hash
+
+        return shadow_model_hash(self._view_as_service)
+
+    def _seen_users(self) -> dict[str, dict[str, Any]]:
+        """The latest claims of each subject in the audit log, which admins already see in
+        the answers view; records produced under View as are not theirs and are skipped."""
+        declared = self.graph.project.user_context
+        latest: dict[str, dict[str, Any]] = {}
+        for record in self._audit():
+            principal = record.get("principal") or {}
+            subject = principal.get("subject")
+            if record.get("view_as") or not subject:
+                continue
+            context = principal.get("user_context") or {}
+            latest[subject] = {
+                "subject": subject,
+                "channel": principal.get("channel"),
+                "user_context": {k: v for k, v in context.items() if k in declared},
+                "last_seen": record.get("at"),
+            }
+        return latest
+
+    def view_as_options(self, principal: Principal) -> dict[str, Any]:
+        """Whom an admin can view as: the users in the audit log, and the declared fields."""
+        from cosmos_semantic.view_as import CHANNELS, MAX_USERS
+
+        self._require_admin(principal)
+        declared = self.graph.project.user_context
+        seen = self._seen_users()
+        users = sorted(seen.values(), key=lambda u: u["last_seen"] or "", reverse=True)
+        fields = []
+        for name, field in declared.items():
+            values: dict[str, Any] = {}
+            for user in seen.values():
+                if user["user_context"].get(name) is not None:
+                    value = user["user_context"][name]
+                    values.setdefault(f"{type(value).__name__}:{value}", value)
+            fields.append(
+                {
+                    "name": name,
+                    "claim": field.claim,
+                    "required": field.required,
+                    "description": field.description,
+                    "values_seen": sorted(values.values(), key=str)[:50],
+                }
+            )
+        return {
+            "fields": fields,
+            "users": users[:MAX_USERS],
+            "channels": list(CHANNELS),
+            "viewer": {
+                "subject": principal.subject,
+                "user_context": {k: v for k, v in principal.user.items() if k in declared},
+            },
+        }
+
+    def _view_as(
+        self, principal: Principal, target: dict[str, Any]
+    ) -> tuple[Principal, dict[str, Any]]:
+        """The principal and the `view_as` marker of an answer under View as (admins only)."""
+        from cosmos_semantic.view_as import claims, principal_as
+
+        self._require_admin(principal)
+        declared = self.graph.project.user_context
+        subject, user = target.get("subject"), target.get("user")
+        channel = target.get("channel") or "api"
+        if (subject is None) == (user is None):
+            raise QueryError("View as takes either `subject` or `user`, not both")
+        if subject is not None:
+            seen = self._seen_users().get(subject)
+            if seen is None:
+                raise NotFoundError(
+                    f"`{subject}` has no answer in the audit log; View as picks a user admins "
+                    "already see there, or claims you enter"
+                )
+            # Recorded claims pass the same checks as entered ones: scalars only.
+            as_claims = claims(declared, seen["user_context"])
+        else:
+            as_claims = claims(declared, user)
+        as_principal = principal_as(principal, as_claims, channel, declared)
+        marker = {
+            "viewer": principal.subject,
+            "as": {"subject": subject, "user_context": as_claims, "channel": channel},
+            "viewer_row_filters_applied": True,
+        }
+        return as_principal, marker
+
+    def view_as_policies(self, principal: Principal, target: dict[str, Any]) -> dict[str, Any]:
+        """What applies to that user: each row filter with their values and yours, and the
+        personal data an agent is denied. Read from the model; no data source is queried."""
+        _, marker = self._view_as(principal, target)
+        as_claims = marker["as"]["user_context"]
+        channel = marker["as"]["channel"]
+        declared = self.graph.project.user_context
+        own = {k: v for k, v in principal.user.items() if k in declared}
+        row_filters = []
+        for model, node in self.graph.models.items():
+            for rf in node.spec.row_filters:
+                fields = list(dict.fromkeys(USER_RE.findall(rf.filter)))
+                theirs = {f: as_claims.get(f) for f in fields}
+                yours = {f: own.get(f) for f in fields}
+                if not fields:
+                    state = "everyone"
+                elif any(v is None for v in theirs.values()):
+                    state = "denied"
+                elif any(v is None for v in yours.values()):
+                    state = "beyond_your_access"
+                else:
+                    state = "applies"
+                row_filters.append(
+                    {
+                        "model": model,
+                        "name": rf.name,
+                        "filter": rf.filter,
+                        "state": state,
+                        "user_fields": theirs,
+                        "your_fields": yours,
+                        "same_as_yours": theirs == yours,
+                    }
+                )
+        personal = [
+            {
+                "dimension": f"{model}.{dim.name}",
+                "sensitivity": dim.sensitivity,
+                "denied": channel == "mcp",
+            }
+            for model, node in self.graph.models.items()
+            for dim in node.spec.dimensions
+            if dim.sensitivity
+        ]
+        self.service._audit(
+            {"request": {"view_as": "policies"}, "principal": principal, "view_as": marker},
+            event="view_as",
+        )
+        return {
+            **marker,
+            "row_filters": row_filters,
+            "personal_data": personal,
+        }
+
+    def view_as_query(
+        self, principal: Principal, target: dict[str, Any], request: QueryRequest
+    ) -> dict[str, Any]:
+        """The answer that user would get, narrowed by your own row filters, with evidence
+        that records it was produced under View as."""
+        from cosmos_semantic.view_as import explain_denial
+
+        as_principal, marker = self._view_as(principal, target)
+        marker["shadow_model_hash"] = self._view_as_shadow_hash
+        try:
+            return self._view_as_service.query(request, as_principal, view_as=marker)
+        except PolicyError as exc:
+            raise explain_denial(exc) from None
+
 
 def _step(step_id: str, state: str, code: str, **params: Any) -> dict[str, Any]:
     return {"id": step_id, "state": state, "code": code, "params": params}
@@ -811,11 +1099,14 @@ def _answer_row(record: dict[str, Any]) -> dict[str, Any]:
         "error": record.get("error"),
         "duration_ms": record.get("duration_ms"),
         "row_count": record.get("row_count"),
+        # DEC-109: produced under View as (who viewed, as what), never an ordinary answer.
+        "view_as": record.get("view_as"),
     }
 
 
 def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
     outcomes = Counter(r["outcome"] for r in run["reconciliations"])
+    fresh = Counter(f.get("status") for f in run.get("freshness") or [])
     return {
         "run_id": run["run_id"],
         "at": run["at"],
@@ -824,6 +1115,9 @@ def _run_summary(run: dict[str, Any]) -> dict[str, Any]:
         "data_source": run.get("data_source"),
         "rule_tests": {k: run["rule_tests"][k] for k in ("total", "passed", "failed")},
         "reconciliations": {k: outcomes.get(k, 0) for k in ("pass", "fail", "error", "skipped")},
+        # DEC-90: models checked for freshness, by status; `mode` says whether stale fails.
+        "freshness": {k: fresh.get(k, 0) for k in ("ok", "stale", "error", "skipped")}
+        | {"mode": run.get("freshness_mode")},
         "duration_ms": run.get("duration_ms"),
     }
 

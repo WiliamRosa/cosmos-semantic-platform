@@ -28,9 +28,9 @@ tolerance is the metric's own, the ``reconciled`` and ``reconciliation_failed`` 
 it (``tolerance: {abs_tolerance, rel_tolerance, source: "metric"}``); under the default
 tolerance they are unchanged.
 
-A run of ``cosmos check`` with a data source also records each declared model's freshness
-(DEC-116); ``latest_freshness`` reads the latest measured one per model for the console's
-"Fresh" trust badge. Freshness does not change a member's health state.
+A run of ``cosmos check`` with a data source also checks each declared model's freshness
+(DEC-90); ``latest_freshness`` reads the latest measured one per model for the console.
+Freshness does not change a member's health state.
 """
 
 from __future__ import annotations
@@ -90,30 +90,28 @@ def _latest_cases(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def latest_freshness(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """The latest measured freshness of each model (DEC-116), by model name, each with the
-    ``at`` and ``model_hash`` of its run: from the newest check run whose ``freshness`` has an
-    entry for the model that is not ``skipped`` (one with no data source, or a model on
-    another data source, measured nothing)."""
-    seen: dict[str, dict[str, Any]] = {}
+    """The latest freshness of each model (DEC-90), by model name, each with the ``at``,
+    ``run_id``, ``model_hash`` and ``freshness_mode`` of its run: from the newest check run
+    whose ``freshness`` has a measured entry (not ``skipped``) for the model; a model never
+    measured gets its newest ``skipped`` entry, which says why."""
+    measured: dict[str, dict[str, Any]] = {}
+    skipped: dict[str, dict[str, Any]] = {}
     for run in reversed(runs):
         for entry in run.get("freshness") or []:
-            if entry.get("status") in (None, "skipped") or "model" not in entry:
+            if "model" not in entry:
                 continue
-            seen.setdefault(
-                entry["model"], {**entry, "at": run.get("at"), "model_hash": run.get("model_hash")}
+            target = skipped if entry.get("status") in (None, "skipped") else measured
+            target.setdefault(
+                entry["model"],
+                {
+                    **entry,
+                    "at": run.get("at"),
+                    "run_id": run.get("run_id"),
+                    "model_hash": run.get("model_hash"),
+                    "freshness_mode": run.get("freshness_mode"),
+                },
             )
-    return seen
-
-
-def freshness_needs_user(runs: list[dict[str, Any]]) -> set[str]:
-    """The models whose latest freshness entry was skipped because their row filters need a
-    user attribute (DEC-116): one record cannot stand for every user."""
-    latest: dict[str, dict[str, Any]] = {}
-    for run in reversed(runs):
-        for entry in run.get("freshness") or []:
-            if "model" in entry:
-                latest.setdefault(entry["model"], entry)
-    return {m for m, e in latest.items() if e.get("reason") == "row_filters_need_user"}
+    return skipped | measured
 
 
 class Health:

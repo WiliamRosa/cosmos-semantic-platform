@@ -1,5 +1,5 @@
 """Command line: ``cosmos validate``, ``query``, ``explain-change``, ``sql``, ``schema``, ``test``, ``import``,
-``demo-data``, ``reference``, ``serve`` and ``mcp``."""
+``demo-data``, ``reference``, ``verify``, ``serve`` and ``mcp``."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal, NoReturn
 
 import typer
 
@@ -123,18 +123,27 @@ AgentOpt = Annotated[bool, typer.Option(help="Query as an AI agent (MCP channel)
 def init(
     directory: Annotated[Path, typer.Argument(help="Where to create the project.")] = Path("."),
     force: Annotated[bool, typer.Option(help="Overwrite existing files.")] = False,
+    demo: Annotated[
+        str, typer.Option(help="Example to start on: ecommerce (default) or tpch.")
+    ] = "ecommerce",
 ) -> None:
-    """Creates a starter project with the e-commerce example model and a local DuckDB source."""
+    """Creates a starter project with an example model (e-commerce or TPC-H) and a local DuckDB
+    source."""
     from cosmos_semantic.starter import write_starter
 
     try:
-        written = write_starter(directory, force=force)
+        written = write_starter(directory, force=force, demo=demo)
     except errors.CosmosError as exc:
         _fail(exc)
     for path in written:
         typer.echo(f"  created {path}")
     where = "" if directory == Path(".") else f"cd {directory} && "
     typer.secho("next steps:", bold=True)
+    if demo == "tpch":
+        typer.echo(f"  {where}cosmos demo-data --demo tpch   # TPC-H data into data/tpch.duckdb")
+        typer.echo("  cosmos query revenue --by region.name --evidence")
+        typer.echo("  cosmos explain metric:promo_revenue_share")
+        return
     typer.echo(f"  {where}cosmos demo-data            # synthetic data into data/ecommerce.duckdb")
     typer.echo("  cosmos query revenue --by orders.status --evidence")
     typer.echo("  cosmos explain rule:active_customer")
@@ -235,6 +244,59 @@ def _issue_dicts(issues, model: Path) -> list[dict]:
     return out
 
 
+def _source_dialects(path: Path) -> dict[str | None, str]:
+    """Each data source's SQL dialect from a connections file, by name, and under ``None``
+    the default source's (``default:``, or the only source), which answers a model without
+    ``data_source`` as ``cosmos check`` does. Only ``type`` is read: no environment variable
+    is expanded and nothing is opened, so ``cosmos validate`` works without credentials. A
+    source without a known ``type`` (as ``cosmos check`` refuses it), or a ``default:`` that
+    names no source, is refused rather than read as standard SQL without a word."""
+    import yaml
+
+    from cosmos_semantic.connectors import DIALECTS
+
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = getattr(exc, "strerror", None) or type(exc).__name__
+        raise typer.BadParameter(
+            f"cannot read {path}: {reason}", param_hint="--connections"
+        ) from None
+    except yaml.YAMLError as exc:
+        # Never the YAML error's text: it quotes the line, which can hold a password.
+        reason = "not valid YAML"
+        mark = getattr(exc, "problem_mark", None)
+        if mark is not None:
+            reason += f" (line {mark.line + 1}, column {mark.column + 1})"
+        raise typer.BadParameter(
+            f"cannot read {path}: {reason}", param_hint="--connections"
+        ) from None
+    sources = raw.get("data_sources") if isinstance(raw, dict) else None
+    if not isinstance(sources, dict) or not sources:
+        raise typer.BadParameter(f"{path} names no data_sources", param_hint="--connections")
+    out: dict[str | None, str] = {}
+    for name, config in sources.items():
+        kind = config.get("type") if isinstance(config, dict) else None
+        if not isinstance(kind, str) or kind not in DIALECTS:
+            # Never the value itself: a misplaced line could hold a secret.
+            raise typer.BadParameter(
+                f"{path}: data source `{name}` has no known `type` (one of: "
+                f"{', '.join(sorted(DIALECTS))})",
+                param_hint="--connections",
+            )
+        out[str(name)] = DIALECTS[kind]
+    default = raw.get("default")
+    if default is not None and str(default) not in out:
+        raise typer.BadParameter(
+            f"{path}: `default` names no data source (sources: {', '.join(map(str, sources))})",
+            param_hint="--connections",
+        )
+    default = default or (next(iter(sources)) if len(sources) == 1 else None)
+    if default is not None:
+        out[None] = out[str(default)]
+    return out
+
+
 def _load_failure_issues(exc: Exception, model: Path) -> list[dict]:
     """The issues behind a model that does not load or compile: a file that cannot be read,
     the model's validation errors, or the error itself."""
@@ -289,9 +351,20 @@ def validate(
         ),
     ] = False,
     github: GithubOpt = False,
+    connections: Annotated[
+        Path | None,
+        typer.Option(
+            "--connections",
+            "-c",
+            help="connections.yml file. Only each data source's `type` is read (nothing is "
+            "opened, no environment variable is needed), so an alert's filters are read in "
+            "the SQL dialect of the source its metric lives on, as `cosmos check` reads them.",
+        ),
+    ] = None,
 ) -> None:
     """Validates the model: references, entities, join paths and row filters."""
     _exclusive(as_json, github)
+    dialects = _source_dialects(connections) if connections is not None else None
     try:
         graph = compile_project(load_project(model), strict=False)
     except errors.CosmosError as exc:
@@ -303,14 +376,17 @@ def validate(
                 raise typer.Exit(1) from exc
             _print_annotations(issues)
         _fail(exc)
+    from cosmos_semantic.alerts import alert_issues
     from cosmos_semantic.evidence import row_filter_gaps
     from cosmos_semantic.readiness import verified_question_issues
 
     # Row filters a model with measures does not reach (DEC-83): warnings, never errors.
     graph.issues.extend(row_filter_gaps(graph))
-    # Verified questions an agent could not ask (DEC-104); planned only on a valid model.
+    # Verified questions an agent could not ask (DEC-104) and alerts that cannot be checked
+    # (DEC-110); planned only on a valid model.
     if not any(i.severity == "error" for i in graph.issues):
         graph.issues.extend(verified_question_issues(graph))
+        graph.issues.extend(alert_issues(graph, dialects))
     ok = not any(i.severity == "error" for i in graph.issues)
     if as_json:
         report = {
@@ -517,7 +593,8 @@ def _period(option: str, text: str) -> dict[str, dt.date]:
 
 def _change_rows(result: dict) -> list[dict]:
     """The rows of an `explain_change` answer, one per dimension value in the ranked order
-    the service returns (largest contribution first), then the dimension's `other` row."""
+    the service returns (largest contribution first), then the dimension's `other` row and
+    its `row_filter_gap` row (DEC-119), when the answer has them."""
     rows = []
     for split in result["breakdowns"]:
         for rank, item in enumerate(split["values"], start=1):
@@ -531,6 +608,21 @@ def _change_rows(result: dict) -> list[dict]:
                     "rank": "other",
                     "value": f"({other['values']} more)",
                     **_flat({k: other[k] for k in keys if k in other}),
+                    "present_in": [],
+                }
+            )
+        gap = split.get("row_filter_gap")
+        if gap:
+            # The part of the totals a row filter keeps out of the split (DEC-119): no rate
+            # and mix effects, since its rows are not in the grouped queries.
+            rows.append(
+                {
+                    "dimension": split["dimension"],
+                    "rank": "row_filter_gap",
+                    "value": "(outside the row filter)",
+                    **{k: gap[k] for k in ("before", "after", "change", "share_of_change")},
+                    "rate_effect": None,
+                    "mix_effect": None,
                     "present_in": [],
                 }
             )
@@ -628,6 +720,11 @@ def _print_change_summary(ev: dict, out=typer.echo) -> None:
         f"contributions_sum_to_total {status}  total change "
         f"{_signed(checks['contributions']['total_change'])}  "
         + "  ".join(f"{d}: sum {_signed(c['sum'])}" for d, c in by_dim.items())
+        + (
+            f"  row_filter_gap {_signed(checks['contributions']['row_filter_gap'])}"
+            if "row_filter_gap" in checks["contributions"]
+            else ""
+        )
     )
     out("query_ids " + "  ".join(f"{side}={qid}" for side, qid in ev["query_ids"].items()))
 
@@ -820,6 +917,188 @@ def replay(
         )
 
 
+@app.command()
+def verify(
+    answer: Annotated[
+        Path,
+        typer.Argument(
+            help=(
+                "An answer (REST, MCP or `cosmos query --json`), an evidence envelope (JSON), "
+                "or an answer CSV (the console's download) with --evidence."
+            )
+        ),
+    ],
+    public_key: Annotated[
+        Path,
+        typer.Option("--public-key", "-k", help="The server's Ed25519 public key (PEM)."),
+    ],
+    evidence: Annotated[
+        Path | None,
+        typer.Option(
+            "--evidence",
+            "-e",
+            help=(
+                "The evidence of an answer CSV: the console's evidence download, or the "
+                "answer as JSON. With it, ANSWER is read as CSV."
+            ),
+        ),
+    ] = None,
+) -> None:
+    """Checks a signed answer offline (DEC-101): the evidence signature, and the result hash
+    recomputed from the rows when the file has them. Needs no data source.
+
+    A CSV answer (DEC-115), such as the console's "Download CSV", is checked with its evidence
+    file: `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub`.
+
+    The public key must come from the server's operator through a channel you trust: the
+    command does not compare it with the envelope's `key_id`, which is only a label.
+
+    Exit codes: 0 the signature is valid and the rows match the signed `result.hash`;
+    1 the evidence is unsigned, the signature is invalid or the rows do not match (a CSV
+    whose header, a row or a value was changed); 2 a file or the key cannot be read; 3 the
+    signature is valid but the rows are NOT verified (the file has no rows, or not all of
+    them, such as a CSV cut at the row limit, or they do not match while holding values the
+    file cannot carry exactly: nulls that may be a NaN or infinity the server hashed, which
+    JSON and CSV cannot carry, and, in a CSV, empty cells that may be null or empty text).
+
+    Example:
+
+        cosmos verify answer.json --public-key key.pub
+        cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub
+    """
+    from cosmos_semantic.evidence import (
+        SignatureError,
+        csv_rows_match_result_hash,
+        load_public_key,
+        read_csv_answer,
+        rows_match_result_hash,
+        signature_valid,
+    )
+
+    def stop(message: str, code: int) -> NoReturn:
+        typer.secho(message, fg=typer.colors.RED, err=True)
+        raise typer.Exit(code)
+
+    def load(path: Path) -> tuple[dict, object, dict]:
+        """The envelope, the rows (None when absent) and the whole JSON document."""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            stop(f"error: cannot read {path} as JSON", 2)
+        if isinstance(data, dict) and isinstance(data.get("evidence"), dict):
+            return data["evidence"], data.get("rows"), data
+        if isinstance(data, dict) and isinstance(data.get("result"), dict):
+            return data, None, data  # the console's "Download evidence" file (DEC-94)
+        stop(f"error: {path} is neither an answer nor an evidence envelope", 2)
+
+    if evidence is None and answer.suffix.lower() == ".csv":
+        stop(f"error: {answer} is a CSV; give its evidence with --evidence", 2)
+    if evidence is not None and answer.suffix.lower() == ".json":
+        stop(
+            f"error: with --evidence, {answer} must be the answer CSV; verify a JSON answer "
+            "without --evidence",
+            2,
+        )
+    table: tuple[list[str], list[list[str]]] | None = None
+    if evidence is not None:
+        envelope, _, data = load(evidence)
+        rows = None
+        try:
+            table = read_csv_answer(answer.read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError):
+            stop(f"error: cannot read {answer} as UTF-8 text", 2)
+        except ValueError as exc:
+            stop(f"error: cannot read {answer} as CSV: {exc}", 2)
+    else:
+        envelope, rows, data = load(answer)
+    try:
+        pem = public_key.read_bytes()
+    except OSError:
+        stop(f"error: cannot read the public key {public_key}", 2)
+    try:
+        key = load_public_key(pem)
+    except SignatureError as exc:
+        stop(f"error: {exc}", 2)
+    try:
+        valid = signature_valid(envelope, key)
+    except SignatureError as exc:
+        stop(f"invalid: {exc}", 1)
+    signature = envelope["signature"]
+    key_id = _printable(signature.get("key_id"))
+    if not valid:
+        stop(
+            f"invalid: the signature (key_id {key_id}) does not match: the "
+            "evidence was changed after it was signed, or it was signed with another key",
+            1,
+        )
+    result = envelope.get("result") or {}
+    typer.secho(
+        f"signature valid  key_id={key_id}  query_id={_printable(envelope.get('query_id'))}",
+        fg=typer.colors.GREEN,
+    )
+    signed_hash = _printable(result.get("hash"))[:16]
+    if table is not None:
+        check = csv_rows_match_result_hash(envelope, *table)
+        detail = _printable(check.detail, limit=1000)
+        if check.status == "truncated":
+            stop(
+                f"rows NOT verified: {detail}, so result_hash {signed_hash} was not recomputed",
+                3,
+            )
+        if check.status == "unverifiable":
+            stop(
+                f"rows NOT verified: the CSV does not match the signed result_hash "
+                f"{signed_hash}, and it may have lost what the server hashed: {detail}; a "
+                "change cannot be told apart",
+                3,
+            )
+        if check.status != "match":
+            stop(
+                f"invalid: the CSV does not match the signed result_hash {signed_hash}: {detail}", 1
+            )
+        typer.secho(f"result_hash matches the {check.rows} rows of the CSV", fg=typer.colors.GREEN)
+        return
+    if not isinstance(rows, list):
+        stop(
+            f"rows NOT verified: the file has no rows (an evidence file), so result_hash "
+            f"{signed_hash} was not recomputed; verify the full answer to check the rows",
+            3,
+        )
+    if data.get("truncated") or len(rows) != result.get("row_count"):
+        stop(
+            f"rows NOT verified: the file has {len(rows)} of "
+            f"{_printable(result.get('row_count'))} rows, so result_hash {signed_hash} was "
+            "not recomputed",
+            3,
+        )
+    if not rows_match_result_hash(envelope, rows):
+        if any(isinstance(row, dict) and None in row.values() for row in rows):
+            # The server hashes NaN and infinity as they are, while JSON carries null for them,
+            # so a mismatch with nulls in the rows cannot be told from a change.
+            stop(
+                f"rows NOT verified: they do not match the signed result_hash {signed_hash}, "
+                "and they contain nulls; a NaN or infinity the server hashed is null in JSON "
+                "(non-finite values are not representable in JSON), so a change cannot be "
+                "told apart",
+                3,
+            )
+        stop(
+            f"invalid: the {len(rows)} rows do not match the signed result_hash "
+            f"{signed_hash}: the rows were changed",
+            1,
+        )
+    typer.secho(f"result_hash matches the {len(rows)} rows", fg=typer.colors.GREEN)
+
+
+def _printable(value: object, limit: int = 200) -> str:
+    """A value from an untrusted file, safe to print: control and format characters (escape
+    sequences, line breaks, bidirectional overrides) become `?`, and long text is cut."""
+    import unicodedata
+
+    text = str(value)[:limit]
+    return "".join("?" if unicodedata.category(c).startswith("C") else c for c in text)
+
+
 def _fmt(value) -> str:
     if isinstance(value, float):
         return f"{value:,.2f}"
@@ -842,10 +1121,33 @@ def demo_data_cmd(
     locale: Annotated[
         str, typer.Option(help="en_US (default) or pt_BR (Brazilian data with CPF).")
     ] = "en_US",
+    demo: Annotated[
+        str,
+        typer.Option(
+            help="ecommerce (default, synthetic data) or tpch (DuckDB's TPC-H generator; "
+            "a duckdb data source only)."
+        ),
+    ] = "ecommerce",
+    scale_factor: Annotated[
+        float, typer.Option(help="TPC-H scale factor (--demo tpch); 0.01 is 60,000 lines.")
+    ] = 0.01,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="--demo tpch: drop tables of a TPC-H name (orders, customer, ...) that an "
+            "earlier `demo-data --demo tpch` did not make.",
+        ),
+    ] = False,
 ) -> None:
-    """Generates the synthetic e-commerce data and loads it into a data source."""
-    from cosmos_semantic import demo_data
+    """Generates the demo data (e-commerce or TPC-H) and loads it into a data source."""
+    from cosmos_semantic import demo_data, demos
 
+    if demo not in demos.DEMOS:
+        _fail(errors.ModelError(f"unknown demo `{demo}`; choose one of: {', '.join(demos.DEMOS)}"))
+    if demo == "tpch":
+        _load_tpch(target, connections, scale_factor, force=force)
+        return
     tables = demo_data.generate(
         customers,
         seed=seed,
@@ -860,6 +1162,8 @@ def demo_data_cmd(
         config = load_connections(connections).data_sources[target]
     except KeyError:
         _fail(errors.ModelError(f"data source `{target}` is not in {connections}"))
+    except errors.CosmosError as exc:
+        _fail(exc)
     if config.path:
         Path(config.path).parent.mkdir(parents=True, exist_ok=True)
     connector = connect(config)
@@ -869,6 +1173,36 @@ def demo_data_cmd(
         connector.close()
     counts = ", ".join(f"{n}={t.num_rows}" for n, t in tables.items())
     typer.secho(f"data loaded into `{target}`: {counts}", fg=typer.colors.GREEN)
+
+
+def _load_tpch(target: str, connections: Path, scale_factor: float, *, force: bool) -> None:
+    from cosmos_semantic import demos
+
+    if target.startswith("parquet:"):
+        _fail(errors.ModelError("--demo tpch loads into a duckdb data source, not parquet"))
+    try:
+        config = load_connections(connections).data_sources[target]
+    except KeyError:
+        _fail(errors.ModelError(f"data source `{target}` is not in {connections}"))
+    except errors.CosmosError as exc:
+        _fail(exc)
+    if config.type != "duckdb":
+        _fail(
+            errors.ModelError(
+                f"--demo tpch needs a duckdb data source; `{target}` is {config.type}"
+            )
+        )
+    if config.path:
+        Path(config.path).parent.mkdir(parents=True, exist_ok=True)
+    connector = connect(config)
+    try:
+        counts = demos.load_tpch(connector, scale_factor, force=force)
+    except errors.CosmosError as exc:
+        _fail(exc)
+    finally:
+        connector.close()
+    summary = ", ".join(f"{n}={c}" for n, c in counts.items())
+    typer.secho(f"TPC-H data loaded into `{target}`: {summary}", fg=typer.colors.GREEN)
 
 
 @app.command()
@@ -885,7 +1219,10 @@ def reference(
     from cosmos_semantic.reference import load_cases, run_case
 
     graph = compile_project(load_project(model))
-    conns = load_connections(connections)
+    try:
+        conns = load_connections(connections)
+    except errors.CosmosError as exc:
+        _fail(exc)
     config: DataSourceConfig = conns.data_sources[source or conns.default or "local"]
     connector = connect(config)
     resolver = _glossary_resolver(graph)
@@ -1026,12 +1363,88 @@ def check(
         ),
     ] = False,
     freshness: Annotated[
-        bool,
+        Literal["fail", "warn", "off"] | None,
         typer.Option(
             "--freshness",
-            help="Also record, on the data source, the latest day with rows of each model "
-            "that declares freshness (done anyway with --cases or --run-questions); the "
-            "console's Fresh badge reads it.",
+            help="The freshness of each model that declares it, checked on the data source "
+            "(always with --cases or --run-questions): `fail` (the default) fails the check "
+            "when a model is stale, `warn` only reports it, `off` skips it. `fail` or `warn` "
+            "alone opens the data source for it.",
+        ),
+    ] = None,
+    alerts: Annotated[
+        Literal["fail", "warn", "off"] | None,
+        typer.Option(
+            "--alerts",
+            help="The threshold alerts of the model (DEC-110), evaluated on the data source "
+            "whenever the check opens it: `warn` (the default) reports a firing alert, `fail` "
+            "also fails the check, `off` skips them. `fail` or `warn` alone opens the data "
+            "source for them.",
+        ),
+    ] = None,
+    alerts_webhook: Annotated[
+        str | None,
+        typer.Option(
+            "--alerts-webhook",
+            help="An https URL that receives a JSON POST when an alert fires; default: "
+            "COSMOS_ALERTS_WEBHOOK. Only its host is ever printed or recorded.",
+            show_default=False,
+        ),
+    ] = None,
+    alerts_webhook_allow_local_http: Annotated[
+        bool,
+        typer.Option(
+            "--alerts-webhook-allow-local-http",
+            help="Accept an http webhook URL to localhost or a loopback address (testing).",
+        ),
+    ] = False,
+    alerts_email: Annotated[
+        str | None,
+        typer.Option(
+            "--alerts-email",
+            metavar="TO[,TO...]",
+            help="Addresses that receive one plain-text email when an alert fires; default: "
+            "COSMOS_ALERTS_EMAIL. Sent over SMTP with STARTTLS or TLS; the password is read "
+            "from COSMOS_SMTP_PASSWORD only. No address is ever printed or recorded.",
+            show_default=False,
+        ),
+    ] = None,
+    alerts_smtp_host: Annotated[
+        str | None,
+        typer.Option("--alerts-smtp-host", help="SMTP server; default: COSMOS_SMTP_HOST."),
+    ] = None,
+    alerts_smtp_port: Annotated[
+        int | None,
+        typer.Option(
+            "--alerts-smtp-port",
+            help="SMTP port; default: COSMOS_SMTP_PORT, else 587 (STARTTLS) or 465 (TLS).",
+        ),
+    ] = None,
+    alerts_smtp_from: Annotated[
+        str | None,
+        typer.Option("--alerts-smtp-from", help="Sender address; default: COSMOS_SMTP_FROM."),
+    ] = None,
+    alerts_smtp_user: Annotated[
+        str | None,
+        typer.Option(
+            "--alerts-smtp-user",
+            help="SMTP user, if the server needs a login; default: COSMOS_SMTP_USER. The "
+            "password comes from COSMOS_SMTP_PASSWORD only.",
+        ),
+    ] = None,
+    alerts_smtp_security: Annotated[
+        Literal["starttls", "tls"] | None,
+        typer.Option(
+            "--alerts-smtp-security",
+            help="`starttls` (required, the default) or `tls` (implicit TLS, the default on "
+            "port 465); default: COSMOS_SMTP_SECURITY.",
+        ),
+    ] = None,
+    alerts_email_allow_local_plaintext: Annotated[
+        bool,
+        typer.Option(
+            "--alerts-email-allow-local-plaintext",
+            help="Send without TLS to an SMTP server on localhost or a loopback address (testing).",
         ),
     ] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
@@ -1039,8 +1452,12 @@ def check(
 ) -> None:
     """Runs the rule tests, the reconciliation cases and the verified questions and records
     the run, so the console shows health over time. Exits with 1 when a test, a
-    reconciliation or a verified question fails (for CI). With a data source, it also records
-    each declared model's freshness (DEC-116); stale data does not change the exit code.
+    reconciliation or a verified question fails (for CI).
+    With a data source it also checks the freshness of each model that declares it (DEC-90):
+    a stale model fails the check, or only warns with --freshness warn. It also evaluates the
+    model's threshold alerts (DEC-110): a firing alert is reported, sent to the webhook and
+    emailed when they are set, and fails the check only with --alerts fail. Alerts notify;
+    they never act.
     Risky data source settings, such as a BigQuery source without a byte cap, and risky
     identity settings, such as COSMOS_OIDC_ISSUER without COSMOS_OIDC_AUDIENCE, are warnings on
     standard error (with --github, annotations on standard output)."""
@@ -1062,7 +1479,43 @@ def check(
         name = None
         default = None
         conns = None
-        if loaded or run_questions or freshness:
+        measure = freshness in ("fail", "warn")
+        alerting = alerts in ("fail", "warn")
+        # Each alert's values per period: printed, sent to the webhook, never logged.
+        alert_values: dict[str, list[dict]] = {}
+        alert_details: dict[str, str] = {}
+        webhook = alerts_webhook or os.environ.get("COSMOS_ALERTS_WEBHOOK") or None
+        if webhook and alerts != "off":
+            from cosmos_semantic.alerts import redact_url, webhook_problem
+
+            problem = webhook_problem(webhook, allow_local_http=alerts_webhook_allow_local_http)
+            if problem:
+                message = f"{problem} ({redact_url(webhook)}); alerts will not be sent"
+                if github:
+                    typer.echo(_annotation("warning", message))
+                else:
+                    typer.secho(f"warning: {message}", fg=typer.colors.YELLOW, err=True)
+        email = None
+        if alerts != "off":
+            from cosmos_semantic.alerts import email_problem, email_settings
+
+            email = email_settings(
+                alerts_email,
+                host=alerts_smtp_host,
+                port=alerts_smtp_port,
+                sender=alerts_smtp_from,
+                user=alerts_smtp_user,
+                security=alerts_smtp_security,
+                allow_local_plaintext=alerts_email_allow_local_plaintext,
+            )
+            problem = email_problem(email) if email else None
+            if problem:
+                message = f"{problem} ({email.target}); alerts will not be emailed"
+                if github:
+                    typer.echo(_annotation("warning", message))
+                else:
+                    typer.secho(f"warning: {message}", fg=typer.colors.YELLOW, err=True)
+        if loaded or run_questions or measure or alerting:
             conns = load_connections(connections)
         elif connections.exists():
             # Only for the warnings: without cases the check does not need the connections.
@@ -1078,9 +1531,9 @@ def check(
                 typer.echo(_annotation("warning", warning))
             else:
                 typer.secho(f"warning: {warning}", fg=typer.colors.YELLOW, err=True)
-        if loaded or run_questions or freshness:
+        if loaded or run_questions or measure or alerting:
             name = source or conns.default or next(iter(conns.data_sources))
-            # The source that answers read a model without `data_source` from.
+            # The source answers read a model without `data_source` from (Engine).
             default = conns.default or (
                 next(iter(conns.data_sources)) if len(conns.data_sources) == 1 else None
             )
@@ -1095,10 +1548,17 @@ def check(
             cases=loaded,
             verified_questions=True,
             verified_details=details,
-            freshness=True,
-            freshness_connector=connector,
+            freshness=freshness != "off",
+            freshness_mode=freshness or "fail",
+            # --alerts alone opens the data source for the alerts only, as --freshness does.
+            freshness_connector=connector if loaded or run_questions or measure else None,
             default_source=default,
             freshness_details=fresh_details,
+            alerts=alerts != "off",
+            alerts_mode=alerts or "warn",
+            alerts_connector=connector,
+            alert_values=alert_values,
+            alert_details=alert_details,
         )
         # The cases file this run read: the API and MCP (COSMOS_CHECK_CASES) should read the
         # same one, since health matches cases by id.
@@ -1110,11 +1570,48 @@ def check(
     finally:
         if connector is not None:
             connector.close()
+    if webhook and any(a["status"] == "firing" for a in run.get("alerts", [])):
+        from cosmos_semantic.alerts import alert_payload, send_webhook
+
+        delivery = send_webhook(
+            webhook,
+            alert_payload(run, alert_values, graph),
+            allow_local_http=alerts_webhook_allow_local_http,
+        )
+        run["alerts_webhook"] = delivery
+        if delivery["status"] != "sent":
+            # A warning: a failed delivery never changes the exit code.
+            message = f"alerts webhook {delivery['target']} failed: {delivery['detail']}"
+            if github:
+                typer.echo(_annotation("warning", message))
+            else:
+                typer.secho(f"warning: {message}", fg=typer.colors.YELLOW, err=True)
+    if email and any(a["status"] == "firing" for a in run.get("alerts", [])):
+        from cosmos_semantic.alerts import alert_payload, send_email
+
+        delivery = send_email(
+            email, alert_payload(run, alert_values, graph), project=_project_label(model)
+        )
+        run["alerts_email"] = delivery
+        if delivery["status"] != "sent":
+            # A warning, as for the webhook: a failed delivery never changes the exit code.
+            message = f"alerts email {delivery['target']} failed: {delivery['detail']}"
+            if github:
+                typer.echo(_annotation("warning", message))
+            else:
+                typer.secho(f"warning: {message}", fg=typer.colors.YELLOW, err=True)
     path = log or os.environ.get("COSMOS_RUNS_LOG")
     if path:
         append_run(path, run)
     if as_json:
-        typer.echo(json.dumps(run, default=str, ensure_ascii=False, indent=2))
+        # The values of the alerts reach the person who ran the check, never the runs log.
+        shown = dict(run)
+        if "alerts" in run:
+            shown["alerts"] = [
+                a | ({"values": alert_values[a["name"]]} if a["name"] in alert_values else {})
+                for a in run["alerts"]
+            ]
+        typer.echo(json.dumps(shown, default=str, ensure_ascii=False, indent=2))
     else:
         tests = run["rule_tests"]
         typer.echo(f"rule tests       {tests['passed']}/{tests['total']} pass")
@@ -1154,23 +1651,95 @@ def check(
                 if item["outcome"] == "pass"
                 else None,
             )
-        for item in run.get("freshness", []):
-            status = item["status"]
-            through = f"data through {item['data_through']}, " if item.get("data_through") else ""
-            age = f"age {item['age_days']} days, " if item.get("age_days") is not None else ""
-            detail = fresh_details.get(item["model"], item.get("detail", ""))
-            typer.secho(
-                f"freshness {item['model']:20} {status:7} {through}{age}max_age {item['max_age']}"
-                + (f"; {detail}" if detail else ""),
-                fg=typer.colors.GREEN
-                if status == "ok"
-                else typer.colors.YELLOW
-                if status in ("stale", "error")
-                else None,
-            )
+        _print_freshness(run, fresh_details, github)
+        _print_alerts(run, alert_values, alert_details, github)
         typer.echo(f"recorded in {path}" if path else "not recorded (set COSMOS_RUNS_LOG or --log)")
     if not run_ok(run):
         raise typer.Exit(1)
+
+
+def _print_freshness(run: dict, details: dict[str, str], github: bool) -> None:
+    """One line per model that declares freshness (DEC-90). With --github, the stale or
+    failed ones are annotations instead."""
+    entries = run.get("freshness", [])
+    if not entries:
+        return
+    measured = [f for f in entries if f["status"] != "skipped"]
+    fresh = sum(1 for f in measured if f["status"] == "ok")
+    typer.echo(
+        f"freshness        {fresh}/{len(measured)} fresh"
+        + (" (stale data only warns)" if run.get("freshness_mode") == "warn" else "")
+    )
+    fail = run.get("freshness_mode") == "fail"
+    for item in entries:
+        status = item["status"]
+        if github and status in ("stale", "error"):
+            continue
+        through = f"data through {item['data_through']}, " if item.get("data_through") else ""
+        age = f"age {item['age_days']} days, " if item.get("age_days") is not None else ""
+        detail = details.get(item["model"], item.get("detail", ""))
+        typer.secho(
+            f"{item['model']:20} {status:7} {through}{age}max_age {item['max_age']}"
+            + (f"; {detail}" if detail else ""),
+            fg=typer.colors.GREEN
+            if status == "ok"
+            else (typer.colors.RED if fail else typer.colors.YELLOW)
+            if status in ("stale", "error")
+            else None,
+        )
+
+
+def _print_alerts(
+    run: dict, values: dict[str, list[dict]], details: dict[str, str], github: bool
+) -> None:
+    """One line per threshold alert (DEC-110), with its values per period and the answer's
+    result hash. With --github, the firing or failed ones are annotations instead."""
+    from cosmos_semantic.alerts import describe, format_alert_value
+
+    entries = run.get("alerts", [])
+    if not entries:
+        return
+    firing = sum(1 for a in entries if a["status"] == "firing")
+    fail = run.get("alerts_mode") == "fail"
+    typer.echo(
+        f"alerts           {firing}/{len(entries)} firing" + ("" if fail else " (alerts only warn)")
+    )
+    for item in entries:
+        status = item["status"]
+        if github and status in ("firing", "error"):
+            continue
+        shown = ", ".join(
+            f"{v['period']} {format_alert_value(v['value'])}" for v in values.get(item["name"], [])
+        )
+        evidence = item.get("evidence") or {}
+        detail = details.get(item["name"], item.get("detail", ""))
+        typer.secho(
+            f"{item['name']:24} {status:7} {describe(item)}"
+            + (f": {shown}" if shown else "")
+            + (f"; result_hash {evidence['result_hash'][:12]}" if evidence else "")
+            + (f"; {detail}" if detail else ""),
+            fg=(typer.colors.RED if fail else typer.colors.YELLOW)
+            if status in ("firing", "error")
+            else typer.colors.GREEN
+            if status == "ok"
+            else None,
+        )
+    delivery = run.get("alerts_webhook")
+    if delivery and delivery["status"] == "sent":
+        typer.echo(f"alerts webhook   sent {delivery['alerts']} to {delivery['target']}")
+    delivery = run.get("alerts_email")
+    if delivery and delivery["status"] == "sent":
+        refused = f", {delivery['refused']} refused" if delivery.get("refused") else ""
+        typer.echo(f"alerts email     sent {delivery['alerts']} to {delivery['target']}{refused}")
+
+
+def _project_label(model: Path) -> str:
+    """A name for the project in an email's subject: the model folder, or the folder that
+    holds it when the model folder is the usual ``semantic``."""
+    path = Path(model).resolve()
+    if path.is_file():
+        path = path.parent
+    return path.parent.name if path.name == "semantic" and path.parent.name else path.name
 
 
 def _locate_cases(cases: Path) -> dict[str, int]:
@@ -1194,7 +1763,11 @@ def _print_check_annotations(
     run: dict, model: Path, cases: Path | None, details: dict[str, str] | None = None
 ) -> None:
     """A check run's failures as GitHub Actions annotations: each failing rule test on its
-    rule's YAML, each failing or erroring reconciliation case on its case."""
+    rule's YAML, each failing or erroring reconciliation case on its case, and each stale
+    model on the time dimension that declares its freshness (DEC-90; a warning under
+    ``--freshness warn``)."""
+    from cosmos_semantic.alerts import alerts_failed, describe
+    from cosmos_semantic.checks import freshness_failed
     from cosmos_semantic.loader import locate_members, member_source
 
     failures = run["rule_tests"]["failures"]
@@ -1243,6 +1816,52 @@ def _print_check_annotations(
                 file=source[0] if source else None,
                 line=source[1] if source else None,
                 title=member,
+            )
+        )
+    fired = alerts_failed(run)
+    members = locate_members(model) if fired else {}
+    severity = "error" if run.get("alerts_mode") == "fail" else "warning"
+    for item in fired:
+        member = f"alerts.{item['name']}"
+        source = member_source(member, members)
+        # No value of the metric: annotations are public on a public repository.
+        message = (
+            f"alert firing: {describe(item)} ({item['periods'][0]} to {item['periods'][-1]})"
+            if item["status"] == "firing"
+            else f"alert could not be checked: {item.get('detail') or 'error'}"
+        )
+        typer.echo(
+            _annotation(
+                severity,
+                message,
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=member,
+            )
+        )
+    stale = freshness_failed(run)
+    members = locate_members(model) if stale else {}
+    severity = "error" if run.get("freshness_mode") == "fail" else "warning"
+    for item in stale:
+        model_name, _, dim = item["time_dimension"].partition(".")
+        member = f"semantic_models.{model_name}.dimensions.{dim}"
+        source = member_source(member, members)
+        if item["status"] == "stale":
+            message = (
+                f"data through {item['data_through']}, {item['age_days']} days old; "
+                f"max_age is {item['max_age']}"
+            )
+        else:
+            # The recorded detail only (an error type or a fixed sentence): annotations are
+            # public on a public repository, and a database message may quote the SQL.
+            message = f"freshness could not be checked: {item.get('detail') or 'error'}"
+        typer.echo(
+            _annotation(
+                severity,
+                message,
+                file=source[0] if source else None,
+                line=source[1] if source else None,
+                title=f"freshness {item['model']}",
             )
         )
 

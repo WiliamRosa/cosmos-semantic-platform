@@ -65,11 +65,11 @@ def test_validate_json_on_a_valid_model(model):
     assert result.exit_code == text.exit_code == 0, result.output
     report = json.loads(result.output)
     issues = report.pop("issues")
-    assert report == {"ok": True, "models": 6, "measures": 15, "metrics": 21}
+    assert report == {"ok": True, "models": 6, "measures": 15, "metrics": 22}
     assert [(i["severity"], i["member"]) for i in issues] == [
         ("warning", f"semantic_models.{m}") for m in ROW_FILTER_GAPS
     ]
-    assert text.output.endswith("\nok: 6 models, 15 measures, 21 metrics\n")
+    assert text.output.endswith("\nok: 6 models, 15 measures, 22 metrics\n")
     assert text.output.count("[warning] semantic_models.") == len(ROW_FILTER_GAPS)
 
 
@@ -176,7 +176,7 @@ def test_validate_github_on_a_valid_model_keeps_the_summary(model):
     result = _run("validate", "-m", str(model), "--github")
     assert result.exit_code == 0
     *warnings, summary = result.output.splitlines()
-    assert summary == "ok: 6 models, 15 measures, 21 metrics"
+    assert summary == "ok: 6 models, 15 measures, 22 metrics"
     # The example's only warnings: the `customers` row filter does not reach these models
     # (DEC-83).
     titles = [w.split("title=", 1)[1].split("::", 1)[0] for w in warnings]
@@ -314,8 +314,9 @@ def test_check_annotations_for_reconciliation_cases(tmp_path, capsys, monkeypatc
 
 
 def test_check_with_freshness_records_each_declared_model(model, tmp_path, tables):
-    """`cosmos check --freshness` records the latest day of each model that declares freshness
-    (DEC-116), dates and a status only; it does not change the exit code."""
+    """`cosmos check --freshness warn` records the latest day of each model that declares
+    freshness, dates and a status only, and the console's Fresh badge reads it (DEC-116);
+    under `warn` (DEC-90) stale data does not change the exit code."""
     from cosmos_semantic import demo_data
     from cosmos_semantic.connectors import DataSourceConfig, connect
 
@@ -333,9 +334,9 @@ def test_check_with_freshness_records_each_declared_model(model, tmp_path, table
     )
     log = tmp_path / "runs.jsonl"
     args = ["check", "-m", str(model), "-c", str(connections), "--log", str(log)]
-    result = _run(*args, "--freshness")
+    result = _run(*args, "--freshness", "warn", "--alerts", "off")
     assert result.exit_code == 0, result.output
-    assert "freshness orders" in result.output
+    assert "freshness " in result.output and "orders " in result.output
     [run] = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     [entry] = run["freshness"]
     assert entry["model"] == "orders" and entry["status"] in ("ok", "stale")
@@ -358,10 +359,29 @@ def test_check_with_freshness_records_each_declared_model(model, tmp_path, table
         "age_days",
         "status",
     }
+    # The Fresh badge reads this record (DEC-116), without a data query.
+    import datetime as dt
+
+    from cosmos_semantic.impact import DependencyGraph
+    from cosmos_semantic.trust import TrustBadges
+
+    graph = compile_project(load_project(model))
+    badges = TrustBadges(
+        graph,
+        DependencyGraph(graph),
+        model_hash=run["model_hash"],
+        declared_cases=None,
+        runs=[run],
+        latest_cases=[],
+        today=dt.date.fromisoformat(entry["as_of"]),
+    )
+    fresh = badges.fresh({"model:orders"})
+    assert fresh["status"] == ("yes" if entry["status"] == "ok" else "no")
+    assert fresh["reasons"][0]["data_through"] == entry["data_through"]
     # Without a data source the output and the record are as before: no freshness.
     plain = _run("check", "-m", str(model), "--log", str(log))
     assert plain.exit_code == 0, plain.output
-    assert "freshness orders" not in plain.output
+    assert "freshness " not in plain.output
     last = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
     assert "freshness" not in last
     # Another source than the default: models without `data_source` are not measured on it.
@@ -370,7 +390,7 @@ def test_check_with_freshness_records_each_declared_model(model, tmp_path, table
         f"  other:\n    type: duckdb\n    path: {db.as_posix()}\n",
         encoding="utf-8",
     )
-    result = _run(*args, "--freshness", "--source", "other")
+    result = _run(*args, "--freshness", "warn", "--alerts", "off", "--source", "other")
     assert result.exit_code == 0, result.output
     last = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
     assert last["freshness"][0]["status"] == "skipped"

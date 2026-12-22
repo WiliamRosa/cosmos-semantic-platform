@@ -138,7 +138,7 @@ def walkthrough(browser, out_dir: Path) -> Path:
     go("catalog/?id=measure%3Arevenue", "One definition of revenue, with owner, rules and tests", 3200)
     scroll(500)
     pg.wait_for_timeout(2200)
-    go("", "Open source · pip install cosmos-semantic · try the live demo", 2600)
+    go("", "pip install cosmos-semantic · try the live demo", 2600)
 
     video = pg.video
     ctx.close()

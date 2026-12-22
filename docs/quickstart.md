@@ -16,6 +16,28 @@ cosmos demo-data
 DuckDB file. `cosmos demo-data` fills `data/ecommerce.duckdb` with 2,000 customers, 6,000 orders,
 their items and payments.
 
+### Start on TPC-H instead
+
+The TPC-H benchmark schema ships as a second demo (DEC-111): line items, orders, customers,
+nations, regions and parts, with revenue, discount rate and the promotion share of TPC-H Q14.
+
+```bash
+cosmos init tpch-demo --demo tpch
+cd tpch-demo
+cosmos demo-data --demo tpch
+cosmos query revenue --by region.name --evidence
+cosmos explain metric:promo_revenue_share
+```
+
+`cosmos demo-data --demo tpch` fills `data/tpch.duckdb` with the data of DuckDB's `tpch`
+extension (`CALL dbgen`) at scale factor 0.01 (60,000 lines; `--scale-factor` up to 10), the
+same data the TPC-H reference cases run on. DuckDB downloads the extension the first time, so
+that run needs network access. It loads into a `duckdb` data source only. It marks each table
+it creates (a table comment), so running it again replaces its own tables; it refuses, naming
+them, to replace any other table or view called `lineitem`, `orders`, `customer`, `nation`,
+`region`, `part`, `partsupp` or `supplier` (your own data, or the e-commerce demo's `orders`),
+unless you pass `--force`. The rest of this quickstart uses the e-commerce demo.
+
 ## 2. Ask for a metric
 
 ```bash
@@ -167,6 +189,41 @@ Ask it "how many active buyers do we have?": it finds the rule through the synon
 `customer_count` filtered by `{rule.active_customer}` for the Midwest, and cannot group by e-mail.
 For a shared server, `cosmos serve` runs the REST API (`/v1`) and MCP over HTTP (`/mcp`) with an
 OIDC provider instead of development keys.
+
+### Excel and Power Query
+
+The REST API returns an answer as CSV when asked with `Accept: text/csv` (DEC-113): UTF-8 with a byte order mark, so accents survive, and text cells that would start a formula are prefixed with `'`. The evidence comes in the headers `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and `X-Cosmos-Result-Hash`. A number can read differently from the JSON answer (`1234` for `1234.0`); the value, and the result hash, are the same.
+
+```bash
+curl -X POST localhost:8080/v1/query -H "Authorization: Bearer <token>" \
+  -H "Accept: text/csv" -H "content-type: application/json" \
+  -d '{"metrics": ["revenue"], "dimensions": ["customers.segment"]}' -o revenue.csv
+```
+
+In Excel or Power BI, **Get Data > Blank Query**, then in the **Advanced Editor** (the Web connector, with the token in the `Authorization` header; choose **Anonymous** when Power Query asks how to connect, since the header carries the credential):
+
+```powerquery
+let
+    Token = "<token>",
+    Body = Json.FromValue([
+        metrics = {"revenue", "order_count"},
+        dimensions = {"customers.segment"}
+    ]),
+    Response = Web.Contents("https://cosmos.example.com/v1/query", [
+        Headers = [
+            Authorization = "Bearer " & Token,
+            Accept = "text/csv",
+            #"Content-Type" = "application/json"
+        ],
+        Content = Body
+    ]),
+    Csv = Csv.Document(Response, [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),
+    Table = Table.PromoteHeaders(Csv, [PromoteAllScalars = true])
+in
+    Table
+```
+
+`Content` makes the request a `POST`. A token expires, so for a scheduled refresh keep it out of the query: use a parameter, or a development key in `X-API-Key` on a local server only. The row filters of the token's user apply, as in any other answer.
 
 ## Next
 

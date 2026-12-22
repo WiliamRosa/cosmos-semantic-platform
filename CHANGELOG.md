@@ -9,19 +9,327 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
-- The console's Fresh trust badge reads freshness from `cosmos check` (DEC-116). With a data
-  source (`--freshness`, `--cases` or `--run-questions`), `cosmos check` measures each model that
-  declares `freshness` with the query an answer's evidence runs (DEC-64), under the model's own
-  row filters, and records `model`, `data_through`, `age_days`, `max_age`, `as_of` and a status
-  (`ok`, `stale`, `error` or `skipped`) under `freshness` in the runs log: dates and a status
-  only, no value, no SQL, an error's type only. The badge reads the latest measured entry
-  of each model, so the catalog still runs no data query: yes when the data is within `max_age`
-  today, no when it was stale at the check, needs attention when the check failed or the model
-  changed since, and unknown with no record, with a record older than `max_age`, or with data
-  that has aged past `max_age` since the check. A model whose row filters need a user attribute
-  is skipped (the badge says why), and a model is measured only on the data source answers read
-  it from. Without a data source the check's output and record are unchanged. Stale data does
-  not change the exit code. See `docs/ci.md` and `docs/console.md`.
+- The console's Fresh trust badge reads freshness from the latest `cosmos check` (DEC-116).
+  It reads the freshness each check with a data source records in the runs log (DEC-90, see
+  `docs/ci.md`), so the catalog still runs no data query. Per declared model, on today's date in
+  the project's time zone: yes when the data recorded is within `max_age` today, no when it was
+  stale at the check, needs attention when the check failed or the model changed since, and
+  unknown with no record, with a record older than `max_age`, or with data that has aged past
+  `max_age` since the check. A model skipped because its row filters need a user attribute says
+  so. The badge is the worst of the declared models. Before, it was always unknown. Reasons in
+  English and Portuguese. See `docs/console.md`.
+
+### Fixed
+
+- Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the number of databases reaches the template as its own parameter, `dataSourceCount` (`'1'` to `'5'`), instead of inside `dataSources`. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.
+
+## [0.8.0] - 2026-12-22
+
+This release lets the Azure Marketplace deployment connect several of your own databases at once, of seven types, each by host and login or by the connection string you already have (JDBC, ADO.NET or native). The Azure image now ships those drivers, and is published to GHCR by a workflow on every release tag. It is the engine and image behind Marketplace package 1.2.0. Deployments of package 1.1.0 keep working.
+
+### Added
+
+- Azure Marketplace: several databases in one deployment, each by host and login or by
+  connection string (#271). The wizard's Data source step now offers **My databases**: up to
+  five databases of any of PostgreSQL, Azure SQL Database / SQL Server, MySQL / MariaDB, Oracle,
+  Snowflake, Databricks and Trino, the first one being the default source. A connection string
+  can be a JDBC URL (`jdbc:postgresql://`, `jdbc:sqlserver://`, `jdbc:mysql://`,
+  `jdbc:oracle:thin:@`, `jdbc:snowflake://`, `jdbc:databricks://`, `jdbc:trino://`), the ADO.NET
+  string the Azure portal shows, or the native URI; `cosmos_semantic.connection_strings` turns
+  it into the driver's settings, reads only the properties it knows and refuses any other by
+  name, and keeps TLS on unless the string turns it off. Each password and connection string is
+  a Key Vault secret read through a Key Vault reference; the container's start-up
+  (`cosmos_semantic.azure_runtime`) keeps them in the environment only. The Azure image now
+  ships the MySQL, Oracle, Snowflake, Databricks and Trino drivers (1.2 GB, from 0.7 GB).
+  Deployments of package 1.1.0 (one database, `dataSourceMode=customer`) keep working.
+- An `image` workflow builds and publishes the Azure image to GHCR on every release tag.
+
+## [0.7.1] - 2026-12-21
+
+This patch release fixes a wrong number: `cosmos import dbt` imported a measure with `non_additive_dimension`, such as a balance or a snapshot, as a plain `sum` with no warning; it now skips that measure and the metrics built on it, and names them in a warning. If you imported a dbt project that has such measures, run the import again. It also adds a `row_filter_gap` line to `explain_change` and `cosmos explain-change`, for the share of a change that a row filter keeps out of a split.
+
+### Added
+
+- `explain_change` accounts for the share a row filter does not reach (DEC-119). When the
+  caller's row filters restrict the split and not the periods' totals (a `customers` row filter
+  with a split by `customers.region`), each split gets a `row_filter_gap` line: each total minus
+  the sum of the split's values, so the split and that line add up to the totals and the change.
+  `checks.contributions.row_filter_gap` records it and a `row_filter_gap:` caveat says why,
+  naming the caller's own row filters by name, never a filter's text. Ratios and averages get
+  the line too, without rate and mix effects. `contributions_sum_to_total` still checks the
+  split's values alone. `cosmos explain-change` prints it as a row of each table and CSV.
+  Without a gap the answer is unchanged; numbers, SQL and `sql_hash` are unchanged.
+
+### Fixed
+
+- `cosmos import dbt` no longer imports a measure with `non_additive_dimension` (a balance or a
+  snapshot, which MetricFlow reads at one end of that dimension) as a plain `sum`, which gave a
+  wrong number with no warning. The measure, or a latest-spec simple metric with it, is skipped
+  with a warning that names it and its non-additive dimension, together with every metric built
+  on it (simple, ratio, derived, cumulative); Cosmos does not compute non-additive measures yet.
+  Imports without `non_additive_dimension` are unchanged (DEC-155).
+
+## [0.7.0] - 2026-12-21
+
+This release changes the license: from 0.7.0, Cosmos Semantic is source-available under the Business Source License 1.1 (ADR 0020); non-commercial production use stays free, commercial production use needs a license (for example through the Azure Marketplace offer), and 0.1.0 to 0.6.0 remain Apache 2.0. It adds threshold alerts on metrics in `cosmos check`, delivered by webhook or email; signed evidence and `cosmos verify`; CSV answers from the REST API for Excel and Power Query; stale data in `cosmos check`; Ready for agents with verified questions; MCP prompts; `cosmos diff` and `cosmos explain-change`; and Power BI dynamic row-level security as row filters. The console gains sign-in through the identity provider, trust badges, "Why this number?", "Why did this change?", Test the connection, a Create my model draft, a "View as" preview, CSV downloads and a guided tour on either bundled demo. `cosmos check` now evaluates alerts by default (in `warn` mode; `--alerts off` turns them off), console sign-in requires an audience, alerts refuse personal data more thoroughly, and Oracle no longer rejects a request grouped by a time dimension reached through a bridge.
+
+### Changed
+
+- **License:** from this version, Cosmos Semantic is source-available under the Business Source License
+  1.1, like CosmosProof (ADR 0020). Non-production use and non-commercial production use stay free;
+  commercial production use needs a license, for example through the Azure Marketplace offer. Each
+  version becomes Apache 2.0 four years after its release. Versions 0.1.0 to 0.6.0 remain Apache 2.0.
+- The check for row filters that reach only part of an answer
+  (`policies.row_filters_partially_applied`) fails closed when the compiled SQL is nested too
+  deeply for the SQL parser (`RecursionError`) or the parser raises `ValueError`: every
+  requested metric is listed, as for SQL that cannot be parsed. Before, such an error escaped
+  from the evidence. Numbers, SQL and `sql_hash` are unchanged. From the security review of
+  #216.
+- The same check follows the CTEs behind each metric with an iterative walk instead of a
+  recursive one, so a chain of CTEs of any length cannot exhaust the stack, and a CTE read by
+  several others is followed once. Numbers, SQL and `sql_hash` are unchanged. From the
+  security review of #251.
+- `cosmos validate --connections` refuses a connections file with a data source of no known
+  `type` (as `cosmos check` does), or a `default:` that names no data source, with an error
+  naming the source, never the value written. Before, such a source was skipped and its
+  alerts were read as standard SQL without a word. Tests now also cover an explicit `default:`
+  and an alert whose metric spans two data sources (read as standard SQL, fail closed), from
+  the semantic review of #245.
+- Every command refuses a connections file whose `default:` names no data source when it
+  loads the file, with an error that lists the sources and never the value written (it reads
+  the file after environment variables are expanded). Before, only `cosmos validate
+  --connections` refused it; the others failed later, at the first query, or with a
+  `KeyError`. An empty `default:` is refused too, as `cosmos validate` refuses it.
+  `cosmos reference` and `cosmos demo-data` now print an error in a connections file (this
+  one, or an unset environment variable) as `error: ...` instead of a traceback. From the
+  semantic review of #248.
+- Docs: notes from earlier reviews on a whitespace-only `COSMOS_OIDC_AUDIENCE` (#201),
+  `row_filters_partially_applied` with `metric_filters` (#216), subqueries and session
+  functions in rules exported to Cube and dbt (#217), and the full values in verified
+  questions' `--github` annotations (#198).
+
+
+- `cosmos import powerbi` lists the row-level security warnings first, before the DAX and
+  translation warnings, so the security-relevant ones are not lost among them (DEC-118 review
+  notes). When a table has more paths to the role's table than the search follows (20), the
+  warning listing them says the search stopped there. The set of warnings and the imported
+  model are unchanged.
+- Console sign-in requires an audience (DEC-112): `cosmos serve` refuses to start when
+  `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set and `COSMOS_OIDC_AUDIENCE` is not, with a message
+  saying why. Without an audience the server accepts any token the issuer signs, including one
+  issued for another application of the same tenant, and console sign-in (DEC-99) makes such a
+  token one click away. With OIDC but without console sign-in, an issuer without an audience
+  is still allowed: `cosmos check` and the server's startup log warn that any token the issuer
+  signs is accepted. Token verification is otherwise unchanged. See `docs/console.md`.
+
+### Added
+
+- Start without a database on either bundled demo, with a five-step guided tour (DEC-111, first
+  slice). `cosmos init --demo tpch` writes the TPC-H model (shipped in the package, identical to
+  `examples/tpch/semantic/tpch.yml`) and a `connections.yml` for `data/tpch.duckdb`;
+  `--demo ecommerce` stays the default. `cosmos demo-data --demo tpch [--scale-factor 0.01]`
+  fills a `duckdb` data source with the data of DuckDB's `tpch` extension (downloaded once, so
+  the first run needs network access). It marks each table it creates with a table comment and
+  replaces only those on a later run; any other table or view of a TPC-H name (`orders`,
+  `customer`, `lineitem`, ...), even one whose columns use the TPC-H prefixes, is refused with
+  an error naming it, before the extension is loaded, unless `--force` is passed. The console's
+  Get started page opens with a guided tour: pick a metric in the Catalog, ask in the Query
+  explorer, open "Why this number?", connect an AI agent, review Checks. Each step is ticked
+  from `GET /v1/console/onboarding` where the server knows (audited answers, agent answers over
+  MCP, check runs), otherwise from what this browser has seen; the
+  tour can be hidden, and its memory (step names and yes or no only) stays in the browser's
+  `localStorage`. While the data source is missing or a demo file, the tour points at both
+  demos. The onboarding checklist now also treats `tpch.duckdb` as demo data. No new endpoint;
+  strings in English and Portuguese. Not yet: a demo choice inside the console itself.
+- Email delivery of threshold alerts in `cosmos check` (DEC-110, second slice). `--alerts-email
+  TO[,TO...]` (or `COSMOS_ALERTS_EMAIL`) sends one plain-text email over SMTP when at least one
+  alert fires, with the firing alerts, their values per period, their `result_hash` and the
+  webhook's JSON payload; the subject names the number of firing alerts and the project. The
+  server comes from `--alerts-smtp-host`, `--alerts-smtp-port`, `--alerts-smtp-from`,
+  `--alerts-smtp-user` and `--alerts-smtp-security starttls|tls` (or `COSMOS_SMTP_HOST`,
+  `COSMOS_SMTP_PORT`, `COSMOS_SMTP_FROM`, `COSMOS_SMTP_USER`, `COSMOS_SMTP_SECURITY`), and the
+  password from `COSMOS_SMTP_PASSWORD` only, never an option. STARTTLS (no fallback to
+  plaintext) or implicit TLS is required, with the certificate verified; plaintext only to
+  localhost with `--alerts-email-allow-local-plaintext`. A 10-second timeout; recipients and
+  sender must be plain addresses. The terminal and the runs log (`alerts_email`) show the
+  server and the number of recipients only, never an address, the user or the password, and a
+  failed delivery is a warning with the SMTP code or the error type that never changes the exit
+  code. Standard library only. Alerts still notify and never act.
+- **View as** in the console, for admins (DEC-109, first slice): pick a user from the audit
+  log, or enter claims for the declared `user_context` fields, and a channel (a person, or an
+  AI agent through MCP), then see the row filters and personal-data rules that apply to them and
+  run requests as they would. View as only narrows: the admin's own row filters apply as well,
+  so it never shows more than the admin may see. Every answer's evidence and audit record carry
+  `view_as` (who viewed, as what, and the hash of the derived model) and a caveat; such an
+  answer does not replay, is marked in the Answers view and is counted apart in usage. New
+  endpoints `GET /v1/console/view-as`, `POST /v1/console/view-as/policies` and
+  `POST /v1/console/view-as/query`, admins only. See [View as](docs/console.md#view-as).
+- `cosmos export databricks` writes ratio and derived metrics with `MEASURE()` in metric view
+  YAML 1.1 (DEC-117): `CAST(MEASURE(`revenue`) AS DOUBLE) / NULLIF(MEASURE(`order_count`), 0)`
+  and `MEASURE(`revenue`) - MEASURE(`discounts`)` instead of their measures' aggregates inline,
+  each metric after the measures it refers to and every name quoted. `cosmos import databricks`
+  reads the cast numerator and `NULLIF(..., 0)` denominator back as a plain division (real and
+  null on zero in Cosmos), so a model's ratio and derived metrics survive an export and import
+  round trip with the same definitions and numbers; after it the e-commerce example answers 5
+  more reference queries (R11, R12, A05, A85, A87). A ratio with a filter, and every metric with
+  `--yaml-version 0.1` (unchanged), are still written inline.
+- Threshold alerts on metrics in `cosmos check` (DEC-110, first slice). A model declares
+  `alerts` (name, metric, time dimension, `grain` day, week or month, optional `filters`,
+  `below` or `above` a number, `for` N consecutive periods, optional owner and description),
+  validated by the JSON Schema and `cosmos validate`. With a data source, `cosmos check` asks
+  for the metric over the last N complete periods before `as_of` through the planner, with
+  `fill_periods`, and reports each alert with its values per period and the answer's evidence
+  hashes; an alert fires when every period is strictly below (or above) the threshold, and a
+  period with no value does not count. An alert whose time dimension or filters reference a
+  dimension with a `sensitivity` is refused (`cosmos validate`, drafts and `cosmos check`). `--alerts warn` (the default) only reports, `--alerts
+  fail` fails the check, `--alerts off` skips them. `--alerts-webhook` (or
+  `COSMOS_ALERTS_WEBHOOK`) POSTs the firing alerts as JSON: https only (http to localhost with
+  `--alerts-webhook-allow-local-http`), no redirect followed, a 10-second timeout, the URL
+  never printed or recorded beyond its host, and a failed delivery is a warning that never
+  changes the exit code; the request honours `HTTP(S)_PROXY` and `NO_PROXY`. The runs log
+  keeps no metric value, but the terminal, and so a CI job log, shows the values: the docs say
+  to run alerts where the logs are private and to keep the webhook secret away from fork
+  pull requests. Alerts notify and never act. The example model has two alerts.
+- `cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub` checks a CSV
+  answer, such as the console's **Download CSV**, against its signed evidence (DEC-115, after
+  DEC-101): it checks the signature, reads the CSV back to the values the server hashed (byte
+  order mark, RFC 4180, member or column names in the header, the formula guard taken off, each
+  column read as the types its cells allow, its declared type first) and recomputes
+  `result_hash`. An edited cell, another header or an extra row fails (exit 1); a CSV with fewer
+  rows than signed, such as one cut at the row limit, is not verified (exit 3); and so is a
+  mismatch the CSV cannot settle, with the column and the reason named: empty cells that may be
+  a NaN or an infinity (which the server hashes, as the docs now state for JSON too), empty
+  cells that may be null or empty text, quoted text that may or may not carry the guard, and
+  integers of 2^53 or more that the browser rounds, and a `0` that may be a -0.0. Only the
+  spellings the console (and the server's CSV, DEC-113) writes are read as numbers and booleans;
+  a cell over 64 characters is read as text only, and the combinations tried are bounded (most
+  likely first, at most 1,024 and 20 million cells hashed), the rest making a mismatch exit 3.
+  The docs state that exit 3 can hide an edit, and what a match does not prove.
+
+- `POST /v1/query` answers as CSV with `Accept: text/csv` (DEC-113), for Excel and Power Query:
+  UTF-8 with a byte order mark, RFC 4180 quoting and the formula guard of the console's CSV
+  download (DEC-94), now also on the server in `cosmos_semantic.csv_export`, with a test that
+  runs both implementations on the same rows. The evidence comes in the headers
+  `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and `X-Cosmos-Result-Hash`, plus
+  `X-Cosmos-Truncated: true` when the row limit cut the answer. The values come from the same
+  call as the JSON answer, so row filters and personal-data rules apply unchanged. JSON stays
+  the default, and errors stay JSON. The quickstart has a Power Query example.
+- Stale data in `cosmos check` and on the console Checks page (DEC-90). With a data source,
+  `cosmos check` checks each model that declares `freshness` with the query an answer's evidence
+  already runs (DEC-64): it prints and records `data_through`, its age and whether it is stale.
+  A stale model, or one whose freshness cannot be checked, fails the check; `--freshness warn`
+  only reports it, `--freshness off` skips it, and `--freshness fail|warn` alone opens the data
+  source for freshness only. `--github` annotates a stale model on its time dimension. A model
+  whose row filters need a user attribute is skipped. `GET /v1/console/overview` adds
+  `freshness`, the latest measurement per model, and each run summary counts them; the Checks
+  page lists them next to the reconciliations, and withholds the day of a model whose freshness
+  depends on the user. See [Stale data](docs/ci.md#stale-data).
+  **This changes existing CI jobs:** a `cosmos check --cases` or `--run-questions` job against
+  a data source now measures freshness and, by default, fails on stale data; add
+  `--freshness warn` or `--freshness off` to keep the previous exit code. Under `fail`, a model
+  with no row left after its row filters counts as `error` and fails the run too. A personal
+  or sensitive time dimension is skipped (`reason: sensitive`), and a model refused for another
+  reason, such as a row filter on an undeclared `$user` field, is an error
+  (`reason: model_error`). Only console admins see a freshness entry's `detail`.
+- `cosmos export cube` and `cosmos export dbt` export metrics whose filter reads a `predicate`
+  business rule (DEC-93, first slice); until now they were refused as "not exported yet". The
+  filter carries the rule's **current version**, expanded through its `applies_to` binding, with
+  each input and the whole rule in parentheses: in Cube over the cube's columns, in dbt with each
+  input as the `Dimension()` it is bound to (a time input as `.grain('day')`, only where every
+  use is `>=` or `<` against a date at midnight, which MetricFlow's day truncation cannot
+  change). The Cube export also writes each such rule as a segment of the metric's cube, which
+  `cosmos import cube` reads back as the rule; segments of the same name and SQL on several
+  cubes now import as one rule with a binding per cube. A warning names each exported rule and
+  says its `history` is not carried (Cube and MetricFlow apply the current version to every
+  date, Cosmos the one in effect on `rules_as_of`), that its PostgreSQL-syntax logic is passed
+  to the database as written, when it reads the clock, that it follows the database's, and,
+  when its current version starts after today, that today's Cosmos answers still use the
+  earlier version. `classification` and `derived` rules, and in dbt inputs bound to a column
+  that is not a dimension or logic that reads a column directly, stay refused. Round trips of the example's `active_customer` and two rules on
+  `orders` return the original's numbers. See
+  [Exporting Cube](docs/interoperability.md#exporting-cube) and
+  [Exporting dbt](docs/interoperability.md#exporting-dbt).
+- Row filters that reach only part of an answer are reported (DEC-100). In a request over
+  several facts, such as `smb_revenue` (whose filter joins `customers`) with `paid_value`, the
+  `customers.by_region` filter restricts the orders part and not the payments part. The
+  evidence now carries `policies.row_filters_partially_applied`: each row filter the query
+  applies to the facts of some requested metrics and not others, with `model`, `name`,
+  `user_fields` (as `policies.row_filters` already shows them), `metrics_not_restricted` and
+  `models_not_restricted`, and a `row_filter_partially_applied:` caveat. A derived metric over
+  two models is listed when the filter reaches only one. Reach is decided per aggregation CTE,
+  not per model: with `smb_revenue`, `revenue_prev_month` (an earlier-month CTE) and
+  `active_customers_30d` (a facts CTE) are listed, while plain `revenue` is not. It is read
+  from the planner's per-CTE trace and the compiled SQL; a metric whose CTEs cannot be
+  identified is listed. Numbers, SQL and `sql_hash` are unchanged. See `docs/architecture.md`.
+- Console: **Create my model**, first slice (DEC-108, ADR 0018 phase 2). Admins choose
+  tables of a data source the server is already connected to; the server drafts a model with
+  `cosmos bootstrap`, checks it with `cosmos validate`, and the page shows the result (keys,
+  joins, personal data to review) and offers it as a versioned file to download. The draft is
+  written nowhere, so it is never live until it is published through review. New endpoints
+  `GET /v1/console/model-drafts/catalog` (table names and column counts only) and
+  `POST /v1/console/model-drafts`, admins only, one draft at a time, at most 30 tables; no
+  credential is typed or shown and no column value is returned. Publishing as a pull request,
+  the model map preview, the names and descriptions form and the Power BI, dbt and Databricks
+  imports come in later slices. See [Create my model](docs/console.md#create-my-model).
+- Signed evidence (DEC-101, first slice). With `COSMOS_EVIDENCE_SIGNING_KEY` set to an Ed25519
+  private key in PEM, every `query` answer's evidence carries `signature` (`alg`, `key_id`,
+  `value`) over the canonical JSON of the envelope, `result.hash` included. `key_id` is
+  `COSMOS_EVIDENCE_KEY_ID`, or `ed25519:` and the first 16 hex digits of the SHA-256 of the raw
+  public key. New command `cosmos verify answer.json --public-key key.pub` checks the signature
+  offline and recomputes the result hash from the rows, with no data source; it reads an API,
+  MCP or `cosmos query --json` answer, or the console's evidence download (whose missing rows it
+  reports). Exit code 0 valid, 1 invalid or unsigned, 2 unreadable, 3 signature valid but
+  rows NOT verified (none, or not all of them, in the file; or a mismatch on rows with nulls,
+  which may stand for a NaN or infinity JSON cannot carry). The public key must be obtained
+  out of band: `verify` does not compare it with `key_id`. The key comes from the
+  environment only and is never logged, returned or shown in an error; an unusable key stops
+  the server at startup. Without the variable, answers are unchanged. Signing uses
+  `cryptography`, which the `server` extra already installs. See
+  [Signed evidence](docs/architecture.md#signed-evidence).
+- Console: "Why this number?" on the query explorer (DEC-106). Under an answer, the evidence
+  envelope the page already received is drawn as a chain: metric, measures, tables, business
+  rules with the version used, the row filters that restricted it (the caller's own, with their
+  claim values, and the caller's filters the answer does not read), the SQL fingerprint, and
+  freshness and caveats when present. "Compare with the previous period" opens "Why did this
+  change?" prefilled with the same metric, filters and split, the answer's period as `after` and
+  the period of equal length just before it as `before`, and the answer's `as_of` and
+  `rules_as_of`; the existing `POST /v1/explain-change` computes both when the analyst runs it.
+  The period is read only where it is exactly whole days: `>=` and `<` on the time dimension,
+  or any bound on its `__day` grain; other shapes and grains are refused with the reason. No
+  new endpoint, and the browser computes no number. When the caller's row filter reached the answer only through a
+  dimension, the card warns that the comparison's period values may not apply it. See
+  [Why this number?](docs/console.md#why-this-number).
+- Console: **Test the connection** and configuration files on Get started, Connect an agent
+  (DEC-107). The button asks a sample question over MCP (the model's first verified question,
+  else its first metric) and shows the answer with its evidence; the browser opens an MCP
+  session on `/mcp/` with the signed-in user's own credential and calls only the read-only
+  tools `verified_questions`, `list_members` and `query`, so row filters, agent policies and
+  the audit (`mcp` channel) apply as for any agent, and no new endpoint is added. The page also
+  downloads `.mcp.json` (Claude Code), `.vscode/mcp.json` (VS Code) and `.cursor/mcp.json`
+  (Cursor) for this server's MCP address, with a `${COSMOS_API_KEY}` placeholder (or VS Code's
+  prompt) in place of any credential. With `COSMOS_CORS_ORIGINS` set, the server now also
+  allows the `Mcp-Session-Id` and `Mcp-Protocol-Version` headers and `DELETE`, and exposes
+  `Mcp-Session-Id`, so the console's dev server can run the test. See
+  [docs/console.md](docs/console.md#get-started) and
+  [Connect agents](docs/connect-agents.md#configuration-files).
+- Share-of-total metrics (DEC-79, first slice). A `ratio` metric may declare
+  `denominator_over: all`: its denominator is computed without the request's grouping
+  dimensions, so "each region's share of revenue" is one governed metric. The request's
+  filters, the metric's filter and the row filters apply to both sides: the denominator joins
+  the models the request's dimensions reach, without grouping by them, so a user restricted to a
+  region gets shares of what they can see (a row filter on a model the request does not
+  reach applies to neither side, as for any metric, and the evidence says so). The planner adds one CTE per model
+  (`<model>_agg_total`, one row) CROSS JOINed to the result, with the ratio's division; ratios
+  without the option keep byte-identical SQL and `sql_hash` (the pinned SQL of every reference
+  request is unchanged). The evidence gives the share's `denominator_over` with the dimensions
+  its denominator ignores, and a caveat. The example adds `revenue_share`. The first slice reads
+  measures, simple metrics and ratios, and refuses with the reason a share inside another
+  metric, a share requested with `metric_filters`, `fill_periods`, cumulative metrics or offsets,
+  and a share by a dimension behind a one-to-many bridge; `explain_change` refuses shares, the
+  Cube, dbt and Databricks exports do not carry them yet, and the Ossie export keeps them only
+  in the Cosmos extension. Reference cases A90 to A95 and a
+  randomized cross-database draw of shares. See
+  [share of the total](docs/semantic-model.md#share-of-the-total).
 - `explain_change` explains ratios and averages (DEC-84). A ratio metric of `sum` or `count`
   measures of one model, and an `avg` measure whose model declares the `sum` and `count` of its
   expression, are split by each dimension's values from ordinary governed queries of the metric,
@@ -88,12 +396,24 @@ format or the API; such changes are listed under **Changed**.
   as do tables more than one relationship away and relationships Power BI may carry the filter
   across further. Checked against hand-written SQL on every available database. See
   [docs/interoperability.md](docs/interoperability.md#row-level-security).
+- Power BI row-level security through more than one relationship (DEC-118, second slice of
+  DEC-89). `cosmos import powerbi` now also filters the tables that reach the role's table
+  through a chain of many-to-one relationships (`order_lines -> orders -> sellers`), which the
+  first slice left unrestricted with a warning: each gets `{sellers.email} = $user.email`, and
+  the engine adds the joins, so every user sees the rows Power BI shows them. A table that
+  reaches the role's table through more than one path is filtered through the shortest, the one
+  Cosmos joins, with a warning naming the paths; two paths of the same length are reported as
+  an ambiguous join path, which `cosmos validate` refuses and queries fail on. The unqualified
+  form `[c] = USERPRINCIPALNAME()` is translated too, and a role without `modelPermission` is
+  read as `read` with a warning naming it. Several roles and many-to-many, one-to-one and
+  bidirectional security paths stay warnings. Checked against hand-written SQL over two hops on
+  every available database.
 - Console: trust badges per metric and measure in the catalog (DEC-105): verified (a
   reconciliation case with hand-written SQL covers it), reconciled (the latest result of every
   covering case matched; attention when a covering case was skipped or never ran, when older
   than `health.max_age` or when recorded under another model hash),
-  fresh (the models it reads that declare `freshness`, as `cosmos check` last measured them,
-  DEC-116 above; the catalog runs no query), owned, and changed recently (a business rule it reads has a version that took effect
+  fresh (which models it reads declare `freshness`; always unknown in the catalog, which runs no
+  query), owned, and changed recently (a business rule it reads has a version that took effect
   in the last 30 days or takes effect later). Each badge says why in its tooltip and on the
   member page, in English and Portuguese; missing data is shown as unknown, never as a pass.
   Read-only, from the model, the declared cases and the check runs: `trust` on metric and
@@ -187,6 +507,15 @@ format or the API; such changes are listed under **Changed**.
   each query's evidence, `--json` the full answer and `--csv` one row per value. A period that
   is not `START..END` with ISO dates is refused with a clear message. See `docs/quickstart.md`.
 
+- `metric_filters` on windows and offsets in the randomized cross-database test (DEC-68):
+  `tests/test_cross_db.py` now also draws 16 requests with a running total (to date), a
+  rolling window in days or in months, or an offset and a condition on its value, each kind
+  without and with a filter on its time dimension (DEC-34, DEC-48, DEC-54, DEC-59), beside a
+  plain metric or none, another dimension and another filter or none, planned on every dialect
+  before they are kept (DEC-58). Every configured database must keep the same rows with the
+  same numbers. A coverage test fails if a later change stops drawing a kind, with or without
+  the date filter. The eight plain metric-filter draws are unchanged. Test-only change.
+
 - Distinct windows in the example and the randomized cross-database test (DEC-61): the
   e-commerce example (and the `retail` pack seeded from it) gains `active_customers_30d`, the
   distinct customers who bought in the 30 days ending on each day, a rolling window over the
@@ -201,18 +530,71 @@ format or the API; such changes are listed under **Changed**.
   metric, and the Ossie export keeps it in its Cosmos extension with a warning. No engine
   change; existing `sql_hash` values are unchanged.
 
-### Changed
-
-- Console sign-in requires an audience (DEC-112): `cosmos serve` refuses to start when
-  `COSMOS_OIDC_CONSOLE_CLIENT_ID` is set and `COSMOS_OIDC_AUDIENCE` is not, with a message
-  saying why. Without an audience the server accepts any token the issuer signs, including one
-  issued for another application of the same tenant, and console sign-in (DEC-99) makes such a
-  token one click away. With OIDC but without console sign-in, an issuer without an audience
-  is still allowed: `cosmos check` and the server's startup log warn that any token the issuer
-  signs is accepted. Token verification is otherwise unchanged. See `docs/console.md`.
-
 ### Fixed
 
+- `cosmos validate --connections connections.yml` reads each alert in the SQL dialect of the data
+  source its metric lives on (a model's `data_source`, or the default source), as `cosmos check`
+  does. Before, `cosmos validate` always read alert filters as standard SQL, so a valid MySQL
+  backtick filter on a non-personal column was reported as an alert that cannot be checked.
+  Only each source's `type` is read: no environment variable is expanded and nothing is
+  opened. Without `--connections`, nothing changes. A filter on a personal column is still
+  refused in every dialect.
+
+- A threshold alert can no longer read personal or sensitive data through a metric filter
+  written with column names (DEC-110, the security review of #237). The check read only the
+  `{member}` references of the filters of the alert's metric and of the metrics it uses, so
+  `filter: "email = 'ana@example.com'"` passed. The rest of such a filter is now read as SQL,
+  and the alert is refused when it reads the column of a dimension with a `sensitivity` on the
+  model of any measure under that metric. Expressions are now read as the planner reads them:
+  standard SQL first, then the data source's dialect in `cosmos check` (a MySQL backtick, a
+  T-SQL bracket); without a dialect (`cosmos validate`, drafts), an expression with backticks
+  or brackets counts every identifier in it, so the check fails closed. Alert `filters` take
+  only `{member}` references, which the planner enforces, so they need no such reading. The
+  example model's alerts and their values are unchanged.
+- A threshold alert can no longer read personal or sensitive data through its metric or
+  through a business rule input bound to a column or SQL expression (DEC-110, the security
+  review of #232). The check looked only at the alert's time dimension and filters: an alert
+  is now also refused when a measure its metric aggregates (directly or through the metrics
+  it uses) reads the column of a dimension with a `sensitivity`, or when one of those
+  metrics' filters references one; and when a rule it uses has an input bound, instead of to
+  a dimension, to a column or expression that reads the column of a dimension with a
+  `sensitivity` (an expression that does not parse counts every identifier in it). Refused by
+  `cosmos validate`, draft validation and `cosmos check`, which runs nothing for it. The
+  example model's alerts and their values are unchanged, and a filter such as
+  `{orders.order_net_value} > 3000`, whose rule binds plain columns, is still accepted.
+- A threshold alert can no longer read personal or sensitive data through a filter member
+  that does not resolve on its own (DEC-110, after #228). The check skipped a bare dimension
+  name declared on several models and a `{rule.name}` that applies to several models, which
+  the planner then resolved by the query's models, so `{rule.in_region}` bound to a personal
+  column on one of them passed. Such a member now counts every dimension it may mean, and the
+  alert is refused when any one has a `sensitivity` (`cosmos validate`, drafts and
+  `cosmos check`). The CI docs also say plainly that `cosmos check` evaluates alerts in `warn`
+  mode whenever it opens the data source, and that `--alerts off` turns them off.
+- Trino (preview) no longer rejects a filter on a time dimension with a grain when the bound
+  is text (DEC-82). `{orders.ordered_at__day} <= '2026-10-31'` compiled to `DATE_TRUNC('DAY',
+  orders.ordered_at) <= '2026-10-31'`, which Trino refuses (`TYPE_MISMATCH`: it does not
+  compare a timestamp with a `varchar`); `explain_change` failed the same way. On Trino, an ISO
+  date or date-time in text compared with a truncated time (`=`, `<>`, `<`, `<=`, `>`, `>=`,
+  `BETWEEN`, `IN`, either side, every grain, string or structured filters) is now written as a
+  typed literal: `CAST('2026-10-31' AS DATE)`, or `CAST('2026-10-31 12:00:00' AS TIMESTAMP(6))`
+  with a time of day (the ISO `T` becomes a space, which Trino needs). The numbers do not
+  change; Trino's SQL and `sql_hash` change for these filters only, and every other dialect's
+  SQL stays byte-identical: a sweep of 4,751 statements per dialect (reference cases, the
+  divergence zoo, the cross-database generators on three seeds and every grain and operator)
+  differed on Trino only, in 702 filters, each a text bound now typed. `tests/test_grain_filters.py`
+  checks day, week and month filters against hand-written SQL on every source, and the strict
+  `xfail`s on Trino in `tests/test_explain_change.py` are removed. A filter on the time column
+  itself, without a grain (`{orders.ordered_at} >= '2026-10-01'`), still needs `DATE '...'` on
+  Trino.
+- SQL Server and DuckDB sources now enforce `timeout_seconds` (DEC-92); they used to ignore it,
+  so a runaway query ran on. On SQL Server the driver's query timeout is set before each query
+  (pymssql's `query_timeout`, or pyodbc's connection `timeout`), so a connection the pool
+  keeps after a timeout gets the right value again; on DuckDB a timer interrupts the connection, and a timer that fires after the
+  query ended does nothing, so it cannot stop a later query. Both refuse the query with "the
+  query ran longer than the source's N-second timeout". Setup scripts (demo data) still run
+  without it. The DuckDB interrupt assumes one query at a time per connection, and pymssql's
+  timeout (kept by FreeTDS for the whole process) one SQL Server query at a time per process.
+  Numbers and SQL do not change. Databricks is next. See the README's data sources.
 - Oracle no longer rejects a request grouped by a time dimension reached through a one-to-many
   bridge (DEC-67). The 7-day rolling and net revenue by `payments.paid_at__day`, with a
   customer filter and the row filter, failed on Oracle 23ai with `ORA-00979:
@@ -1372,7 +1754,10 @@ and on the lowest dependency versions this release allows.
   `GET /v1/glossary`.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
-[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.1...v0.8.0
+[0.7.1]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.3.0...v0.4.0

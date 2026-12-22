@@ -41,7 +41,9 @@ from cosmos_semantic.errors import (
     RateLimitError,
 )
 from cosmos_semantic.evidence import (
+    CONTRIBUTION_REL_TOLERANCE,
     EvidenceBuilder,
+    EvidenceSigner,
     change_evidence,
     merge_row_filters,
     new_query_id,
@@ -72,6 +74,13 @@ MAX_RECONCILE_DIFF_ROWS = 200
 # Least time between two runs of the same case through the API or MCP, in seconds; the
 # default of COSMOS_RECONCILE_MIN_INTERVAL.
 RECONCILE_MIN_INTERVAL = 60.0
+
+# DEC-109: the caveat of every answer produced under the console's View as.
+VIEW_AS_CAVEAT = (
+    "Produced under View as (see `view_as`): an admin ran this request with another user's "
+    "claims, and the viewer's own row filters applied as well, so it shows at most what both "
+    "may see. It is not an answer that user received."
+)
 # A case id as the audit log records it; anything else is recorded as `<invalid>`.
 CASE_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 # Values per dimension `explain_change` returns (DEC-63): the default and the hard maximum.
@@ -272,6 +281,11 @@ def _change_shape(graph: Any, name: str) -> dict[str, Any] | str:
 
 
 def _ratio_shape(graph: Any, metric: RatioMetric) -> dict[str, Any] | str:
+    if metric.denominator_over is not None:
+        return (
+            "a share of the total (`denominator_over: all`, DEC-79) is not split yet; explain "
+            f"its numerator (`{metric.numerator}`)"
+        )
     if metric.filter:
         return (
             "a ratio with a filter of its own is not split yet; explain its numerator "
@@ -306,6 +320,52 @@ def _exact(value: Any) -> Fraction:
     if isinstance(value, float) and not math.isfinite(value):
         raise QueryError("the metric returned a value that is not a finite number")
     return Fraction(value)
+
+
+def _row_filter_gap(
+    results: dict[str, dict[str, Any]],
+    whole: dict[str, dict[str, Any]],
+    totals: dict[str, Fraction],
+    covered: dict[str, Fraction],
+    integral: bool,
+) -> dict[str, Any] | None:
+    """The part of the periods' totals that the split's rows do not cover because a row filter
+    restricts the grouped queries and not the ungrouped ones (DEC-119, after DEC-83): with a
+    split by `customers.region`, a `customers` row filter applies to the grouped queries,
+    which join `customers`, and not to the totals, which do not. ``covered`` is, per period,
+    the exact value the split's values add up to.
+
+    Returns ``{"before", "after", "change", "row_filters"}`` (exact, each total minus what
+    the split covers; ``row_filters`` the ``model.name`` of the caller's own row filters that
+    the grouped queries apply and the totals do not), or None when no such filter applies or
+    the split covers the totals (exactly for integers, within ``CONTRIBUTION_REL_TOLERANCE``
+    of the larger period value for floats), so an answer without a gap keeps its shape."""
+    names: list[str] = []
+    for side in ("before", "after"):
+        done = {(f["model"], f["name"]) for f in whole[side]["evidence"]["policies"]["row_filters"]}
+        for item in results[side]["evidence"]["policies"]["row_filters"]:
+            name = f"{item['model']}.{item['name']}"
+            if (item["model"], item["name"]) not in done and name not in names:
+                names.append(name)
+    if not names:
+        return None
+    before = totals["before"] - covered["before"]
+    after = totals["after"] - covered["after"]
+    tolerance = 0.0 if integral else CONTRIBUTION_REL_TOLERANCE
+    allowed = Fraction(tolerance) * max(abs(totals["before"]), abs(totals["after"]))
+    if all(abs(gap) <= allowed for gap in (before, after, after - before)):
+        return None
+    return {"before": before, "after": after, "change": after - before, "row_filters": names}
+
+
+def _with_gap_line(breakdown: dict[str, Any], line: dict[str, Any]) -> dict[str, Any]:
+    """A split with its `row_filter_gap` line (DEC-119) right after `other`."""
+    out: dict[str, Any] = {}
+    for key, value in breakdown.items():
+        out[key] = value
+        if key == "other":
+            out["row_filter_gap"] = line
+    return out
 
 
 def _contributions(
@@ -397,12 +457,28 @@ def _contributions(
                 "_changes": [t[3] for t in items],
             }
         )
+    gap = _row_filter_gap(
+        results,
+        whole,
+        exact_total,
+        {side: sum(grid.values(), Fraction(0)) for side, grid in grids.items()},
+        integral,
+    )
+    if gap is not None:
+        line = {
+            "before": out(gap["before"]),
+            "after": out(gap["after"]),
+            "change": out(gap["change"]),
+            "share_of_change": share(gap["change"], total_change),
+        }
+        breakdowns = [_with_gap_line(b, line) for b in breakdowns]
     evidence = change_evidence(
         {side: r["evidence"] for side, r in results.items()},
         {side: r["evidence"] for side, r in whole.items()},
         totals=exact_total,
         splits={b["dimension"]: b.pop("_changes") for b in breakdowns},
         integral=integral,
+        row_filter_gap=gap,
     )
     return {
         "metric": change.metric,
@@ -576,6 +652,21 @@ def _shift_share(
                 "_changes": [t[2]["change"] for t in items],
             }
         )
+    # What the split's values add up to per period: its numerator over its denominator.
+    covered = {
+        side: sum((n for n, _d in grids[side].values()), Fraction(0)) / total
+        for side, total in zip(("before", "after"), denominators, strict=True)
+    }
+    gap = _row_filter_gap(results, whole, exact_total, covered, False)
+    if gap is not None:
+        # Not split into rate and mix: the rows behind it are not in the grouped queries.
+        line = {
+            "before": float(gap["before"]),
+            "after": float(gap["after"]),
+            "change": float(gap["change"]),
+            "share_of_change": share(gap["change"], total_change),
+        }
+        breakdowns = [_with_gap_line(b, line) for b in breakdowns]
     evidence = change_evidence(
         {side: r["evidence"] for side, r in results.items()},
         {side: r["evidence"] for side, r in whole.items()},
@@ -583,6 +674,7 @@ def _shift_share(
         splits={b["dimension"]: b.pop("_changes") for b in breakdowns},
         integral=False,
         shift_share=True,
+        row_filter_gap=gap,
     )
     return {
         "metric": change.metric,
@@ -652,6 +744,9 @@ class SemanticService:
         self.engine = engine
         self.catalog = Catalog(engine.graph)
         self.evidence = EvidenceBuilder(engine.graph)
+        # Signs each `query` envelope when COSMOS_EVIDENCE_SIGNING_KEY is set (DEC-101); an
+        # unusable key is a ModelError here, at startup, that does not show it.
+        self.signer = EvidenceSigner.from_env()
         # Rule tests and check runs (COSMOS_RUNS_LOG).
         self.health = Health(engine.graph, runs_path=runs_path)
         # Declared reconciliation cases (COSMOS_CHECK_CASES, DEC-45).
@@ -686,11 +781,17 @@ class SemanticService:
                 raise ModelError("COSMOS_RECONCILE_MIN_INTERVAL must be a number of seconds")
         self.reconcile_min_interval = max(reconcile_min_interval, 0.0)
 
-    def compile(self, request: QueryRequest, principal: Principal) -> CompiledQuery:
+    def compile(
+        self,
+        request: QueryRequest,
+        principal: Principal,
+        *,
+        view_as: dict[str, Any] | None = None,
+    ) -> CompiledQuery:
         try:
             compiled = self.engine.compile(request, principal)
         except CosmosError as exc:
-            self._audit({"request": request, "principal": principal}, error=exc)
+            self._audit({"request": request, "principal": principal, "view_as": view_as}, error=exc)
             raise
         return compiled
 
@@ -701,9 +802,13 @@ class SemanticService:
         *,
         max_rows: int | None = None,
         query_id: str | None = None,
+        view_as: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Runs ``request`` as ``principal``. ``view_as`` (DEC-109, set only by the console's
+        View as, ``cosmos_semantic.view_as``) marks the evidence and the audit record as
+        produced under View as, inside the signature when evidence is signed."""
         started = time.perf_counter()
-        compiled = self.compile(request, principal)
+        compiled = self.compile(request, principal, view_as=view_as)
         # Pin the reference date in the request, so the audit record replays the same "today".
         request = request.model_copy(update={"as_of": compiled.as_of})
         source = self._source(compiled)
@@ -715,7 +820,13 @@ class SemanticService:
                 freshness = self._freshness(compiled, principal)
         except CosmosError as exc:
             self._audit(
-                {"request": request, "principal": principal, "compiled": compiled}, error=exc
+                {
+                    "request": request,
+                    "principal": principal,
+                    "compiled": compiled,
+                    "view_as": view_as,
+                },
+                error=exc,
             )
             raise
         evidence = self.evidence.build(
@@ -727,13 +838,18 @@ class SemanticService:
             query_id=query_id or new_query_id(),
             freshness=freshness,
         )
+        if view_as is not None:
+            evidence["view_as"] = view_as
+            evidence["caveats"].append(VIEW_AS_CAVEAT)
         rows = [{k: jsonable(v) for k, v in row.items()} for row in table.to_pylist()]
         truncated = max_rows is not None and len(rows) > max_rows
         self._audit(
-            {"request": request, "principal": principal, "compiled": compiled},
+            {"request": request, "principal": principal, "compiled": compiled, "view_as": view_as},
             evidence=evidence,
             ms=time.perf_counter() - started,
         )
+        if self.signer is not None:
+            evidence = self.signer.sign(evidence)
         return {
             "columns": [
                 {"name": c.name, "kind": c.kind, "member": c.member} for c in compiled.columns
@@ -893,7 +1009,11 @@ class SemanticService:
         contribution is the change of its part of the metric, split into a rate and a mix
         effect (`_shift_share`). Any other metric is refused with the reason. The evidence
         checks that sum against the independent totals (``contributions_sum_to_total``); a
-        mismatch marks the check failed and adds a caveat. A value present in one period only
+        mismatch marks the check failed and adds a caveat. When the caller's row filters
+        restrict the grouped queries and not the totals (a `customers` row filter with a split
+        by `customers.region`: only the grouped queries join `customers`), each split gets a
+        `row_filter_gap` line, each total minus the sum of the split's values, so the split and
+        that line add up to the totals, and a caveat says why (DEC-119). A value present in one period only
         counts as zero in the other; a group whose metric is NULL, or a count of 0 (no row a
         metric's filter keeps), is not present."""
         started = time.perf_counter()
@@ -1372,6 +1492,10 @@ class SemanticService:
         original = record["principal"]
         if requester is not None and requester.subject != original.get("subject"):
             raise PolicyError("only the user who ran a query can replay it")
+        if record.get("view_as"):
+            # An answer produced under View as (DEC-109) ran with another user's claims
+            # narrowed by the viewer's own; replaying it as a plain query could widen it.
+            raise PolicyError(f"query `{query_id}` was produced under View as; it does not replay")
         request = QueryRequest.model_validate(record["request"])
         principal = Principal(
             user=original.get("user_context") or {},
@@ -1464,6 +1588,8 @@ class SemanticService:
             "outcome": "error" if error else "ok",
             "error": f"{type(error).__name__}: {error}" if error else None,
         }
+        if context.get("view_as"):
+            record["view_as"] = context["view_as"]
         if evidence and evidence.get("reconcile_id"):
             record["reconcile_id"] = evidence["reconcile_id"]
         if evidence and evidence.get("query_ids"):

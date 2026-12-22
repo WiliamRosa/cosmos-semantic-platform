@@ -8,10 +8,10 @@
 [![PyPI](https://img.shields.io/pypi/v/cosmos-semantic)](https://pypi.org/project/cosmos-semantic/)
 [![Python](https://img.shields.io/pypi/pyversions/cosmos-semantic)](https://pypi.org/project/cosmos-semantic/)
 [![CI](https://github.com/WiliamRosa/cosmos-semantic-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/WiliamRosa/cosmos-semantic-platform/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/license-BSL%201.1-blue)](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/LICENSE)
 [![Good first issues](https://img.shields.io/github/issues/WiliamRosa/cosmos-semantic-platform/good%20first%20issue)](https://github.com/WiliamRosa/cosmos-semantic-platform/labels/good%20first%20issue)
 
-**An open-source semantic layer with an ontology at its core, so AI agents and apps get the same number on every database, with the proof in every answer.**
+**A source-available semantic layer with an ontology at its core, so AI agents and apps get the same number on every database, with the proof in every answer.**
 
 <!-- mcp-name: io.github.WiliamRosa/cosmos-semantic -->
 
@@ -28,9 +28,9 @@ AI agents that write SQL over raw tables return numbers that look right and that
 | **Built for AI agents** | A native MCP server: agents find the concept, ask for a governed metric and get deterministic SQL; personal data never reaches them |
 | **Verifiable numbers** | Every answer carries the expanded formula, rules, row filters, reference date and hashes; `cosmos replay` tells whether a number changed and why |
 | **Reconciliation** | Compares a governed metric with the legacy SQL a team already uses and names the likely cause of each divergence |
-| **Open, no lock-in** | Apache 2.0, its own engine, and import from dbt, Power BI, Cube and [Apache Ossie](https://github.com/open-semantic-interchange/OSI) |
+| **Open, no lock-in** | Source-available (BSL 1.1), its own engine, and import from dbt, Power BI, Cube and [Apache Ossie](https://github.com/open-semantic-interchange/OSI) |
 
-The YAML format uses the [dbt Semantic Layer](https://docs.getdbt.com/docs/use-dbt-semantic-layer/dbt-sl) vocabulary and ships a JSON Schema; [Cube](https://github.com/cube-js/cube) and dbt are import sources and export targets, not dependencies. The core is Apache 2.0 within an open-core model ([ADR 0005](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/decisions/0005-open-core.md)).
+The YAML format uses the [dbt Semantic Layer](https://docs.getdbt.com/docs/use-dbt-semantic-layer/dbt-sl) vocabulary and ships a JSON Schema; [Cube](https://github.com/cube-js/cube) and dbt are import sources and export targets, not dependencies. The code is source-available under the Business Source License 1.1 ([ADR 0020](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/decisions/0020-business-source-license.md)).
 
 **Status:** phases 0 to 3 are implemented: the engine, the ontology (glossary and business rules), the REST API, the MCP server, OIDC identity, verifiable numbers (evidence, replay, reconciliation, impact, bootstrap), business context (rule versions, usage and cost, knowledge graph, Power BI import, AI-assisted discovery, the retail pack, SKOS export) and the read-only console. See the [roadmap](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/roadmap.md).
 
@@ -45,7 +45,8 @@ cosmos explain rule:active_customer
 ```
 
 That is a governed metric with its evidence (formula, rules, policies, `as_of` and hashes) in about
-a minute, on a local DuckDB file. The [quickstart](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md) continues with business
+a minute, on a local DuckDB file. To start on the TPC-H schema instead, use `cosmos init demo --demo tpch`
+and `cosmos demo-data --demo tpch`. The [quickstart](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/quickstart.md) continues with business
 rules, row filters, personal data and connecting an AI agent over MCP. Extras: `duckdb`,
 `postgres`, `sqlserver`, `mysql` (MySQL and MariaDB), `oracle`, `databricks`, `snowflake`, `bigquery`, `trino` (Trino and Starburst), `server` (REST and MCP), `ai` (`cosmos suggest`), `testdata`.
 
@@ -59,7 +60,7 @@ rules, row filters, personal data and connecting an AI agent over MCP. Extras: `
 - every audited answer, with a button to reproduce it;
 - usage and cost per agent.
 
-`cosmos check` records rule tests and reconciliations against legacy reports, so the console shows health over time. With `--github`, `cosmos validate` and `cosmos check` report each problem as an annotation on its line of a pull request, and `cosmos diff` shows what a model change does to metrics, SQL and owners; see [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md).
+`cosmos check` records rule tests and reconciliations against legacy reports, so the console shows health over time. It also evaluates threshold alerts on metrics, such as "daily revenue below X for 3 days", and can send the ones that fire to a webhook; alerts notify and never act. With `--github`, `cosmos validate` and `cosmos check` report each problem as an annotation on its line of a pull request, and `cosmos diff` shows what a model change does to metrics, SQL and owners; see [CI](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/ci.md).
 
 ## Development
 
@@ -193,6 +194,8 @@ curl -X POST localhost:8080/v1/query -H "X-API-Key: <key>" -H "content-type: app
 
 A request (`POST /v1/query`, `POST /v1/sql`, the MCP tool `query` and `cosmos query`) takes `metrics`, `dimensions`, `filters` (conditions on dimensions, applied to the facts), `metric_filters` (conditions on metric values, such as `{revenue} > 1000`, applied after aggregation; `--metric-filter` in the CLI), `order_by`, `limit`, `as_of`, `rules_as_of` and `fill_periods` (every day, week or month between the bounds of the date filter, periods with no facts included; `--fill-periods` in the CLI). A filter is an expression string (`"{orders.status} = 'completed'"`) or an object `{"dimension": "orders.status", "op": "in", "value": ["completed", "pending"]}`, whose value the server writes as a literal of the data source's dialect, so clients never quote or escape values. See [structured filters](docs/semantic-model.md#structured-filters) [filters on metric values](docs/semantic-model.md#filters-on-metric-values) and [periods with no facts](docs/semantic-model.md#periods-with-no-facts).
 
+With `Accept: text/csv`, `POST /v1/query` returns the same answer as CSV for Excel and Power Query (UTF-8 with a BOM, RFC 4180, formula-guarded text cells, as the console's download), with the evidence in the `X-Cosmos-Query-Id`, `X-Cosmos-Sql-Hash` and `X-Cosmos-Result-Hash` headers; see [the quickstart](docs/quickstart.md#excel-and-power-query) (DEC-113).
+
 `GET /v1/impact/{kind:name}` (and the MCP tool `impact`) tells what a change to a member affects, grouped by owner, source systems and processes; who queried the affected members, from the audit log, is returned only to the subjects in `COSMOS_CONSOLE_ADMINS`.
 
 `GET /v1/dimensions/{model.dimension}/values` (and the MCP tool `dimension_values`) lists the distinct values of a categorical or boolean dimension with the number of rows of its model carrying each one, most frequent first, so an agent filters by `BR` instead of guessing `Brazil`. The caller's row filters apply, personal and sensitive dimensions are refused, at most 100 values are returned (`limit` asks for fewer), and every call is audited. Ties in count are ordered by value in the engine, not by each database's collation, so every database returns the same values. A dimension with more than 10,000 distinct values is marked `truncated`, and ties at that far cut-off may differ between databases. For a time dimension (`orders.ordered_at`) the same call returns its date range instead: `min` and `max`, the first and last day with rows the caller can see (ISO dates, in the model's `timezone`), and `distinct_days`; `null`, `null` and 0 when no row is visible. An agent checks it before answering "last month" or "since launch". `POST` to the same path with `{"limit": ..., "filters": [...]}` (the MCP tool's `filters` argument) counts only the rows the filters keep, such as the states of one region.
@@ -221,7 +224,9 @@ Snowflake: set `SNOWFLAKE_ACCOUNT` (`<org>-<account>`), `SNOWFLAKE_USER` and `SN
 
 BigQuery: `type: bigquery` with the `bigquery` extra and `options.project`. It logs in with Application Default Credentials (`gcloud auth application-default login`) or a service account key in `options.credentials_file`, and `options.maximum_bytes_billed` stops a query that would scan more (`cosmos check` warns about a source without it). Prefer Application Default Credentials or workload identity to a downloaded key. `options.api_endpoint` is only for the local emulator, which takes no credentials, so a source that sets it with `credentials_file` is refused. The model's schemas are datasets (`schema_map: {public: cosmos_demo}`). The tests read `COSMOS_BIGQUERY_PROJECT` and `COSMOS_BIGQUERY_DATASET` (default `cosmos_demo`); [deploy/bigquery-setup.md](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/deploy/bigquery-setup.md) sets up a free sandbox project.
 
-Trino and Starburst (preview): `type: trino` with the `trino` extra and a `uri` such as `trino://user@host:443/catalog?http_scheme=https`; the password goes in `options.password` from an environment variable (`${COSMOS_TRINO_PASSWORD}`), or a JWT in `options.access_token`. The model's schemas are schemas of the catalog (`schema_map: { public: sales }`), and a query stops after the source's `timeout_seconds`. Locally, `docker compose -p cosmos-semantic -f deploy/docker-compose.yml --profile trino up -d` starts Trino on `localhost:18080` with an in-memory catalog; set `COSMOS_TRINO_URI=trino://cosmos@localhost:18080/memory` to run the tests on it.
+Trino and Starburst (preview): `type: trino` with the `trino` extra and a `uri` such as `trino://user@host:443/catalog?http_scheme=https`; the password goes in `options.password` from an environment variable (`${COSMOS_TRINO_PASSWORD}`), or a JWT in `options.access_token`. The model's schemas are schemas of the catalog (`schema_map: { public: sales }`), and a query stops after the source's `timeout_seconds`. Locally, `docker compose -p cosmos-semantic -f deploy/docker-compose.yml --profile trino up -d` starts Trino on `localhost:18080` with an in-memory catalog; set `COSMOS_TRINO_URI=trino://cosmos@localhost:18080/memory` to run the tests on it. Trino does not compare a timestamp with text: a date in a filter on a time dimension with a grain (`{orders.ordered_at__day} <= '2026-10-31'`) is written as a typed literal for you, while a filter on the time column itself needs `DATE '2026-10-01'`.
+
+Every data source takes `max_rows` (default 10,000) and `timeout_seconds` (default 30) in `connections.yml`; a query that runs longer is stopped and refused. Each database enforces the timeout its own way: Postgres with `statement_timeout`, MySQL with `max_execution_time`, MariaDB with `max_statement_time`, Oracle with the connection's call timeout, Snowflake with `STATEMENT_TIMEOUT_IN_SECONDS`, BigQuery with the job timeout, Trino with `query_max_run_time`, SQL Server with the driver's query timeout (pymssql, or pyodbc), and DuckDB by interrupting the connection when the time is up. Databricks does not enforce it yet. Two of these assume one query at a time: the DuckDB interrupt stops whatever the connection is running, so it expects one query at a time per DuckDB connection; and pymssql keeps the query timeout in FreeTDS for the whole process, so it expects one SQL Server query at a time per process (or the same `timeout_seconds` on every SQL Server source). pyodbc keeps the timeout per connection.
 
 Editors validate and autocomplete model files through the JSON Schema in [schema/](https://github.com/WiliamRosa/cosmos-semantic-platform/tree/main/schema/), referenced on the first line of each file (`# yaml-language-server: $schema=...`). After changing `spec.py`, regenerate it with `uv run cosmos schema -o schema/cosmos-semantic.v1.schema.json`.
 
@@ -232,7 +237,7 @@ Editors validate and autocomplete model files through the JSON Schema in [schema
 3. **Query the source directly.** No intermediate infrastructure in the MVP; caching comes later.
 4. **Same number everywhere.** The same request returns the same result on every supported database.
 5. **One differentiator per phase.** Scope only grows after it is validated.
-6. **Open core.** Everything that defines or computes a number is Apache 2.0; the paid part covers enterprise identity, auditing, managed operations and support.
+6. **Source-available.** All the code is public under the Business Source License 1.1: free to read, change, evaluate and use for non-commercial purposes; commercial production use needs a license.
 
 ## Documentation
 
@@ -270,8 +275,10 @@ src/cosmos_semantic/
   bootstrap.py       draft model from the database catalog
   service.py         querying with evidence, auditing and replay, shared by REST, MCP and CLI
   api.py             REST API (FastAPI) and the console at /console
+  csv_export.py      answers as CSV (BOM, RFC 4180, formula guard) for `Accept: text/csv`
   console.py         read-only console views: health, process graphs, catalog, answers
   checks.py          `cosmos check` runs (rule tests, reconciliations) and their log
+  alerts.py          threshold alerts on metrics in `cosmos check`, and their webhook
   mcp_server.py      MCP server
   interchange/       dbt, Ossie and Cube import; Ossie and SKOS export
   demo_data.py       synthetic data (en_US default, pt_BR optional)
@@ -288,4 +295,4 @@ docs/                documentation and ADRs
 
 ## License and contributing
 
-The core is licensed under [Apache 2.0](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/LICENSE) ([ADR 0005](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/decisions/0005-open-core.md)). Contributions are welcome under the Developer Certificate of Origin; see [CONTRIBUTING.md](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/CONTRIBUTING.md). Report vulnerabilities privately as described in [SECURITY.md](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/SECURITY.md).
+Cosmos Semantic is **source-available** under the [Business Source License 1.1](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/LICENSE), not open source ([ADR 0020](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/decisions/0020-business-source-license.md)). You can read, modify and use it for evaluation and other non-production purposes, and in production for non-commercial purposes (personal, academic, non-profit). Production use by a company requires a commercial license: subscribe to the Cosmos Semantic offer on the Azure Marketplace, or open an issue. Each version converts to Apache 2.0 four years after its release; versions 0.1.0 to 0.6.0 remain under Apache 2.0. Contributions are welcome under the Developer Certificate of Origin; see [CONTRIBUTING.md](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/CONTRIBUTING.md). Report vulnerabilities privately as described in [SECURITY.md](https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/SECURITY.md).

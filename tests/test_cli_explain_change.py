@@ -231,3 +231,35 @@ def test_a_ratio_prints_its_rate_and_mix_effects(connections):
 
     as_json = _cli(connections, *RATIO, "--json")
     assert json.loads(as_json.stdout)["breakdowns"] == expected["breakdowns"]
+
+
+def test_a_row_filter_gap_is_its_own_row(connections):
+    """DEC-119: a split a row filter restricts and the totals do not gets a `row_filter_gap`
+    row after its values, in the text table, the CSV and the summary line."""
+    expected = _service_answer(connections, dimensions=["customers.region"])
+    gap = expected["breakdowns"][0]["row_filter_gap"]
+
+    result = _cli(connections, *REQUEST, "--by", "customers.region", "--csv")
+    assert result.exit_code == 0, result.output
+    rows = list(csv.reader(io.StringIO(result.stdout)))
+    assert [r[1] for r in rows[1:]] == ["1", "row_filter_gap"]
+    assert rows[-1][2] == "(outside the row filter)"
+    assert [float(x) for x in rows[-1][3:]] == [
+        gap["before"],
+        gap["after"],
+        gap["change"],
+        gap["share_of_change"],
+    ]
+
+    text = _cli(connections, *REQUEST, "--by", "customers.region")
+    assert text.exit_code == 0, text.output
+    assert any(line.startswith("row_filter_gap") for line in text.stdout.splitlines())
+    assert "contributions_sum_to_total FAILED" in text.stdout
+    assert "  row_filter_gap " in text.stdout.split("contributions_sum_to_total")[1]
+
+    ratio = ["average_order_value", *REQUEST[1:], "--by", "customers.region"]
+    result = _cli(connections, *ratio, "--csv")
+    assert result.exit_code == 0, result.output
+    last = list(csv.reader(io.StringIO(result.stdout)))[-1]
+    assert last[1] == "row_filter_gap" and last[-2:] == ["", ""]
+    assert _cli(connections, *ratio).exit_code == 0

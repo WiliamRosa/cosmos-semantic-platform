@@ -14,10 +14,12 @@ failing rule test shows on the line of the YAML file that caused it.
 | Command | Checks | Exits with 1 when |
 | --- | --- | --- |
 | `cosmos validate -m semantic` | References, entities, join paths, row filters, the glossary and business rules | Any issue is an error (warnings do not fail) |
+| `cosmos validate -m semantic -c connections.yml` | The same, with each threshold alert read in the SQL dialect of its data source. Only each source's `type` is read, so no credentials are needed | Any issue is an error |
 | `cosmos check -m semantic` | The business rules' tests, on DuckDB, and the verified questions, planned as an agent asks them, without touching a data source | A rule test fails, a verified question cannot be asked, or the model is invalid |
 | `cosmos check -m semantic -c connections.yml --run-questions` | Also runs the verified questions on the data source and compares their `expect` rows | A verified question fails or cannot run |
 | `cosmos check -m semantic -c connections.yml --cases reconciliations.yml` | Also the reconciliation cases against the legacy reports | A case fails or cannot run |
-| `cosmos check -m semantic -c connections.yml --freshness` | Also records the freshness of each model that declares it, for the console's Fresh badge; with `--cases` or `--run-questions` it is recorded anyway | Never because of freshness: stale data is recorded, not a failure |
+| `cosmos check -m semantic -c connections.yml --freshness fail` | Also the freshness of each model that declares `freshness` (done anyway with `--cases` or `--run-questions`) | A model is stale or its freshness cannot be checked; with `--freshness warn`, never |
+| `cosmos check -m semantic -c connections.yml --alerts warn` | Also the threshold alerts the model declares, with an optional webhook or email. On by default in `warn` mode whenever the check opens the data source (with `--cases`, `--run-questions` or `--freshness`); `--alerts off` turns them off | Never with `--alerts warn` (the default); with `--alerts fail`, an alert fires or cannot be checked |
 
 Both commands take two output formats for CI. The exit codes are the same in every format.
 
@@ -27,8 +29,14 @@ Both commands take two output formats for CI. The exit codes are the same in eve
   GitHub shows it on that line of the pull request's changed files and in the run summary. The
   rest of the output (the `ok:` summary, the `rule tests` count) stays as in the text mode.
   For `cosmos check`, a failing rule test points at its rule, a failing reconciliation case at
-  the case in the cases file, a failing verified question at the question, and a risky data source setting is a warning on
-  `connections.yml`.
+  the case in the cases file, a failing verified question at the question, a stale model at
+  the time dimension that declares its `freshness` (a warning under `--freshness warn`), and a
+  risky data source setting is a warning on `connections.yml`.
+  A failing verified question's annotation carries the full detail, as the terminal does: the
+  values that differ (`got {...}, expected {...}`, when the row counts match) or, for a question that cannot run, the
+  whole error message. Annotations and job logs of a public repository are public, so run
+  `--run-questions --github` only in a job whose logs the people allowed to see those values
+  can read.
 - **`--json`** (`cosmos validate`) prints a report for other tools:
 
   ```json
@@ -58,30 +66,204 @@ Both commands take two output formats for CI. The exit codes are the same in eve
 
 `--json` and `--github` cannot be combined.
 
-## Data freshness
+## Stale data
 
-With a data source (`--freshness`, `--cases` or `--run-questions`), `cosmos check` measures each
-model that declares `freshness` (DEC-116) with the same query an answer's evidence runs (DEC-64):
-the latest local day with rows, under the model's own row filters (DEC-91), up to the check's
-`as_of` (today in the project's time zone). The run records one `freshness` entry per model:
+A model can declare how old its data may be (`freshness: {max_age: 1 day}` on one time
+dimension, see [the semantic model](semantic-model.md)). Every answer that reads it already
+reports `data_through` and a `stale_data` warning (DEC-64). With a data source, `cosmos check`
+runs the same query for each such model (DEC-90): the latest day with rows, in the project's
+time zone, under the model's own row filters, with no day after today. It prints one line per
+model and records it in the run (`freshness`), so the console's Checks page shows it next to
+the reconciliations:
 
-```json
-{"model": "orders", "time_dimension": "orders.ordered_at", "max_age": "1 day",
- "max_age_days": 1, "as_of": "2026-12-08", "data_through": "2026-12-07", "age_days": 1,
- "status": "ok"}
+```text
+freshness        0/1 fresh
+orders               stale   data through 2026-12-08, age 3 days, max_age 1 day
 ```
 
-`status` is `ok`, `stale` (`age_days` above `max_age`), `error` (the query failed, or no row
-passed the row filters) or `skipped`: for a model on another data source than the check's (a
-model without `data_source` is read from the default connection, as answers read it, so a check
-with `--source` on another connection skips it), and for a model whose row filters need a user
-attribute (`reason: row_filters_need_user`: the check runs with no user context, and such a
-model's freshness differs per user). Without a data source, the check records and prints no
-freshness at all, as before. The entry holds dates and a
-status only: no metric value, no SQL, and for an error only its type (the terminal prints the
-full message). The console's Fresh badge reads the latest measured entry of each model, and
-says unknown once that entry is older than the model's `max_age`: schedule the check at least
-that often (for `max_age: 1 day`, daily). Stale data does not change the exit code.
+> **Existing jobs change.** A `cosmos check --cases` or `--run-questions` job against a data
+> source now measures freshness too and, by default, fails when a model is stale. Add
+> `--freshness warn` (report only) or `--freshness off` to keep its previous exit code.
+
+- **`--freshness fail`** (the default whenever the check opens the data source): a stale model
+  fails the check, and so does one whose freshness query fails, or that has no row left after
+  its row filters: it counts as `error`.
+- **`--freshness warn`**: the same lines and annotations as warnings; the exit code ignores
+  freshness.
+- **`--freshness off`**: freshness is not checked.
+
+`--freshness fail` or `warn` alone opens the data source for freshness only: the verified
+questions stay planned and no case runs. The check runs as an operator, with no user: a model
+whose row filters need a user attribute (`$user.region`) is `skipped`
+(`reason: row_filters_need_user`), since its latest day differs per user; a personal or
+sensitive time dimension is `skipped` (`reason: sensitive`); a model the planner refuses for
+another reason, such as a row filter on an undeclared `$user` field, is an `error`
+(`reason: model_error`); and a model on another data source than the check's is `skipped`.
+On the console's Checks page, an older record of a model now skipped for its row filters keeps
+the status it measured, with the day and the age withheld ([Data freshness on the Checks
+page](console.md#data-freshness-on-the-checks-page)). The run keeps the day, the age, `max_age`
+and the status, never a value, the SQL or a database message.
+An error's full message is printed in the terminal only; a `--github` annotation carries the
+error type, since annotations are public on a public repository.
+
+The console's Fresh trust badge reads the latest measured entry of each model from the runs log
+(DEC-116), so the catalog runs no data query. It says unknown once that entry is older than the
+model's `max_age`: schedule the check at least that often (for `max_age: 1 day`, daily), with
+`--freshness warn` if stale data should not fail the job.
+
+## Threshold alerts
+
+A model can declare threshold alerts on its metrics, such as "daily net revenue below 5,000 for
+3 days" (`alerts`, DEC-110, see [the semantic model](semantic-model.md#threshold-alerts)). With
+a data source, `cosmos check` evaluates each one through the same planner and evidence as any
+answer, prints one line per alert with its values per period and the answer's `result_hash`,
+and records it in the run (`alerts`):
+
+```text
+alerts           1/2 firing (alerts only warn)
+daily_net_revenue_low    firing  net_revenue below 5000 for 3 days: 2026-12-09 4,210.5, 2026-12-10 3,880.74, 2026-12-11 4,117.43; result_hash 7423ba271af7
+weekly_orders_spike      ok      order_count above 200 for 2 weeks: 2026-11-23 91, 2026-11-30 67; result_hash b514a1314165
+```
+
+Alerts notify; they never act on another system.
+
+> **The values reach the CI log.** `cosmos check` prints each alert's values per period in the
+> terminal, so in CI they are in the job log: anyone who can read the repository's Actions logs
+> sees them, which on a public repository is everyone. Run alerts in a job whose logs only
+> people allowed to see those numbers can read (a private repository, or a scheduled job in a
+> private one), or use `--alerts off` in jobs with public logs.
+>
+> **Keep the webhook URL away from forks.** Store it as a repository or environment secret and
+> pass it as `COSMOS_ALERTS_WEBHOOK` only to jobs that run trusted code: a scheduled job, or a
+> `push` to the default branch. Never expose it to `pull_request` jobs from forks (and never use
+> `pull_request_target` to run a fork's code with it): a fork's change could read the secret or
+> send fabricated alerts with it.
+
+- **`--alerts warn`** (the default): a firing alert is printed (with `--github`, a warning
+  annotation) and sent to the webhook and the email; the exit code ignores alerts, so existing jobs do not
+  start failing.
+- **`--alerts fail`**: a firing alert, or one that cannot be checked, also fails the check.
+- **`--alerts off`**: alerts are not evaluated.
+
+**On by default.** You do not need `--alerts` for them to run: whenever `cosmos check` opens
+the data source (`--cases`, `--run-questions`, `--freshness fail|warn`), it also evaluates the
+model's alerts in `warn` mode. The exit code does not change, but the values per period are
+printed and, with a webhook set, sent. Pass `--alerts off` to turn this off, for example in a
+job whose logs are public. `--alerts fail` or `warn` alone opens the data source for the alerts
+only. The
+check runs as an operator, with no user: an alert whose metric reads a model with row filters
+that need a user attribute is `skipped` (`reason: row_filters_need_user`), and an alert on a
+metric of another data source than the check's is `skipped`.
+
+**The runs log keeps no value.** An entry keeps the alert, its condition, the periods checked,
+how many of the latest ones in a row meet the condition (`periods_met`), the status (`firing`,
+`ok`, `skipped` or `error`) and the evidence hashes of the answer (`query_id`, `model_hash`,
+`sql_hash`, `result_hash`). The values per period appear only in the terminal, in
+`cosmos check --json` (`values`), in the webhook's payload and in the email. A `--github` annotation names the
+alert and its condition, never a value.
+
+### The webhook
+
+`--alerts-webhook URL` (or `COSMOS_ALERTS_WEBHOOK`) sends one HTTP POST of a JSON payload when
+at least one alert fires; nothing is sent otherwise.
+
+```json
+{
+  "event": "cosmos.alerts.firing",
+  "run_id": "run_3f2a9c1d0b7e4a65",
+  "at": "2026-12-12T21:00:03+00:00",
+  "model_hash": "23560f56…",
+  "data_source": "local",
+  "alerts": [
+    {
+      "name": "daily_net_revenue_low",
+      "summary": "net_revenue below 5000 for 3 days",
+      "description": "Net revenue of completed orders below 5,000 a day for 3 days in a row",
+      "owner": "controllership",
+      "metric": "net_revenue",
+      "time_dimension": "orders.ordered_at",
+      "grain": "day",
+      "filters": ["{orders.status} = 'completed'"],
+      "condition": "below",
+      "threshold": 5000.0,
+      "for": 3,
+      "as_of": "2026-12-12",
+      "periods": [
+        {"period": "2026-12-09", "value": 4210.5, "met": true},
+        {"period": "2026-12-10", "value": 3880.74, "met": true},
+        {"period": "2026-12-11", "value": 4117.43, "met": true}
+      ],
+      "evidence": {"query_id": "q_…", "model_hash": "…", "sql_hash": "…", "result_hash": "…"}
+    }
+  ]
+}
+```
+
+- **https only.** An `http` URL is refused, except to `localhost` or a loopback address with
+  `--alerts-webhook-allow-local-http` (for testing).
+- **No redirect is followed**, so the payload never reaches a host nobody configured; the
+  request times out after 10 seconds.
+- **The URL is never printed or recorded in full**, since it often carries a secret token: the
+  terminal, the annotations and the runs log (`alerts_webhook`) show its scheme and host only.
+  Keep it in a CI secret and pass it as `COSMOS_ALERTS_WEBHOOK`.
+- **A failed delivery is a warning**, recorded in the run as `alerts_webhook.status: failed`
+  with the HTTP status or the kind of connection error; it never changes the exit code.
+- The payload carries the metric values: send it only to a receiver allowed to see them.
+- **The request honours `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`**, as Python's `urllib`
+  does, also in the local-http test mode: with a proxy set, add `localhost,127.0.0.1` to
+  `NO_PROXY` to reach a local receiver directly.
+
+### The email
+
+`--alerts-email TO[,TO...]` (or `COSMOS_ALERTS_EMAIL`) sends one plain-text email over SMTP when
+at least one alert fires; nothing is sent otherwise. It can go with the webhook or alone. The
+subject names how many alerts fire and the project (`[cosmos] 1 alert firing in shop`, from the
+model folder, or the folder that holds it when the model folder is `semantic`); the body lists
+each firing alert with its values per period and its `result_hash`, followed by the webhook's
+JSON payload.
+
+| Option | Environment variable | Default |
+|---|---|---|
+| `--alerts-email TO[,TO...]` | `COSMOS_ALERTS_EMAIL` | none: no email |
+| `--alerts-smtp-host` | `COSMOS_SMTP_HOST` | required |
+| `--alerts-smtp-port` | `COSMOS_SMTP_PORT` | 587 with STARTTLS, 465 with TLS |
+| `--alerts-smtp-from` | `COSMOS_SMTP_FROM` | required |
+| `--alerts-smtp-user` | `COSMOS_SMTP_USER` | none: no login |
+| `--alerts-smtp-security starttls\|tls` | `COSMOS_SMTP_SECURITY` | `tls` on port 465, `starttls` otherwise |
+| none | `COSMOS_SMTP_PASSWORD` | required with a user |
+
+```yaml
+      - run: cosmos check -m semantic -c connections.yml --alerts warn
+        env:
+          COSMOS_ALERTS_EMAIL: controllership@example.com
+          COSMOS_SMTP_HOST: smtp.example.com
+          COSMOS_SMTP_FROM: cosmos@example.com
+          COSMOS_SMTP_USER: ${{ secrets.COSMOS_SMTP_USER }}
+          COSMOS_SMTP_PASSWORD: ${{ secrets.COSMOS_SMTP_PASSWORD }}
+```
+
+- **TLS is required.** With `starttls` the message and the login go out only after STARTTLS
+  succeeds; a server that does not offer it is a failed delivery, never a fallback to
+  plaintext. With `tls` the connection is TLS from the start (SMTPS). The server's certificate
+  and host name are verified. Plaintext is accepted only to `localhost` or a loopback address
+  with `--alerts-email-allow-local-plaintext` (for testing, such as a local mail catcher).
+- **The password has no option.** It is read from `COSMOS_SMTP_PASSWORD` only, so it never
+  appears in a command line or a shell history. Keep it, and the user, in CI secrets, and
+  away from fork pull requests as for the webhook.
+- **No address and no secret is printed or recorded.** The terminal, the annotations and the
+  runs log (`alerts_email`) show the server, the mode and the number of recipients only
+  (`smtp+starttls://smtp.example.com:587 (2 recipients)`), never a recipient, the user or the
+  password.
+- **Recipients and sender are plain addresses** (`name@example.com`, comma separated); a
+  display name, a line break or anything else is refused before connecting.
+- **A failed delivery is a warning**, recorded in the run as `alerts_email.status: failed`
+  with the SMTP status code or the kind of error, never the server's message (it may quote the
+  user or an address); it never changes the exit code. When the server refuses only some
+  recipients, the delivery is `sent` with the number `refused`. The connection times out after
+  10 seconds.
+- The email carries the metric values, the alert's filters, owner and description, and the
+  webhook's JSON. Mail is stored and forwarded: send it only to an internal list of people
+  allowed to see those values. Its values read as on the terminal (`1,234,567.5`).
 
 ## A workflow for a model repository
 

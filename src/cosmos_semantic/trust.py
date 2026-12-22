@@ -17,8 +17,8 @@ Five badges, each computed from what the server already has, without querying a 
   then says nothing (unknown). Otherwise its ``data_through`` within ``max_age`` of today is
   a yes (the check saw data through that day), stale at the check is a no, a
   failed check needs attention, and data that was fresh at the check but has aged past
-  ``max_age`` since is unknown. No record is unknown (``freshness_needs_user`` when the
-  check skipped the model because its row filters need a user attribute). The badge is the worst of the declared
+  ``max_age`` since is unknown. No measured record is unknown (``freshness_needs_user`` when
+  the check skipped the model because its row filters need a user attribute). The badge is the worst of the declared
   models (no, then needs attention, then unknown, then yes); models without ``freshness``
   are listed and do not count.
 - ``owned``: the member has an owner (a measure inherits its model's owner).
@@ -38,7 +38,7 @@ import datetime as dt
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
-from cosmos_semantic.health import _parse_at, freshness_needs_user, latest_freshness
+from cosmos_semantic.health import _parse_at, latest_freshness
 from cosmos_semantic.spec import parse_max_age
 
 if TYPE_CHECKING:
@@ -94,7 +94,6 @@ class TrustBadges:
             zone = ZoneInfo(graph.project.timezone or "UTC")
             self.local_today = dt.datetime.now(zone).date()
         self.freshness = latest_freshness(runs)
-        self.needs_user = freshness_needs_user(runs)
         self.cases_unreadable = cases_unreadable
         self.owners = dict(owned_items(graph))
         self.teams = {t.name for t in graph.project.teams}
@@ -249,8 +248,11 @@ class TrustBadges:
         max_age = freshness.max_age
         days = freshness.max_age_days()
         record = self.freshness.get(model)
-        if record is None:
-            code = "freshness_needs_user" if model in self.needs_user else "freshness_not_checked"
+        if record is None or record.get("status") in (None, "skipped"):
+            # Never measured; `latest_freshness` then gives the newest skipped entry, which
+            # says why (DEC-90), or none.
+            needs_user = record is not None and record.get("reason") == "row_filters_need_user"
+            code = "freshness_needs_user" if needs_user else "freshness_not_checked"
             return "unknown", {"code": code, "model": model, "max_age": max_age}
         try:
             checked = dt.date.fromisoformat(str(record.get("as_of")))

@@ -137,8 +137,26 @@ credential as the tools. Arguments are checked before they reach the text: an ar
 than 200 characters, a name that is not a metric of the model or a period in another format is
 refused with an invalid-params error, so a prompt cannot carry other instructions.
 
+## Configuration files
+
+The console's **Get started** page downloads ready-made files with this server's MCP address:
+
+| Client | Save as | Where the token comes from |
+| --- | --- | --- |
+| Claude Code | `.mcp.json` in the project | `${COSMOS_API_KEY}`, from the environment |
+| VS Code with GitHub Copilot | `.vscode/mcp.json` in the workspace | Asked once (`${input:cosmos-token}`) |
+| Cursor | `.cursor/mcp.json` in the project | `${env:COSMOS_API_KEY}`, from the environment |
+
+The files never hold a credential. Set `COSMOS_API_KEY` to your token or API key before you
+start Claude Code or Cursor.
+
 ## Check that it works
 
-Ask the agent a question that needs a metric. On the console's **Get started** page, the
-steps "Get a first audited answer" and "Connect an AI agent" turn to done once the audit log
-has an answer, and one over MCP.
+On the console's **Get started** page, **Test the connection** asks a sample question over MCP
+as you: the model's first verified question, or else its first metric. It uses the same
+endpoint, tools, row filters and agent policies as an agent with your credential, and shows the
+answer with its evidence, or the error an agent would get.
+
+Or ask the agent a question that needs a metric. On the same page, the steps "Get a first
+audited answer" and "Connect an AI agent" turn to done once the audit log has an answer, and
+one over MCP.

@@ -8,6 +8,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   CircleDollarSign,
+  FilePlus,
   KeyRound,
   LayoutDashboard,
   Languages,
@@ -20,6 +21,7 @@ import {
   Sun,
   Rocket,
   Telescope,
+  UserRoundSearch,
   Workflow,
   X,
 } from "lucide-react";
@@ -44,6 +46,8 @@ const NAV: { href: string; key: Key; icon: typeof Activity }[] = [
   { href: "/explore/", key: "nav.explore", icon: Telescope },
   { href: "/health/", key: "nav.health", icon: Activity },
   { href: "/usage/", key: "nav.usage", icon: CircleDollarSign },
+  { href: "/create/", key: "nav.create", icon: FilePlus },
+  { href: "/view-as/", key: "nav.viewAs", icon: UserRoundSearch },
 ];
 
 const DOCS = "https://github.com/WiliamRosa/cosmos-semantic-platform/blob/main/docs/console.md";

@@ -10,7 +10,14 @@ import datetime as dt
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 FORMAT_VERSION = 1
 
@@ -231,6 +238,9 @@ class _MetricBase(_Base):
         data = handler(self)
         if self.reconciliation is None and isinstance(data, dict):
             data.pop("reconciliation", None)
+        # The same for a ratio without `denominator_over` (DEC-79).
+        if getattr(self, "denominator_over", "") is None and isinstance(data, dict):
+            data.pop("denominator_over", None)
         return data
 
 
@@ -245,6 +255,16 @@ class RatioMetric(_MetricBase):
     numerator: Name
     denominator: Name
     filter: str | None = None
+    denominator_over: Literal["all"] | None = Field(
+        None,
+        description=(
+            "`all` computes the denominator without the request's grouping dimensions, so the "
+            "ratio is each group's share of the total (DEC-79), such as each region's share of "
+            "revenue. The request's filters, the metric's filter and the row filters apply to "
+            "both sides. The numerator and denominator must be measures, simple metrics or "
+            "ratios, and no other metric may use this one."
+        ),
+    )
 
 
 # Query grains each offset unit fits (DEC-18), with how many units make one period of the
@@ -723,6 +743,82 @@ class VerifiedQuestion(_Base):
     )
 
 
+ALERT_GRAINS = ("day", "week", "month")
+MAX_ALERT_PERIODS = 366
+
+
+class Alert(_Base):
+    """A threshold alert on a metric (DEC-110): it notifies and never acts.
+
+    ``cosmos check`` asks for the metric at ``grain`` over the last ``for`` complete periods
+    before the run's ``as_of`` (the current, partial period is left out), through the same
+    planner as any answer, and the alert fires when every one of those periods is strictly
+    ``below`` or ``above`` the threshold. A period with no value (no facts, or NULL) does not
+    meet the condition."""
+
+    model_config = ConfigDict(
+        extra="forbid", validate_by_name=True, validate_by_alias=True, serialize_by_alias=True
+    )
+
+    name: Name
+    description: str | None = None
+    owner: str | None = Field(None, description="Who is notified and acts on it.")
+    metric: str = Field(
+        min_length=1, max_length=200, description="The metric (or measure) watched."
+    )
+    time_dimension: str = Field(
+        min_length=1,
+        max_length=200,
+        description="The time dimension whose periods are checked, such as `orders.ordered_at`.",
+    )
+    grain: Literal["day", "week", "month"] = Field(
+        "day", description="The period: `day` (the default), `week` (from Monday) or `month`."
+    )
+    filters: list[str] = Field(
+        [],
+        description=(
+            "Conditions on dimensions, as `query` takes them, such as "
+            "`{orders.status} = 'completed'`."
+        ),
+    )
+    below: Annotated[float, Field(allow_inf_nan=False)] | None = Field(
+        None, description="Fires when the metric is strictly below this number."
+    )
+    above: Annotated[float, Field(allow_inf_nan=False)] | None = Field(
+        None, description="Fires when the metric is strictly above this number."
+    )
+    for_periods: int = Field(
+        1,
+        alias="for",
+        ge=1,
+        le=MAX_ALERT_PERIODS,
+        description=(
+            "How many consecutive complete periods, the latest ones before `as_of`, must meet "
+            "the condition. Default: 1."
+        ),
+    )
+
+    @field_validator("below", "above", mode="before")
+    @classmethod
+    def _a_number(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("the threshold must be a number")
+        return value
+
+    @model_validator(mode="after")
+    def _one_condition(self) -> Alert:
+        if (self.below is None) == (self.above is None):
+            raise ValueError(f"alert `{self.name}`: give exactly one of `below` or `above`")
+        return self
+
+    @property
+    def condition(self) -> tuple[Literal["below", "above"], float]:
+        """``("below", X)`` or ``("above", X)``."""
+        if self.below is not None:
+            return "below", self.below
+        return "above", self.above  # type: ignore[return-value]
+
+
 _MAX_AGE_UNITS = {"hour": "hours", "day": "days", "week": "weeks"}
 
 
@@ -782,9 +878,24 @@ class Project(_Base):
     verified_questions: list[VerifiedQuestion] = Field(
         [], description="Questions tied to the request that answers them (DEC-104)."
     )
+    alerts: list[Alert] = Field(
+        [],
+        description=(
+            "Threshold alerts on metrics, checked by `cosmos check` (DEC-110). They notify and "
+            "never act."
+        ),
+    )
     custom_extensions: dict[str, Any] = Field(
         {}, description="Information from other tools, preserved on import."
     )
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_alerts(self, handler) -> dict[str, Any]:
+        # Without alerts the dump (and so the model hash) stays as it was before DEC-110.
+        data = handler(self)
+        if not self.alerts and isinstance(data, dict):
+            data.pop("alerts", None)
+        return data
 
 
 def json_schema() -> dict[str, Any]:

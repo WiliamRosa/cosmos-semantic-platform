@@ -393,3 +393,174 @@ def test_query_fills_periods_without_facts(client):
     refused = client.post("/v1/query", headers=headers, json={**body, "fill_periods": True})
     assert refused.status_code == 400
     assert "both bounds" in refused.text
+
+
+# DEC-113: `POST /v1/query` answers in CSV with `Accept: text/csv`.
+
+CSV = {"X-API-Key": "dev-sul", "Accept": "text/csv"}
+
+
+def _read_csv(text: str) -> list[list[str]]:
+    import csv
+    import io
+
+    assert text.startswith("﻿")
+    return list(csv.reader(io.StringIO(text.removeprefix("﻿"), newline="")))
+
+
+def test_query_as_csv_has_the_json_values_and_evidence(client):
+    body = {
+        "metrics": ["revenue", "order_count"],
+        "dimensions": ["orders.status", "orders.ordered_at__month"],
+        "order_by": ["orders.status", "orders.ordered_at__month"],
+    }
+    as_json = client.post("/v1/query", headers={"X-API-Key": "dev-sul"}, json=body)
+    as_csv = client.post("/v1/query", headers=CSV, json=body)
+    assert as_json.status_code == 200 and as_csv.status_code == 200, as_csv.text
+    assert as_csv.headers["content-type"] == "text/csv; charset=utf-8"
+    assert as_csv.content.startswith(b"\xef\xbb\xbf")  # UTF-8 byte order mark
+    assert as_csv.text.endswith("\r\n")
+
+    answer = as_json.json()
+    parsed = _read_csv(as_csv.text)
+    assert parsed[0] == [c["member"] for c in answer["columns"]]
+    assert len(parsed) - 1 == len(answer["rows"]) > 1
+    for line, row in zip(parsed[1:], answer["rows"], strict=True):
+        for cell, column in zip(line, answer["columns"], strict=True):
+            value = row[column["name"]]
+            if isinstance(value, float):
+                assert float(cell) == value
+            else:
+                assert cell == ("" if value is None else str(value))
+
+    # The evidence: same SQL and result as the JSON answer, its own query id.
+    evidence = answer["evidence"]
+    assert as_csv.headers["x-cosmos-sql-hash"] == evidence["sql"]["hash"]
+    assert as_csv.headers["x-cosmos-result-hash"] == evidence["result"]["hash"]
+    assert as_csv.headers["x-cosmos-query-id"].startswith("q")
+    assert as_csv.headers["x-cosmos-query-id"] != evidence["query_id"]
+    assert "x-cosmos-truncated" not in as_csv.headers
+    assert "x-cosmos-query-id" not in as_json.headers
+
+
+def test_query_csv_keeps_row_filters_and_personal_data_rules(client, signing_key):
+    body = {"metrics": ["customer_count"], "dimensions": ["customers.region"]}
+    bearer = {"Authorization": f"Bearer {token(signing_key, region='West')}"}
+    as_csv = client.post("/v1/query", headers={**bearer, "Accept": "text/csv"}, json=body)
+    assert as_csv.status_code == 200, as_csv.text
+    assert [r[0] for r in _read_csv(as_csv.text)[1:]] == ["West"]
+    # A personal dimension: whatever the JSON answer holds, the CSV holds, and nothing more.
+    body = {
+        "metrics": ["customer_count"],
+        "dimensions": ["customers.tax_id"],
+        "order_by": ["customers.tax_id"],
+        "limit": 5,
+    }
+    as_json = client.post("/v1/query", headers=bearer, json=body)
+    as_csv = client.post("/v1/query", headers={**bearer, "Accept": "text/csv"}, json=body)
+    assert as_csv.status_code == as_json.status_code
+    if as_json.status_code == 200:
+        rows = as_json.json()["rows"]
+        assert [r[0] for r in _read_csv(as_csv.text)[1:]] == [
+            "" if r["customers__tax_id"] is None else str(r["customers__tax_id"]) for r in rows
+        ]
+    else:
+        assert as_csv.json() == as_json.json()
+
+
+@pytest.mark.parametrize(
+    "accept, csv_answer",
+    [
+        (None, False),
+        ("*/*", False),
+        ("application/json", False),
+        ("text/*", False),
+        ("text/csv", True),
+        ("text/csv; charset=utf-8", True),
+        ("text/csv, */*;q=0.8", True),
+        ("application/json, text/csv;q=0.5", False),
+        ("text/csv;q=0", False),
+    ],
+)
+def test_query_json_stays_the_default(client, accept, csv_answer):
+    headers = {"X-API-Key": "dev-sul"} | ({"Accept": accept} if accept else {})
+    response = client.post("/v1/query", headers=headers, json={"metrics": ["order_count"]})
+    assert response.status_code == 200, response.text
+    media = response.headers["content-type"]
+    assert media.startswith("text/csv" if csv_answer else "application/json")
+
+
+def test_query_csv_errors_stay_json(client):
+    unknown = client.post("/v1/query", headers=CSV, json={"metrics": ["nao_existe"]})
+    assert unknown.status_code == 400
+    assert unknown.headers["content-type"] == "application/json"
+    assert unknown.json()["error"] == "QueryError"
+    invalid = client.post("/v1/query", headers=CSV, json={"metrics": []})
+    assert invalid.status_code == 422
+    assert invalid.headers["content-type"] == "application/json"
+    anonymous = client.post(
+        "/v1/query", headers={"Accept": "text/csv"}, json={"metrics": ["revenue"]}
+    )
+    assert anonymous.status_code == 401 and anonymous.json()["error"] == "AuthError"
+    assert "x-cosmos-query-id" not in unknown.headers
+
+
+@pytest.fixture
+def csv_service(graph, duckdb_connector):
+    engine = Engine(graph, ConnectionsFile(data_sources={"local": DataSourceConfig(type="duckdb")}))
+    engine._connectors["local"] = duckdb_connector
+    service = SemanticService(engine)
+    return service, TestClient(create_app(service, None, allow_anonymous=True))
+
+
+def test_query_csv_flags_a_truncated_answer(csv_service, monkeypatch):
+    service, client = csv_service
+    original = service.query
+    monkeypatch.setattr(service, "query", lambda request, user: original(request, user, max_rows=1))
+    body = {"metrics": ["order_count"], "dimensions": ["orders.status"]}
+    as_csv = client.post("/v1/query", headers={"Accept": "text/csv"}, json=body)
+    assert as_csv.status_code == 200, as_csv.text
+    assert as_csv.headers["x-cosmos-truncated"] == "true"
+    assert len(_read_csv(as_csv.text)) == 2  # the header and the one row kept
+    assert client.post("/v1/query", json=body).json()["truncated"] is True
+
+
+def test_query_csv_quotes_and_guards_text_cells(csv_service, monkeypatch):
+    """RFC 4180 quoting and the formula guard of the console download (DEC-94), on the API."""
+    service, client = csv_service
+    texts = [
+        "São Paulo, SP",
+        'say "hi"',
+        "two\nlines",
+        '=HYPERLINK("http://x")',
+        "+1+1",
+        "-1+cmd|' /C calc'!A0",
+        "@SUM(A1)",
+        "\tx",
+        "\rx",
+        "-12.5",
+    ]
+    answer = {
+        "columns": [
+            {"name": "orders__status", "kind": "dimension", "member": "orders.status"},
+            {"name": "revenue", "kind": "metric", "member": "revenue"},
+        ],
+        "rows": [{"orders__status": t, "revenue": -42.5} for t in texts],
+        "row_count": len(texts),
+        "truncated": False,
+        "evidence": {"query_id": "q_1", "sql": {"hash": "s"}, "result": {"hash": "r"}},
+    }
+    monkeypatch.setattr(service, "query", lambda request, user: answer)
+    response = client.post(
+        "/v1/query", headers={"Accept": "text/csv"}, json={"metrics": ["revenue"]}
+    )
+    assert response.status_code == 200, response.text
+    assert '"São Paulo, SP"' in response.text and '"say ""hi"""' in response.text
+    parsed = _read_csv(response.text)
+    assert parsed[0] == ["orders.status", "revenue"]
+    cells = [line[0] for line in parsed[1:]]
+    assert cells[:3] == texts[:3]
+    assert cells[3:-1] == ["'" + t for t in texts[3:-1]]
+    assert cells[-1] == "-12.5"  # a plain number is not a formula
+    assert {line[1] for line in parsed[1:]} == {"-42.5"}
+    assert response.headers["x-cosmos-query-id"] == "q_1"

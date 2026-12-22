@@ -7,11 +7,13 @@
 // dialect, so the console never quotes or escapes it, and checks it like any other request.
 // The same credential, row filters and audit apply as for any API client. Everything shown is
 // rendered as text. An answer downloads as CSV, and its evidence as JSON (DEC-94), built in
-// the browser from the response alone.
+// the browser from the response alone. "Why this number?" (DEC-106) draws that evidence as a
+// chain and links to the comparison with the previous period.
 
 import { Download, FileJson, Play, Plus, SquareTerminal, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { WhyThisNumber } from "@/app/explore/WhyThisNumber";
 import {
   ApiError,
   endpoints,
@@ -77,7 +79,16 @@ type Outcome =
   | { kind: "sql"; preview: SqlPreview }
   | { kind: "error"; message: string };
 
-export function QueryExplorer({ members, initialMetric }: { members: Members; initialMetric?: string }) {
+export function QueryExplorer({
+  members,
+  initialMetric,
+  run,
+}: {
+  members: Members;
+  initialMetric?: string;
+  /** Runs the request another way (View as, DEC-109); the SQL preview is then not offered. */
+  run?: (request: QueryRequest) => Promise<QueryResult>;
+}) {
   const { t } = useI18n();
   const { requireAuth } = useSession();
 
@@ -131,7 +142,7 @@ export function QueryExplorer({ members, initialMetric }: { members: Members; in
     try {
       setOutcome(
         kind === "query"
-          ? { kind: "result", result: await endpoints.query(built.request) }
+          ? { kind: "result", result: await (run ?? endpoints.query)(built.request) }
           : { kind: "sql", preview: await endpoints.sql(built.request) },
       );
     } catch (err) {
@@ -309,10 +320,12 @@ export function QueryExplorer({ members, initialMetric }: { members: Members; in
             />
           </div>
           <div className="ml-auto flex gap-2">
-            <button type="button" className={ghost} disabled={!valid || busy !== null} onClick={() => submit("sql")}>
-              <SquareTerminal className="h-4 w-4" aria-hidden />
-              {busy === "sql" ? t("common.loading") : t("explore.showSql")}
-            </button>
+            {!run && (
+              <button type="button" className={ghost} disabled={!valid || busy !== null} onClick={() => submit("sql")}>
+                <SquareTerminal className="h-4 w-4" aria-hidden />
+                {busy === "sql" ? t("common.loading") : t("explore.showSql")}
+              </button>
+            )}
             <button
               type="button"
               disabled={!valid || busy !== null}
@@ -336,7 +349,9 @@ export function QueryExplorer({ members, initialMetric }: { members: Members; in
         {outcome?.kind === "sql" && (
           <SqlCard sql={outcome.preview.sql} note={`${t("explore.previewOnly")} · ${outcome.preview.dialect}`} />
         )}
-        {outcome?.kind === "result" && <ResultView result={outcome.result} limit={limit} />}
+        {outcome?.kind === "result" && (
+          <ResultView result={outcome.result} limit={limit} timeDimensions={timeDimensions.map((d) => d.name)} />
+        )}
         {!outcome && <Empty>{t("explore.empty")}</Empty>}
       </div>
     </div>
@@ -464,7 +479,15 @@ function cell(value: unknown, number: (v: number, digits?: number) => string): s
   return String(value);
 }
 
-function ResultView({ result, limit }: { result: QueryResult; limit: number }) {
+export function ResultView({
+  result,
+  limit,
+  timeDimensions = [],
+}: {
+  result: QueryResult;
+  limit: number;
+  timeDimensions?: string[];
+}) {
   const { t, number, count, date } = useI18n();
   const e = result.evidence;
   const hashes: [string, string][] = [
@@ -541,6 +564,8 @@ function ResultView({ result, limit }: { result: QueryResult; limit: number }) {
         )}
         {result.row_count >= limit && <p className="mt-3 text-xs text-slate-500">{t("explore.atLimit")}</p>}
       </Card>
+
+      <WhyThisNumber evidence={e} timeDimensions={timeDimensions} />
 
       <Card
         title={t("explore.evidence")}

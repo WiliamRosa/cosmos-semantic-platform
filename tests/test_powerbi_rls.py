@@ -1,8 +1,9 @@
-"""Power BI row-level security imported as row filters (DEC-89).
+"""Power BI row-level security imported as row filters (DEC-89, DEC-118).
 
-Only the exact dynamic pattern `T[c] = USERPRINCIPALNAME()` (or `USERNAME()`) on the role's own
-table, in a model with a single role, is translated; everything else stays a warning. The
-filtered answers are checked against hand-written SQL on every available database."""
+Only the exact dynamic pattern `T[c] = USERPRINCIPALNAME()` (or `USERNAME()`, or `[c] = ...`) on
+the role's own table, in a model with a single role, is translated, onto `T` and every table
+that reaches it through a chain of many-to-one relationships; everything else stays a warning.
+The filtered answers are checked against hand-written SQL on every available database."""
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from typer.testing import CliRunner
 from cosmos_semantic import demo_data
 from cosmos_semantic.cli import app
 from cosmos_semantic.compiler import compile_project
-from cosmos_semantic.errors import PolicyError
+from cosmos_semantic.errors import PolicyError, QueryError
 from cosmos_semantic.interchange import dump_project, import_model
 from cosmos_semantic.planner import Planner, Principal, QueryRequest
 from cosmos_semantic.spec import Project
@@ -140,6 +141,9 @@ def _filters(result) -> dict[str, list[tuple[str, str]]]:
         "Sellers[email] = USERNAME()",
         "Sellers[email] == USERPRINCIPALNAME()",
         "(Sellers[email] = USERPRINCIPALNAME())",
+        # Unqualified: in a role filter, `[c]` is a column of the role's own table.
+        "[email] = USERPRINCIPALNAME()",
+        "USERPRINCIPALNAME() = [email]",
     ],
 )
 def test_user_principal_name_becomes_row_filters(tmp_path, dax):
@@ -148,6 +152,8 @@ def test_user_principal_name_becomes_row_filters(tmp_path, dax):
         "sellers": [("rls_own_sales", "{email} = $user.email")],
         # The facts with a direct many-to-one join to `Sellers` get the filter too.
         "sales": [("rls_own_sales_sellers", "{sellers.email} = $user.email")],
+        # `Lines` reaches `Sellers` through `Sales`: the same filter, the engine adds the joins.
+        "lines": [("rls_own_sales_sellers", "{sellers.email} = $user.email")],
     }
     context = result.project.user_context
     assert list(context) == ["email"]
@@ -158,11 +164,19 @@ def test_user_principal_name_becomes_row_filters(tmp_path, dax):
     # The identity column of the security filter is personal data; the others are not.
     assert sensitivity == {"seller_name": None, "region": None, "email": "personal"}
     joined = "\n".join(result.warnings)
-    assert "imported as row filters on `sellers` and `sales`" in joined
+    assert (
+        "imported as row filters on `sellers` and `sales`, `lines` (lines -> sales -> sellers)"
+        in joined
+    )
     assert "ignoring case" in joined
-    # `Lines` is two relationships away from `Sellers`: reported, not filtered.
-    assert "also restricts `Lines` in Power BI" in joined
+    assert "also restricts" not in joined and "more than one path" not in joined
+    assert "modelPermission" not in joined  # the role states `read`
     assert not [i for i in graph.issues if i.severity == "error"]
+    # The planner reads `sellers` from `lines` through `sales`.
+    sql = Planner(graph, "duckdb").plan(
+        QueryRequest(metrics=["quantity"]), Principal(user={"email": "alice@example.com"})
+    )
+    assert "powerbi_rls_sales" in sql.sql and "powerbi_rls_sellers" in sql.sql
 
 
 def test_a_visible_rls_column_is_marked_personal_too(tmp_path):
@@ -201,6 +215,8 @@ def test_rls_claim_names_the_token_claim(tmp_path):
     [
         ('Sellers[region] = "West"', "a static role"),
         ('[region] = "West"', "a static role"),
+        ("[seller_id] = USERPRINCIPALNAME()", "is not text"),
+        ("[missing] = USERPRINCIPALNAME()", "`Sellers[missing]` was not imported"),
         (
             "Sellers[region] = LOOKUPVALUE(Managers[region], Managers[email], USERPRINCIPALNAME())",
             "LOOKUPVALUE",
@@ -209,7 +225,7 @@ def test_rls_claim_names_the_token_claim(tmp_path):
         ("Sellers[email] = CUSTOMDATA()", "CUSTOMDATA is not translated"),
         ("LOWER(Sellers[email]) = USERPRINCIPALNAME()", "only `Sellers[column] ="),
         ("Sellers[email] = LOWER(USERPRINCIPALNAME())", "only `Sellers[column] ="),
-        ("[email] = USERPRINCIPALNAME()", "only `Sellers[column] ="),
+        ("[email] <> USERPRINCIPALNAME()", "only `Sellers[column] ="),
         ("Sellers[email] <> USERPRINCIPALNAME()", "only `Sellers[column] ="),
         ("Sellers[email] IN {USERPRINCIPALNAME()}", "only `Sellers[column] ="),
         (
@@ -256,6 +272,16 @@ def test_a_role_that_is_not_read_stays_a_warning(tmp_path):
     assert "model permission is `none`" in "\n".join(result.warnings)
 
 
+def test_a_role_without_model_permission_is_read_with_a_warning(tmp_path):
+    role = _role("Own sales", RLS)
+    del role["modelPermission"]
+    result, _ = _imported(_bim(tmp_path, roles=[role]))
+    assert set(_filters(result)) == {"sellers", "sales", "lines"}
+    assert "role `Own sales` has no modelPermission; treated as `read`" in "\n".join(
+        result.warnings
+    )
+
+
 def test_a_role_on_a_table_that_was_not_imported_stays_a_warning(tmp_path):
     role = _role("Own sales", "Managers[email] = USERPRINCIPALNAME()", table="Managers")
     result, _ = _imported(_bim(tmp_path, roles=[role]))
@@ -293,10 +319,232 @@ def test_a_partial_role_imports_the_supported_filters_only(tmp_path):
     role = _role("Own sales", RLS)
     role["tablePermissions"].append({"name": "Sales", "filterExpression": "Sales[amount] > 0"})
     result, _ = _imported(_bim(tmp_path, roles=[role]))
-    assert set(_filters(result)) == {"sellers", "sales"}
+    assert set(_filters(result)) == {"sellers", "sales", "lines"}
     assert "row-level security on `Sales` (Sales[amount] > 0) not imported" in "\n".join(
         result.warnings
     )
+
+
+def _relationship(many: str, many_col: str, one: str, one_col: str, **extra) -> dict:
+    return {
+        "fromTable": many,
+        "fromColumn": many_col,
+        "toTable": one,
+        "toColumn": one_col,
+        **extra,
+    }
+
+
+def _with_tables(path: Path, *tables: dict, relationships: list[dict] = ()) -> Path:
+    model = json.loads(path.read_text(encoding="utf-8"))
+    model["model"]["tables"] += list(tables)
+    model["model"]["relationships"] += list(relationships)
+    path.write_text(json.dumps(model), encoding="utf-8")
+    return path
+
+
+def test_three_hops_are_filtered_through_their_path(tmp_path):
+    # `Shipments` -> `Lines` -> `Sales` -> `Sellers`.
+    path = _with_tables(
+        _bim(tmp_path),
+        _table(
+            "Shipments",
+            "public.powerbi_rls_shipments",
+            [("shipment_id", "int64", True), ("line_id", "int64", True)],
+            {"Shipment Count": "COUNTROWS(Shipments)"},
+        ),
+        relationships=[_relationship("Shipments", "line_id", "Lines", "line_id")],
+    )
+    result, graph = _imported(path)
+    rule = [("rls_own_sales_sellers", "{sellers.email} = $user.email")]
+    assert _filters(result) == {
+        "sellers": [("rls_own_sales", "{email} = $user.email")],
+        "sales": rule,
+        "lines": rule,
+        "shipments": rule,
+    }
+    assert "`shipments` (shipments -> lines -> sales -> sellers)" in "\n".join(result.warnings)
+    sql = Planner(graph, "duckdb").plan(
+        QueryRequest(metrics=["shipment_count"]), Principal(user={"email": "a@example.com"})
+    )
+    for table in ("lines", "sales", "sellers"):
+        assert f"powerbi_rls_{table}" in sql.sql
+
+
+def test_a_many_to_many_path_stays_a_warning(tmp_path):
+    # `Targets` is many-to-many with `Sales`, and `Bonuses` is many-to-one to `Targets`: Power BI
+    # may carry the filter across the many-to-many; Cosmos does not, and says so.
+    path = _with_tables(
+        _bim(tmp_path),
+        _table(
+            "Targets",
+            "public.powerbi_rls_targets",
+            [("target_id", "int64", True), ("seller_id", "int64", True)],
+            {"Target Count": "COUNTROWS(Targets)"},
+        ),
+        _table(
+            "Bonuses",
+            "public.powerbi_rls_bonuses",
+            [("bonus_id", "int64", True), ("target_id", "int64", True)],
+            {"Bonus Count": "COUNTROWS(Bonuses)"},
+        ),
+        relationships=[
+            _relationship(
+                "Targets",
+                "seller_id",
+                "Sales",
+                "seller_id",
+                fromCardinality="many",
+                toCardinality="many",
+            ),
+            _relationship("Bonuses", "target_id", "Targets", "target_id"),
+        ],
+    )
+    result, _ = _imported(path)
+    # Only the many-to-one chain is filtered: not `targets`, nor `bonuses` beyond it.
+    assert set(_filters(result)) == {"sellers", "sales", "lines"}
+    joined = "\n".join(result.warnings)
+    assert "Targets[seller_id] -> Sales[seller_id]: many-to-many relationships are not" in joined
+    assert (
+        "the filter on `Sellers` may also reach another table across relationship "
+        "Targets[seller_id] -> Sales[seller_id] (many-to-many); check it"
+    ) in joined
+    assert "imported as row filters on `sellers` and `sales`, `lines` (" in joined
+
+
+def test_a_second_longer_path_is_filtered_through_the_shortest_with_a_warning(tmp_path):
+    # `Lines` also has its own `seller_id`: two paths to `Sellers`; Power BI keeps one active.
+    path = _bim(
+        tmp_path,
+        relationships=[
+            _relationship("Sales", "seller_id", "Sellers", "seller_id"),
+            _relationship("Lines", "sale_id", "Sales", "sale_id"),
+            _relationship("Lines", "seller_id", "Sellers", "seller_id"),
+        ],
+    )
+    model = json.loads(path.read_text(encoding="utf-8"))
+    model["model"]["tables"][2]["columns"].append(
+        {"name": "seller_id", "dataType": "int64", "sourceColumn": "seller_id", "isHidden": True}
+    )
+    path.write_text(json.dumps(model), encoding="utf-8")
+    result, graph = _imported(path)
+    assert _filters(result)["lines"] == [("rls_own_sales_sellers", "{sellers.email} = $user.email")]
+    joined = "\n".join(result.warnings)
+    assert (
+        "reaches `Lines` through more than one path (lines -> sellers | lines -> sales -> "
+        "sellers); the row filter on `lines` reads `sellers` through the shortest, "
+        "lines -> sellers"
+    ) in joined
+    assert not [i for i in graph.issues if i.severity == "error"]
+
+
+def test_two_paths_of_the_same_length_are_reported_and_fail_closed(tmp_path):
+    # `Lines` reaches `Sellers` through `Sales` and through `Returns`, both two hops.
+    path = _with_tables(
+        _bim(tmp_path),
+        _table(
+            "Returns",
+            "public.powerbi_rls_returns",
+            [("return_id", "int64", True), ("seller_id", "int64", True)],
+        ),
+        relationships=[
+            _relationship("Returns", "seller_id", "Sellers", "seller_id"),
+            _relationship("Lines", "return_id", "Returns", "return_id"),
+        ],
+    )
+    model = json.loads(path.read_text(encoding="utf-8"))
+    model["model"]["tables"][2]["columns"].append(
+        {"name": "return_id", "dataType": "int64", "sourceColumn": "return_id", "isHidden": True}
+    )
+    path.write_text(json.dumps(model), encoding="utf-8")
+    result = import_model("powerbi", path)
+    joined = "\n".join(result.warnings)
+    assert (
+        "reaches `Lines` through more than one path of the same length "
+        "(lines -> returns -> sellers | lines -> sales -> sellers)"
+    ) in joined
+    # The filter is still written; the model does not validate until the ambiguity is fixed,
+    # and a query on `lines` is refused rather than answered unfiltered.
+    assert _filters(result)["lines"] == [("rls_own_sales_sellers", "{sellers.email} = $user.email")]
+    graph = compile_project(result.project, strict=False)
+    assert any("ambiguous join path" in i.message for i in graph.issues if i.severity == "error")
+    with pytest.raises(QueryError, match="ambiguous join path"):
+        Planner(graph, "duckdb").plan(
+            QueryRequest(metrics=["quantity"]), Principal(user={"email": "a@example.com"})
+        )
+
+
+def test_more_paths_than_the_cap_say_the_search_stopped(tmp_path):
+    # `Lines` -> X1..X5 -> Y1..Y5 -> `Sellers`: 25 paths of the same length, over the cap of 20.
+    hub = [f"X{i}" for i in range(1, 6)]
+    mid = [f"Y{i}" for i in range(1, 6)]
+    tables = [
+        _table("Sellers", "public.s", [("seller_id", "int64", True), ("email", "string", True)]),
+        *[
+            _table(y, f"public.{y}", [(f"{y}_id", "int64", True), ("seller_id", "int64", True)])
+            for y in mid
+        ],
+        *[
+            _table(
+                x,
+                f"public.{x}",
+                [(f"{x}_id", "int64", True)] + [(f"{y}_id", "int64", True) for y in mid],
+            )
+            for x in hub
+        ],
+        _table(
+            "Lines",
+            "public.lines",
+            [("line_id", "int64", True)] + [(f"{x}_id", "int64", True) for x in hub],
+            {"Line Count": "COUNTROWS(Lines)"},
+        ),
+    ]
+    relationships = [_relationship(y, "seller_id", "Sellers", "seller_id") for y in mid]
+    relationships += [_relationship(x, f"{y}_id", y, f"{y}_id") for x in hub for y in mid]
+    relationships += [_relationship("Lines", f"{x}_id", x, f"{x}_id") for x in hub]
+    model = {
+        "model": {"tables": tables, "relationships": relationships, "roles": [_role("Own", RLS)]}
+    }
+    path = tmp_path / "m.bim"
+    path.write_text(json.dumps(model), encoding="utf-8")
+    result = import_model("powerbi", path)
+    lines = [w for w in result.warnings if "reaches `Lines`" in w]
+    assert len(lines) == 1
+    assert "more than one path of the same length" in lines[0]
+    assert " | ...: the search stopped at 20 paths; there may be more" in lines[0]
+    # Tables with fewer paths than the cap do not say so; the filter still fails closed.
+    assert not [w for w in result.warnings if "stopped" in w and "reaches `Lines`" not in w]
+    assert _filters(result)["lines"] == [("rls_own_sellers", "{sellers.email} = $user.email")]
+
+
+def test_row_level_security_warnings_come_first(tmp_path):
+    # A measure DAX the importer cannot translate and a bidirectional relationship both warn;
+    # the row-level security warnings are listed before them, the set unchanged.
+    path = _bim(
+        tmp_path,
+        relationships=[
+            _relationship("Sales", "seller_id", "Sellers", "seller_id"),
+            _relationship(
+                "Lines", "sale_id", "Sales", "sale_id", crossFilteringBehavior="bothDirections"
+            ),
+        ],
+    )
+    model = json.loads(path.read_text(encoding="utf-8"))
+    model["model"]["tables"][1]["measures"].append(
+        {"name": "Rank", "expression": "RANKX(ALL(Sellers), [Amount])"}
+    )
+    path.write_text(json.dumps(model), encoding="utf-8")
+    result = import_model("powerbi", path)
+    security = [w for w in result.warnings if w.startswith("role `Own sales`")]
+    assert security and len(security) < len(result.warnings)
+    assert result.warnings[: len(security)] == security
+    done = CliRunner().invoke(
+        app, ["import", "powerbi", str(path), "-o", str(tmp_path / "out.yml")]
+    )
+    assert done.exit_code == 0, done.output
+    printed = [line for line in done.output.splitlines() if line.startswith("warning: ")]
+    assert printed[0].startswith("warning: role `Own sales`")
+    assert len(printed) == len(result.warnings)
 
 
 def test_cli_rls_claim(tmp_path):
@@ -336,7 +584,15 @@ SALES = [
     (14, 4, 20.0),
     (15, None, 5.0),  # no seller: Power BI's blank row, which the role filter removes too
 ]
-LINES = [(100, 10, 1), (101, 11, 2), (102, 12, 3), (103, 13, 4), (104, 15, 5)]
+LINES = [
+    (100, 10, 1),
+    (101, 11, 2),
+    (102, 12, 3),
+    (103, 13, 4),
+    (104, 15, 5),  # a sale without a seller: hidden from everyone, as in Power BI
+    (105, 99, 6),  # no such sale (Power BI's blank row of `Sales`): hidden from everyone
+    (106, None, 7),  # no sale at all: hidden from everyone
+]
 
 
 def _load(connector) -> dict[str, str]:
@@ -426,9 +682,38 @@ def test_filtered_answer_matches_hand_written_sql(source, request, tmp_path):
                 Principal(user={"email": "alice@example.com"}, channel="mcp"),
             )
 
-        # `Lines` is two relationships away: not restricted (reported by the import).
+        # `Lines` is two relationships away (`lines -> sales -> sellers`): each user sees
+        # exactly the lines of their own sellers' sales, as in Power BI.
+        def two_hops(select: str, group: str = "") -> list[tuple]:
+            return _values(
+                connector,
+                f"SELECT {select} FROM {t['lines']} l "
+                f"JOIN {t['sales']} s ON l.sale_id = s.sale_id "
+                f"JOIN {t['sellers']} p ON s.seller_id = p.seller_id "
+                f"WHERE p.email = '{email}' {group}",
+            )
+
+        for email in ("alice@example.com", "bob@example.com", "nobody@example.com"):
+            lines = cosmos(QueryRequest(metrics=["quantity"]), email)
+            assert lines == two_hops("SUM(l.qty)")
+            by_name = cosmos(
+                QueryRequest(metrics=["quantity"], dimensions=["sellers.seller_name"]), email
+            )
+            assert by_name == two_hops("p.seller_name, SUM(l.qty)", "GROUP BY p.seller_name")
+            # Both facts in one request: each restricted through its own path.
+            both = cosmos(
+                QueryRequest(metrics=["amount", "quantity"], dimensions=["sellers.region"]),
+                email,
+            )
+            expected = {
+                region: (amount, None)
+                for region, amount in hand("p.region, SUM(s.amount)", "GROUP BY p.region")
+            }
+            for region, qty in two_hops("p.region, SUM(l.qty)", "GROUP BY p.region"):
+                expected[region] = (expected.get(region, (None,))[0], qty)
+            assert both == sorted(((r, a, q) for r, (a, q) in expected.items()), key=str)
         lines = cosmos(QueryRequest(metrics=["quantity"]), "alice@example.com")
-        assert lines == _values(connector, f"SELECT SUM(qty) FROM {t['lines']}")
+        assert lines == ([(7.0,)] if ignores_case else [(3.0,)])
 
         # A caller without the claim is denied, not shown every row.
         with pytest.raises(PolicyError, match="email"):
