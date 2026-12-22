@@ -31,4 +31,10 @@ class NotFoundError(QueryError):
 
 
 class RateLimitError(CosmosError):
-    """Asked again too soon, such as a reconciliation case run within its interval (HTTP 429)."""
+    """Asked again too soon, such as a reconciliation case run within its interval or a caller
+    over the query rate limit (HTTP 429). ``retry_after`` is the number of whole seconds to
+    wait, sent as the ``Retry-After`` header, when it is known."""
+
+    def __init__(self, message: str, *, retry_after: int | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
