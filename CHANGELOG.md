@@ -9,6 +9,15 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- The console's Fresh trust badge reads freshness from the latest `cosmos check` (DEC-116).
+  It reads the freshness each check with a data source records in the runs log (DEC-90, see
+  `docs/ci.md`), so the catalog still runs no data query. Per declared model, on today's date in
+  the project's time zone: yes when the data recorded is within `max_age` today, no when it was
+  stale at the check, needs attention when the check failed or the model changed since, and
+  unknown with no record, with a record older than `max_age`, or with data that has aged past
+  `max_age` since the check. A model skipped because its row filters need a user attribute says
+  so. The badge is the worst of the declared models. Before, it was always unknown. Reasons in
+  English and Portuguese. See `docs/console.md`.
 - CSV and Parquet files queried with no database (DEC-161): a `duckdb` data source in `connections.yml` can list `files`, such as `files: {public.orders: data/orders.parquet, customers: data/customers.csv}`. On connect, Cosmos creates a view per file named as the table the model reads (in an in-memory database without `path`; temporary views on a database file, which is not changed), so queries, evidence and row filters work as on any other source. Paths resolve against the connections file's folder and must stay inside it after `..` and symlinks are resolved; URLs (`https://`, `s3://`, any `scheme://`) and glob characters (in the path as written or in the resolved path) are refused, and only `.csv`, `.csv.gz` and `.parquet` are read. The connection can read the listed files only: DuckDB's external access is off, with those files as the only allowed paths, the setting is locked, no extension is installed or loaded automatically, and DuckDB spills to a private temporary folder. A file that cannot be read or a value that does not convert is reported by table name only, never with the file's rows or path, and path errors never show the value of an environment variable. Whoever can write to the connections file's folder is trusted: files are checked on connect and read at query time. CSV types are detected from every row (`sample_size=-1`, so each CSV is read in full on connect), so a decimal after the first 20,480 rows is not rounded; CSV decimals are `DOUBLE` and ambiguous dates are read day-first, so Parquet is recommended for exact amounts. A view re-reads its file on every query: evidence and replay reflect the file's current content. `files` on another source type is refused. `cosmos validate --connections` reports a missing file, a path outside the folder, a URL or a glob.
 
 ### Fixed
