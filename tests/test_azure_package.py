@@ -219,6 +219,10 @@ def passwordbox_problems(element: dict) -> list[str]:
     if not isinstance(constraints, dict) or not constraints.get("regex"):
         return [f"{name}: a PasswordBox needs constraints.regex with a minimum length"]
     problems = [f"{name}: {p}" for p in regex_problems(constraints["regex"])]
+    # arm-ttk CreateUIDefinition_Credential Confirmation Should Not Be Hidden, enforced by
+    # Marketplace certification (it failed package 1.2.0 on 2026-12-22).
+    if (element.get("options") or {}).get("hideConfirmation"):
+        problems.append(f"{name}: options.hideConfirmation must not be true")
     if not str(constraints.get("validationMessage", "")).strip():
         problems.append(f"{name}: constraints.validationMessage is missing or empty")
     length = _LENGTH.search(constraints["regex"])
@@ -440,8 +444,20 @@ def test_outputs_carry_every_field_of_every_database():
 def test_data_sources_parameter_is_secure_and_optional():
     bicep = MAIN_BICEP.read_text(encoding="utf-8")
     assert "dataSources" in bicep_secure_parameters(bicep)
-    # arm-ttk: a secure parameter has no default but an empty one.
-    assert "param dataSources object = {}" in bicep
+    # Nullable, with no default at all: arm-ttk (Allowed Values Should Actually Be Allowed)
+    # compares a parameter's default with the allowed values of the wizard controls that feed
+    # it, so `= {}` failed certification of package 1.2.0 against databaseCount (2026-12-22).
+    assert "param dataSources object?" in bicep
+    assert not bicep_parameters(bicep)["dataSources"]
+
+
+def test_parameters_fed_by_object_outputs_have_no_default():
+    """An object output mixes dropdowns of several kinds; its parameter must have no default."""
+    ui = load_ui_definition()
+    params = bicep_parameters(MAIN_BICEP.read_text(encoding="utf-8"))
+    for name, value in ui["parameters"]["outputs"].items():
+        if isinstance(value, dict):
+            assert not params[name], f"{name} must have no default value"
 
 
 def test_database_secrets_reach_the_container_only_through_key_vault():

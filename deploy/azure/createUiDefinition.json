@@ -317,7 +317,7 @@
                   "validationMessage": "12 to 4096 characters, on one line."
                 },
                 "options": {
-                  "hideConfirmation": true
+                  "hideConfirmation": false
                 },
                 "visible": "[or(not(or(equals(steps('dataSource').database1.type, 'postgres'), equals(steps('dataSource').database1.type, 'sqlserver'), equals(steps('dataSource').database1.type, 'mysql'), equals(steps('dataSource').database1.type, 'oracle'))), equals(steps('dataSource').database1.mode, 'connectionString'))]"
               },
@@ -352,7 +352,7 @@
                   "validationMessage": "Must be empty, or 12 to 512 characters."
                 },
                 "options": {
-                  "hideConfirmation": true
+                  "hideConfirmation": false
                 },
                 "visible": "[or(not(or(equals(steps('dataSource').database1.type, 'postgres'), equals(steps('dataSource').database1.type, 'sqlserver'), equals(steps('dataSource').database1.type, 'mysql'), equals(steps('dataSource').database1.type, 'oracle'))), equals(steps('dataSource').database1.mode, 'connectionString'))]"
               }
@@ -562,7 +562,7 @@
                   "validationMessage": "12 to 4096 characters, on one line."
                 },
                 "options": {
-                  "hideConfirmation": true
+                  "hideConfirmation": false
                 },
                 "visible": "[or(not(or(equals(steps('dataSource').database2.type, 'postgres'), equals(steps('dataSource').database2.type, 'sqlserver'), equals(steps('dataSource').database2.type, 'mysql'), equals(steps('dataSource').database2.type, 'oracle'))), equals(steps('dataSource').database2.mode, 'connectionString'))]"
               },
@@ -597,7 +597,7 @@
                   "validationMessage": "Must be empty, or 12 to 512 characters."
                 },
                 "options": {
-                  "hideConfirmation": true
+                  "hideConfirmation": false
                 },
                 "visible": "[or(not(or(equals(steps('dataSource').database2.type, 'postgres'), equals(steps('dataSource').database2.type, 'sqlserver'), equals(steps('dataSource').database2.type, 'mysql'), equals(steps('dataSource').database2.type, 'oracle'))), equals(steps('dataSource').database2.mode, 'connectionString'))]"
               }
@@ -811,7 +811,7 @@
                   "validationMessage": "12 to 4096 characters, on one line."
                 },
                 "options": {
-                  "hideConfirmation": true
+                  "hideConfirmation": false
                 },
                 "visible": "[or(not(or(equals(steps('dataSource').database3.type, 'postgres'), equals(steps('dataSource').database3.type, 'sqlserver'), equals(steps('dataSource').database3.type, 'mysql'), equals(steps('dataSource').database3.type, 'oracle'))), equals(steps('dataSource').database3.mode, 'connectionString'))]"
               },
@@ -846,7 +846,7 @@
                   "validationMessage": "Must be empty, or 12 to 512 characters."
                 },
                 "options": {
-                  "hideConfirmation": true
+                  "hideConfirmation": false
                 },
                 "visible": "[or(not(or(equals(steps('dataSource').database3.type, 'postgres'), equals(steps('dataSource').database3.type, 'sqlserver'), equals(steps('dataSource').database3.type, 'mysql'), equals(steps('dataSource').database3.type, 'oracle'))), equals(steps('dataSource').database3.mode, 'connectionString'))]"
               }
@@ -1064,7 +1064,7 @@
                   "validationMessage": "12 to 4096 characters, on one line."
                 },
                 "options": {
-                  "hideConfirmation": true
+                  "hideConfirmation": false
                 },
                 "visible": "[or(not(or(equals(steps('dataSource').database4.type, 'postgres'), equals(steps('dataSource').database4.type, 'sqlserver'), equals(steps('dataSource').database4.type, 'mysql'), equals(steps('dataSource').database4.type, 'oracle'))), equals(steps('dataSource').database4.mode, 'connectionString'))]"
               },
@@ -1099,7 +1099,7 @@
                   "validationMessage": "Must be empty, or 12 to 512 characters."
                 },
                 "options": {
-                  "hideConfirmation": true
+                  "hideConfirmation": false
                 },
                 "visible": "[or(not(or(equals(steps('dataSource').database4.type, 'postgres'), equals(steps('dataSource').database4.type, 'sqlserver'), equals(steps('dataSource').database4.type, 'mysql'), equals(steps('dataSource').database4.type, 'oracle'))), equals(steps('dataSource').database4.mode, 'connectionString'))]"
               }
@@ -1321,7 +1321,7 @@
                   "validationMessage": "12 to 4096 characters, on one line."
                 },
                 "options": {
-                  "hideConfirmation": true
+                  "hideConfirmation": false
                 },
                 "visible": "[or(not(or(equals(steps('dataSource').database5.type, 'postgres'), equals(steps('dataSource').database5.type, 'sqlserver'), equals(steps('dataSource').database5.type, 'mysql'), equals(steps('dataSource').database5.type, 'oracle'))), equals(steps('dataSource').database5.mode, 'connectionString'))]"
               },
@@ -1356,7 +1356,7 @@
                   "validationMessage": "Must be empty, or 12 to 512 characters."
                 },
                 "options": {
-                  "hideConfirmation": true
+                  "hideConfirmation": false
                 },
                 "visible": "[or(not(or(equals(steps('dataSource').database5.type, 'postgres'), equals(steps('dataSource').database5.type, 'sqlserver'), equals(steps('dataSource').database5.type, 'mysql'), equals(steps('dataSource').database5.type, 'oracle'))), equals(steps('dataSource').database5.mode, 'connectionString'))]"
               }
