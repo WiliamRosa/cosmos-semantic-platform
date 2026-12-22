@@ -256,3 +256,251 @@ def test_demo_data_tpch_loads_and_answers(tmp_path, monkeypatch):
             assert outcome.status == "pass", f"{case.id}: {outcome.detail}"
     finally:
         connector.close()
+
+
+# DEC-140: `cosmos serve --demo ecommerce|tpch`, a working console in one command.
+
+
+@pytest.fixture
+def served(monkeypatch, tmp_path):
+    """Runs in an empty folder with no identity settings and uvicorn replaced by a recorder, so
+    `cosmos serve` returns instead of serving; yields the list of uvicorn.run keyword calls."""
+    import uvicorn
+
+    for name in (
+        "COSMOS_OIDC_ISSUER",
+        "COSMOS_OIDC_AUDIENCE",
+        "COSMOS_OIDC_CONSOLE_CLIENT_ID",
+        "COSMOS_DEV_API_KEYS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    # `serve --demo` points COSMOS_DUCKDB_PATH at the demo's file; restore it after the test.
+    monkeypatch.setenv("COSMOS_DUCKDB_PATH", str(tmp_path / "elsewhere.duckdb"))
+    monkeypatch.chdir(tmp_path)
+    calls = _Calls()
+
+    def run(app, **kw):
+        calls.append(kw)
+        calls.apps.append(app)
+
+    monkeypatch.setattr(uvicorn, "run", run)
+    return calls
+
+
+class _Calls(list):
+    """The keyword arguments of each uvicorn.run call; `apps` holds the apps it was given."""
+
+    def __init__(self):
+        super().__init__()
+        self.apps = []
+
+
+def _snapshot(folder):
+    return {p: p.stat().st_mtime_ns for p in sorted(folder.rglob("*"))}
+
+
+def test_serve_demo_creates_the_folder_and_serves_on_loopback(served, tmp_path):
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 0, result.output
+    folder = tmp_path / "cosmos-demo"
+    assert (folder / "semantic").is_dir() and (folder / "connections.yml").is_file()
+    data = folder / "data" / "ecommerce.duckdb"
+    assert data.is_file()
+    assert not (tmp_path / "elsewhere.duckdb").exists()
+    with duckdb.connect(str(data), read_only=True) as con:
+        assert con.execute("SELECT count(*) FROM public.customers").fetchone()[0] == 2_000
+    assert served == [{"host": "127.0.0.1", "port": 8080}]
+    assert "http://127.0.0.1:8080/console" in result.output
+    assert "development mode: calls without credentials are accepted" in result.output
+
+
+def test_serve_demo_reuses_an_existing_demo_and_writes_nothing(served, tmp_path):
+    runner = CliRunner()
+    assert runner.invoke(app, ["serve", "--demo", "ecommerce"]).exit_code == 0
+    folder = tmp_path / "cosmos-demo"
+    before = _snapshot(folder)
+    result = runner.invoke(app, ["serve", "--demo", "ecommerce", "--port", "9000"])
+    assert result.exit_code == 0, result.output
+    assert "reusing the ecommerce demo" in result.output and "created" not in result.output
+    assert _snapshot(folder) == before
+    assert served[-1] == {"host": "127.0.0.1", "port": 9000}
+
+
+def test_serve_demo_tpch_loads_through_demo_data(served, tmp_path, monkeypatch):
+    loads = []
+
+    def fake_load(connector, scale_factor=demos.DEFAULT_SCALE_FACTOR, *, force=False):
+        loads.append((connector.config.path, scale_factor, force))
+        connector.run_script("CREATE TABLE region AS SELECT 0 AS r_regionkey")
+        return {"region": 1}
+
+    monkeypatch.setattr(demos, "load_tpch", fake_load)
+    result = CliRunner().invoke(app, ["serve", "--demo", "tpch"])
+    assert result.exit_code == 0, result.output
+    data = tmp_path / "cosmos-demo" / "data" / "tpch.duckdb"
+    assert loads == [(str(data.resolve()), 0.01, False)] and data.is_file()
+    assert (tmp_path / "cosmos-demo" / "semantic" / "tpch.yml").is_file()
+    assert served == [{"host": "127.0.0.1", "port": 8080}]
+
+
+def test_serve_demo_finishes_a_demo_whose_data_load_failed(served, tmp_path):
+    # An earlier run wrote the project and stopped before the data (TPC-H offline, say).
+    write_starter(tmp_path / "cosmos-demo")
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "cosmos-demo" / "data" / "ecommerce.duckdb").is_file()
+
+
+def test_serve_demo_refuses_a_folder_that_is_not_a_demo(served, tmp_path):
+    folder = tmp_path / "cosmos-demo"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("mine", encoding="utf-8")
+    before = _snapshot(folder)
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 1
+    assert "is not a Cosmos ecommerce demo project" in result.output
+    assert _snapshot(folder) == before and served == []
+
+
+def test_serve_demo_refuses_the_other_demo_folder(served, tmp_path):
+    write_starter(tmp_path / "cosmos-demo", demo="tpch")
+    before = _snapshot(tmp_path / "cosmos-demo")
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 1 and "holds the tpch demo" in result.output
+    assert _snapshot(tmp_path / "cosmos-demo") == before and served == []
+
+
+def test_serve_demo_uses_an_empty_existing_folder(served, tmp_path):
+    (tmp_path / "cosmos-demo").mkdir()
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "cosmos-demo" / "connections.yml").is_file()
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.10", "localhost"])
+def test_serve_demo_never_binds_beyond_loopback(served, tmp_path, host):
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce", "--host", host])
+    assert result.exit_code == 1
+    assert "listens on 127.0.0.1 only" in result.output
+    assert served == [] and not (tmp_path / "cosmos-demo").exists()
+
+
+def test_serve_demo_refuses_an_unknown_demo(served, tmp_path):
+    result = CliRunner().invoke(app, ["serve", "--demo", "saas"])
+    assert result.exit_code == 1 and "unknown demo `saas`" in result.output
+    assert served == [] and not (tmp_path / "cosmos-demo").exists()
+
+
+def test_serve_without_demo_is_unchanged(served, tmp_path):
+    # No project, no demo folder: `serve` fails on the missing model as before.
+    result = CliRunner().invoke(app, ["serve", "--allow-anonymous", "--host", "0.0.0.0"])
+    assert result.exit_code != 0 and served == []
+    assert not (tmp_path / "cosmos-demo").exists()
+    write_starter(tmp_path)
+    result = CliRunner().invoke(app, ["serve", "--allow-anonymous", "--host", "0.0.0.0"])
+    assert result.exit_code == 0, result.output
+    assert served == [{"host": "0.0.0.0", "port": 8080}]
+    assert not (tmp_path / "cosmos-demo").exists()
+
+
+def _get(app, host, path="/v1/members"):
+    from fastapi.testclient import TestClient
+
+    # No lifespan (`with`): the MCP session manager may start only once per app.
+    return TestClient(app).get(path, headers={"host": host})
+
+
+def test_serve_demo_answers_loopback_host_names_only(served):
+    # DNS rebinding: a page on evil.example whose name resolves to 127.0.0.1 sends its own Host.
+    assert CliRunner().invoke(app, ["serve", "--demo", "ecommerce"]).exit_code == 0
+    api = served.apps[0]
+    for host in ("127.0.0.1:8080", "localhost:8080", "127.0.0.1", "localhost"):
+        assert _get(api, host).status_code == 200, host
+    for host in ("evil.example", "evil.example:8080", "127.0.0.1.evil.example", "0.0.0.0:8080"):
+        assert _get(api, host).status_code == 400, host
+        assert _get(api, host, "/console").status_code == 400, host
+
+
+def test_anonymous_loopback_serve_checks_the_host_too(served, tmp_path):
+    write_starter(tmp_path)
+    runner = CliRunner()
+    assert runner.invoke(app, ["serve", "--allow-anonymous"]).exit_code == 0
+    assert _get(served.apps[-1], "localhost:8080").status_code == 200
+    assert _get(served.apps[-1], "evil.example").status_code == 400
+    assert runner.invoke(app, ["serve", "--allow-anonymous", "--host", "localhost"]).exit_code == 0
+    assert served[-1]["host"] == "localhost"
+    assert _get(served.apps[-1], "localhost:8080").status_code == 200
+    assert _get(served.apps[-1], "evil.example").status_code == 400
+    # Bound elsewhere on purpose, the server keeps answering any Host, as before.
+    assert runner.invoke(app, ["serve", "--allow-anonymous", "--host", "0.0.0.0"]).exit_code == 0
+    assert _get(served.apps[-1], "evil.example").status_code == 200
+
+
+def test_serve_demo_refuses_an_edited_connections_file(served, tmp_path):
+    folder = tmp_path / "cosmos-demo"
+    write_starter(folder)
+    elsewhere = tmp_path / "mine.duckdb"
+    text = (folder / "connections.yml").read_text(encoding="utf-8")
+    (folder / "connections.yml").write_text(
+        text.replace("${COSMOS_DUCKDB_PATH:-data/ecommerce.duckdb}", str(elsewhere)),
+        encoding="utf-8",
+    )
+    before = _snapshot(folder)
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 1
+    assert "is not the one `cosmos init --demo ecommerce` generates" in result.output
+    assert _snapshot(folder) == before and served == [] and not elsewhere.exists()
+
+
+@pytest.mark.parametrize(
+    "link", ["cosmos-demo", "cosmos-demo/data", "cosmos-demo/data/ecommerce.duckdb"]
+)
+def test_serve_demo_refuses_symbolic_links(served, tmp_path, link):
+    target = tmp_path / "target"
+    target.mkdir()
+    if link != "cosmos-demo":
+        write_starter(tmp_path / "cosmos-demo")
+        (tmp_path / "cosmos-demo" / "data").mkdir(exist_ok=True)
+        if link.endswith(".duckdb"):
+            target = target / "real.duckdb"
+            target.write_bytes(b"")
+        else:
+            (tmp_path / "cosmos-demo" / "data").rmdir()
+    try:
+        (tmp_path / link).symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 1 and "is a symbolic link" in result.output
+    assert served == [] and list(tmp_path.joinpath("target").iterdir()) in ([], [target])
+    assert not target.is_file() or target.stat().st_size == 0
+
+
+def test_serve_demo_refuses_a_dangling_symbolic_link(served, tmp_path):
+    try:
+        (tmp_path / "cosmos-demo").symlink_to(tmp_path / "gone", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 1 and "is a symbolic link" in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert not (tmp_path / "gone").exists() and served == []
+
+
+@pytest.mark.parametrize("option", [["--model", "semantic"], ["-c", "connections.yml"]])
+def test_serve_demo_takes_no_model_or_connections(served, tmp_path, option):
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce", *option])
+    assert result.exit_code == 1 and "takes no" in result.output
+    assert served == [] and not (tmp_path / "cosmos-demo").exists()
+
+
+def test_serve_demo_warns_when_identity_is_configured(served, tmp_path, monkeypatch):
+    keys = tmp_path / "keys.yml"
+    keys.write_text("keys: {k1: {subject: a@example.com, user: {region: Midwest}}}\n")
+    monkeypatch.setenv("COSMOS_DEV_API_KEYS", str(keys))
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 0, result.output
+    assert "warning: COSMOS_DEV_API_KEYS set: --demo requires credentials" in result.output
+    assert "calls without credentials are accepted" not in result.output
+    # Fails closed: with identity configured, a call without credentials is refused.
+    assert _get(served.apps[0], "127.0.0.1:8080").status_code == 401
