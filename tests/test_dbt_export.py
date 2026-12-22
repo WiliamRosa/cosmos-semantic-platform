@@ -156,7 +156,10 @@ def test_dbt_export_predicate_rules_same_numbers(graph, tmp_path, source, reques
     original's numbers, by a dimension too, as of today and of a date after the rule's current
     version took effect; before it, only with `rules_as_of` at the current version."""
     connector = request.getfixturevalue(source)
-    original = compile_project(_project(graph.project))
+    # The export drops the model's time zone, with a warning (MetricFlow and Cube have none), so
+    # the copy reads "today" in UTC (Planner.now). Compare it with the original without one either:
+    # with it, the two disagree every day between midnight UTC and midnight in that zone.
+    original = compile_project(_project(graph.project).model_copy(update={"timezone": None}))
     _, back = _round_trip(original.project, tmp_path)
     other = compile_project(back.project)
     before = CHANGE - dt.timedelta(days=10)
@@ -185,7 +188,8 @@ def test_dbt_export_predicate_rules_hand_written_sql(graph, tmp_path, duckdb_con
     """The re-imported metrics against hand-written SQL on DuckDB."""
     _, back = _round_trip(_project(graph.project), tmp_path)
     other = compile_project(back.project)
-    today = dt.date.today()
+    # The copy has no time zone, so the engine's "today" is the UTC date (Planner.now).
+    today = dt.datetime.now(dt.UTC).date()
     sql = (
         f"SELECT o.status, SUM(CASE WHEN c.last_order_at >= DATE '{today}' - INTERVAL 90 DAY "
         "AND o.status = 'completed' THEN o.amount END) AS v FROM public.orders o "

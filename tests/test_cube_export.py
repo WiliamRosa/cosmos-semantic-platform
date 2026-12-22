@@ -298,7 +298,12 @@ def test_cube_export_predicate_rules_same_numbers(graph, tmp_path, source, reque
     export does not carry, unless `rules_as_of` asks for the current one. The rule read back
     from the segment gives the original's numbers as a filter and as a grouping."""
     connector = request.getfixturevalue(source)
-    original = compile_project(with_rule_metrics(graph.project))
+    # The export drops the model's time zone, with a warning (MetricFlow and Cube have none), so
+    # the copy reads "today" in UTC (Planner.now). Compare it with the original without one either:
+    # with it, the two disagree every day between midnight UTC and midnight in that zone.
+    original = compile_project(
+        with_rule_metrics(graph.project).model_copy(update={"timezone": None})
+    )
     _, back = _round_trip(original.project, tmp_path)
     other = compile_project(back.project)
     today = dt.date.today()
@@ -336,7 +341,8 @@ def test_cube_export_predicate_rules_hand_written_sql(graph, tmp_path, duckdb_co
     """The re-imported metrics against hand-written SQL on DuckDB."""
     _, back = _round_trip(with_rule_metrics(graph.project), tmp_path)
     other = compile_project(back.project)
-    today = dt.date.today()
+    # The copy has no time zone, so the engine's "today" is the UTC date (Planner.now).
+    today = dt.datetime.now(dt.UTC).date()
     want = duckdb_connector.execute(
         "SELECT COUNT(DISTINCT customer_id) AS n FROM public.customers "
         f"WHERE last_order_at >= DATE '{today}' - INTERVAL 90 DAY"
