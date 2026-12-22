@@ -18,6 +18,17 @@ format or the API; such changes are listed under **Changed**.
   `max_age` since the check. A model skipped because its row filters need a user attribute says
   so. The badge is the worst of the declared models. Before, it was always unknown. Reasons in
   English and Portuguese. See `docs/console.md`.
+- A per-caller rate limit on queries over REST and MCP (DEC-158). With
+  `COSMOS_QUERY_RATE_LIMIT` set (`60/minute`; also `/second` and `/hour`; off by default),
+  `cosmos serve` keeps a token bucket per caller (the subject of an API key or OIDC token, shared
+  by REST and MCP, or the anonymous caller). Over the limit, `POST /v1/query`, the dimension
+  values routes, `POST /v1/explain-change` and `POST /v1/replay/{query_id}` answer 429 with a
+  `Retry-After` header, and the MCP tools `query`, `dimension_values`, `explain_change` and
+  `replay` answer a `RateLimitError` with `retry_after_seconds`; every refusal is written to the
+  audit log. Showing SQL and `cosmos replay` on the command line are not limited;
+  reconciliation is bounded by `COSMOS_RECONCILE_MIN_INTERVAL`, not by this limit. An invalid
+  value stops the server at startup. The 429 of `COSMOS_RECONCILE_MIN_INTERVAL` now
+  carries `Retry-After` too. See [the architecture](docs/architecture.md#security).
 
 ### Fixed
 

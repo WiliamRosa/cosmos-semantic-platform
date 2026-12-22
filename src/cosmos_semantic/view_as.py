@@ -91,6 +91,9 @@ def viewer_service(service: SemanticService) -> SemanticService:
         runs_path=service.health.runs_path,
     )
     shadow._lock = service._lock
+    # View as answers count against the viewer's own query rate limit, taken by the console
+    # before it asks the shadow (DEC-158), never against the user viewed as.
+    shadow.query_limiter = None
     shadow.signer = service.signer
     # The answers name the served model, not its shadow copy; `view_as.shadow_model_hash`
     # names the copy.

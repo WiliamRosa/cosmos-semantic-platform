@@ -200,6 +200,9 @@ def create_app(
     async def _cosmos_error(_request: Request, exc: CosmosError) -> JSONResponse:
         status = next((code for cls, code in _STATUS.items() if isinstance(exc, cls)), 500)
         headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+        if isinstance(exc, RateLimitError) and exc.retry_after is not None:
+            # DEC-158: when to ask again, in whole seconds (RFC 9110).
+            headers = {"Retry-After": str(exc.retry_after)}
         return JSONResponse(
             {"error": type(exc).__name__, "detail": str(exc)}, status_code=status, headers=headers
         )
