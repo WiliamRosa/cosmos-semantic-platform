@@ -256,3 +256,134 @@ def test_demo_data_tpch_loads_and_answers(tmp_path, monkeypatch):
             assert outcome.status == "pass", f"{case.id}: {outcome.detail}"
     finally:
         connector.close()
+
+
+# DEC-140: `cosmos serve --demo ecommerce|tpch`, a working console in one command.
+
+
+@pytest.fixture
+def served(monkeypatch, tmp_path):
+    """Runs in an empty folder with no identity settings and uvicorn replaced by a recorder, so
+    `cosmos serve` returns instead of serving; yields the list of uvicorn.run keyword calls."""
+    import uvicorn
+
+    for name in (
+        "COSMOS_OIDC_ISSUER",
+        "COSMOS_OIDC_AUDIENCE",
+        "COSMOS_OIDC_CONSOLE_CLIENT_ID",
+        "COSMOS_DEV_API_KEYS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    # `serve --demo` points COSMOS_DUCKDB_PATH at the demo's file; restore it after the test.
+    monkeypatch.setenv("COSMOS_DUCKDB_PATH", str(tmp_path / "elsewhere.duckdb"))
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append(kw))
+    return calls
+
+
+def _snapshot(folder):
+    return {p: p.stat().st_mtime_ns for p in sorted(folder.rglob("*"))}
+
+
+def test_serve_demo_creates_the_folder_and_serves_on_loopback(served, tmp_path):
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 0, result.output
+    folder = tmp_path / "cosmos-demo"
+    assert (folder / "semantic").is_dir() and (folder / "connections.yml").is_file()
+    data = folder / "data" / "ecommerce.duckdb"
+    assert data.is_file()
+    assert not (tmp_path / "elsewhere.duckdb").exists()
+    with duckdb.connect(str(data), read_only=True) as con:
+        assert con.execute("SELECT count(*) FROM public.customers").fetchone()[0] == 2_000
+    assert served == [{"host": "127.0.0.1", "port": 8080}]
+    assert "http://127.0.0.1:8080/console" in result.output
+
+
+def test_serve_demo_reuses_an_existing_demo_and_writes_nothing(served, tmp_path):
+    runner = CliRunner()
+    assert runner.invoke(app, ["serve", "--demo", "ecommerce"]).exit_code == 0
+    folder = tmp_path / "cosmos-demo"
+    before = _snapshot(folder)
+    result = runner.invoke(app, ["serve", "--demo", "ecommerce", "--port", "9000"])
+    assert result.exit_code == 0, result.output
+    assert "reusing the ecommerce demo" in result.output and "created" not in result.output
+    assert _snapshot(folder) == before
+    assert served[-1] == {"host": "127.0.0.1", "port": 9000}
+
+
+def test_serve_demo_tpch_loads_through_demo_data(served, tmp_path, monkeypatch):
+    loads = []
+
+    def fake_load(connector, scale_factor=demos.DEFAULT_SCALE_FACTOR, *, force=False):
+        loads.append((connector.config.path, scale_factor, force))
+        connector.run_script("CREATE TABLE region AS SELECT 0 AS r_regionkey")
+        return {"region": 1}
+
+    monkeypatch.setattr(demos, "load_tpch", fake_load)
+    result = CliRunner().invoke(app, ["serve", "--demo", "tpch"])
+    assert result.exit_code == 0, result.output
+    data = tmp_path / "cosmos-demo" / "data" / "tpch.duckdb"
+    assert loads == [(str(data.resolve()), 0.01, False)] and data.is_file()
+    assert (tmp_path / "cosmos-demo" / "semantic" / "tpch.yml").is_file()
+    assert served == [{"host": "127.0.0.1", "port": 8080}]
+
+
+def test_serve_demo_finishes_a_demo_whose_data_load_failed(served, tmp_path):
+    # An earlier run wrote the project and stopped before the data (TPC-H offline, say).
+    write_starter(tmp_path / "cosmos-demo")
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "cosmos-demo" / "data" / "ecommerce.duckdb").is_file()
+
+
+def test_serve_demo_refuses_a_folder_that_is_not_a_demo(served, tmp_path):
+    folder = tmp_path / "cosmos-demo"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("mine", encoding="utf-8")
+    before = _snapshot(folder)
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 1
+    assert "is not a Cosmos ecommerce demo project" in result.output
+    assert _snapshot(folder) == before and served == []
+
+
+def test_serve_demo_refuses_the_other_demo_folder(served, tmp_path):
+    write_starter(tmp_path / "cosmos-demo", demo="tpch")
+    before = _snapshot(tmp_path / "cosmos-demo")
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 1 and "holds the tpch demo" in result.output
+    assert _snapshot(tmp_path / "cosmos-demo") == before and served == []
+
+
+def test_serve_demo_uses_an_empty_existing_folder(served, tmp_path):
+    (tmp_path / "cosmos-demo").mkdir()
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "cosmos-demo" / "connections.yml").is_file()
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.10", "localhost"])
+def test_serve_demo_never_binds_beyond_loopback(served, tmp_path, host):
+    result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce", "--host", host])
+    assert result.exit_code == 1
+    assert "listens on 127.0.0.1 only" in result.output
+    assert served == [] and not (tmp_path / "cosmos-demo").exists()
+
+
+def test_serve_demo_refuses_an_unknown_demo(served, tmp_path):
+    result = CliRunner().invoke(app, ["serve", "--demo", "saas"])
+    assert result.exit_code == 1 and "unknown demo `saas`" in result.output
+    assert served == [] and not (tmp_path / "cosmos-demo").exists()
+
+
+def test_serve_without_demo_is_unchanged(served, tmp_path):
+    # No project, no demo folder: `serve` fails on the missing model as before.
+    result = CliRunner().invoke(app, ["serve", "--allow-anonymous", "--host", "0.0.0.0"])
+    assert result.exit_code != 0 and served == []
+    assert not (tmp_path / "cosmos-demo").exists()
+    write_starter(tmp_path)
+    result = CliRunner().invoke(app, ["serve", "--allow-anonymous", "--host", "0.0.0.0"])
+    assert result.exit_code == 0, result.output
+    assert served == [{"host": "0.0.0.0", "port": 8080}]
+    assert not (tmp_path / "cosmos-demo").exists()

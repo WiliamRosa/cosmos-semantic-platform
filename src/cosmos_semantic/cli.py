@@ -129,14 +129,7 @@ def init(
 ) -> None:
     """Creates a starter project with an example model (e-commerce or TPC-H) and a local DuckDB
     source."""
-    from cosmos_semantic.starter import write_starter
-
-    try:
-        written = write_starter(directory, force=force, demo=demo)
-    except errors.CosmosError as exc:
-        _fail(exc)
-    for path in written:
-        typer.echo(f"  created {path}")
+    _write_project(directory, force=force, demo=demo)
     where = "" if directory == Path(".") else f"cd {directory} && "
     typer.secho("next steps:", bold=True)
     if demo == "tpch":
@@ -147,6 +140,18 @@ def init(
     typer.echo(f"  {where}cosmos demo-data            # synthetic data into data/ecommerce.duckdb")
     typer.echo("  cosmos query revenue --by orders.status --evidence")
     typer.echo("  cosmos explain rule:active_customer")
+
+
+def _write_project(directory: Path, *, force: bool, demo: str) -> None:
+    """`cosmos init`'s work: writes the starter project and lists what it created."""
+    from cosmos_semantic.starter import write_starter
+
+    try:
+        written = write_starter(directory, force=force, demo=demo)
+    except errors.CosmosError as exc:
+        _fail(exc)
+    for path in written:
+        typer.echo(f"  created {path}")
 
 
 @app.command()
@@ -1141,6 +1146,32 @@ def demo_data_cmd(
     ] = False,
 ) -> None:
     """Generates the demo data (e-commerce or TPC-H) and loads it into a data source."""
+    _load_demo_data(
+        demo,
+        target,
+        connections,
+        customers=customers,
+        seed=seed,
+        anchor=anchor,
+        locale=locale,
+        scale_factor=scale_factor,
+        force=force,
+    )
+
+
+def _load_demo_data(
+    demo: str,
+    target: str,
+    connections: Path,
+    *,
+    customers: int = 2_000,
+    seed: int = 42,
+    anchor: str | None = None,
+    locale: str = "en_US",
+    scale_factor: float = 0.01,
+    force: bool = False,
+) -> None:
+    """`cosmos demo-data`'s work, shared with `cosmos serve --demo`."""
     from cosmos_semantic import demo_data, demos
 
     if demo not in demos.DEMOS:
@@ -2879,6 +2910,73 @@ def _service(model: Path, connections: Path):
     return SemanticService(engine), Authenticator(settings, engine.graph.project.user_context)
 
 
+DEMO_FOLDER = Path("cosmos-demo")
+# `cosmos serve --demo` accepts calls without credentials, so it never listens beyond this host.
+DEMO_HOST = "127.0.0.1"
+
+
+def _demo_files(demo: str) -> list[Path]:
+    """The files `cosmos init --demo <demo>` writes (see `starter.write_starter`), relative to
+    the project folder."""
+    from cosmos_semantic.demos import TPCH_MODEL
+    from cosmos_semantic.packs import PACKS_DIR
+
+    if demo == "tpch":
+        models = [TPCH_MODEL]
+    else:
+        models = sorted((PACKS_DIR / "retail" / "semantic").glob("*.yml"))
+    return [Path("semantic") / m.name for m in models] + [
+        Path("connections.yml"),
+        Path("dev-keys.yml"),
+    ]
+
+
+def _prepare_demo(demo: str) -> Path:
+    """`cosmos serve --demo`: `cosmos init --demo <demo>` and `cosmos demo-data` into
+    ./cosmos-demo, unless it already holds that demo, which is then reused as it is. Returns the
+    folder. Refuses a folder that holds anything else."""
+    import os
+
+    from cosmos_semantic import demos
+
+    if demo not in demos.DEMOS:
+        _fail(errors.ModelError(f"unknown demo `{demo}`; choose one of: {', '.join(demos.DEMOS)}"))
+    folder = DEMO_FOLDER
+    if folder.exists() and not folder.is_dir():
+        _fail(errors.ModelError(f"./{folder} exists and is not a folder; move it or run elsewhere"))
+    existing = folder.is_dir() and any(folder.iterdir())
+
+    def holds(name: str) -> bool:
+        return all((folder / p).is_file() for p in _demo_files(name))
+
+    if existing and not holds(demo):
+        others = [d for d in demos.DEMOS if d != demo and holds(d)]
+        if others:
+            _fail(
+                errors.ModelError(
+                    f"./{folder} holds the {others[0]} demo; run `cosmos serve --demo "
+                    f"{others[0]}`, or move the folder to start the {demo} demo"
+                )
+            )
+        _fail(
+            errors.ModelError(
+                f"./{folder} exists and is not a Cosmos {demo} demo project; move it or run "
+                "from another folder (nothing was written)"
+            )
+        )
+    if not existing:
+        typer.echo(f"creating the {demo} demo in ./{folder}")
+        _write_project(folder, force=False, demo=demo)
+    # The demo's data lives in its own folder, whatever COSMOS_DUCKDB_PATH says elsewhere.
+    data = (folder / "data" / f"{demo}.duckdb").resolve()
+    os.environ["COSMOS_DUCKDB_PATH"] = str(data)
+    if data.exists():
+        typer.echo(f"reusing the {demo} demo in ./{folder}")
+    else:
+        _load_demo_data(demo, "local", folder / "connections.yml")
+    return folder
+
+
 @app.command()
 def serve(
     model: ModelOpt = Path("semantic"),
@@ -2888,6 +2986,13 @@ def serve(
     allow_anonymous: Annotated[
         bool, typer.Option(help="Accept calls without credentials (development only).")
     ] = False,
+    demo: Annotated[
+        str | None,
+        typer.Option(
+            help="ecommerce or tpch: create (or reuse) ./cosmos-demo with that demo and its "
+            "data, and serve it in development mode (no credentials) on 127.0.0.1 only.",
+        ),
+    ] = None,
 ) -> None:
     """Starts the REST API (/v1) and the MCP server (/mcp) in the same process.
 
@@ -2904,6 +3009,23 @@ def serve(
     from cosmos_semantic.api import create_app
     from cosmos_semantic.mcp_server import build_mcp
 
+    if demo is not None:
+        # Development mode accepts calls without credentials: refuse any other address before
+        # anything is written, rather than serve the demo to the network.
+        if host != DEMO_HOST:
+            _fail(
+                errors.ModelError(
+                    f"--demo accepts calls without credentials and listens on {DEMO_HOST} "
+                    f"only; drop --host {host}"
+                )
+            )
+        folder = _prepare_demo(demo)
+        model, connections = folder / "semantic", folder / "connections.yml"
+        host, allow_anonymous = DEMO_HOST, True
+        typer.secho(
+            f"console: http://{DEMO_HOST}:{port}/console (development mode, no credentials)",
+            fg=typer.colors.GREEN,
+        )
     try:
         service, authenticator = _service(model, connections)
     except errors.CosmosError as exc:

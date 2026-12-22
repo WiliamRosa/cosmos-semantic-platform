@@ -38,6 +38,21 @@ them, to replace any other table or view called `lineitem`, `orders`, `customer`
 `region`, `part`, `partsupp` or `supplier` (your own data, or the e-commerce demo's `orders`),
 unless you pass `--force`. The rest of this quickstart uses the e-commerce demo.
 
+### The console in one command
+
+```bash
+pip install "cosmos-semantic[duckdb,testdata,server]"
+cosmos serve --demo ecommerce      # or: cosmos serve --demo tpch
+```
+
+`cosmos serve --demo` (DEC-140) does `cosmos init --demo <name>` and `cosmos demo-data` into a
+`cosmos-demo` folder of the current directory, then serves it: open
+<http://127.0.0.1:8080/console>. It runs in development mode, which accepts calls without
+credentials, so it listens on `127.0.0.1` only and refuses any other `--host`. The demo's data
+stays in `cosmos-demo/data/`, whatever `COSMOS_DUCKDB_PATH` says. Run it again and it reuses the
+folder as it is, writing nothing; a `cosmos-demo` folder that holds anything else (or the other
+demo) is refused, untouched. `--demo tpch` downloads DuckDB's `tpch` extension the first time.
+
 ## 2. Ask for a metric
 
 ```bash

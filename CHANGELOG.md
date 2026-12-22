@@ -7,6 +7,10 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- `cosmos serve --demo ecommerce|tpch` (DEC-140): a working console in one command. It runs `cosmos init --demo <name>` and `cosmos demo-data` into `./cosmos-demo`, then serves it in development mode (no credentials) on `127.0.0.1` only; any other `--host` is refused before anything is written. An existing demo folder is reused without writing anything; a `cosmos-demo` folder that holds anything else, or the other demo, is refused. The demo's data stays in `cosmos-demo/data/` whatever `COSMOS_DUCKDB_PATH` says. Without `--demo`, `cosmos serve` is unchanged.
+
 ### Fixed
 
 - Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the number of databases reaches the template as its own parameter, `dataSourceCount` (`'1'` to `'5'`), instead of inside `dataSources`. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.
