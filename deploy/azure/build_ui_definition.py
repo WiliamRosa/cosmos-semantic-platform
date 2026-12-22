@@ -75,14 +75,16 @@ def _textbox(name, label, tooltip, regex, message, *, required, visible=None, de
     return element
 
 
-def _password(name, label, tooltip, regex, message, *, required, visible, confirm):
+def _password(name, label, tooltip, regex, message, *, required, visible):
+    """arm-ttk (CreateUIDefinition_Credential Confirmation Should Not Be Hidden), enforced by
+    Marketplace certification, requires every PasswordBox to ask for confirmation."""
     return {
         "name": name,
         "type": "Microsoft.Common.PasswordBox",
         "label": {"password": label, "confirmPassword": f"Confirm {label[0].lower()}{label[1:]}"},
         "toolTip": tooltip,
         "constraints": {"required": required, "regex": regex, "validationMessage": message},
-        "options": {"hideConfirmation": not confirm},
+        "options": {"hideConfirmation": False},
         "visible": visible,
     }
 
@@ -193,7 +195,6 @@ def database_section(i: int) -> dict:
             "The password must be 12 to 128 characters long.",
             required=True,
             visible=fields,
-            confirm=True,
         ),
         _textbox(
             "schema",
@@ -215,7 +216,6 @@ def database_section(i: int) -> dict:
             "12 to 4096 characters, on one line.",
             required=True,
             visible=by_string,
-            confirm=False,
         ),
         _textbox(
             "csUser",
@@ -235,7 +235,6 @@ def database_section(i: int) -> dict:
             "Must be empty, or 12 to 512 characters.",
             required=False,
             visible=by_string,
-            confirm=False,
         ),
     ]
     visible = f"[and(equals({MODE}, 'databases'), greaterOrEquals(int({STEP}.databaseCount), {i}))]"
@@ -308,13 +307,15 @@ ITEM_FIELDS = (
 
 
 def data_sources_output() -> dict:
-    """One secure object, {count, items}: the portal evaluates each expression of the literal.
+    """One secure object, {items}: the portal evaluates each expression of the literal.
 
     A section cannot be referenced as a whole (steps('dataSource').database1 fails), so every
-    field is named. main.bicep reads it only when dataSourceMode is databases.
+    field is named. main.bicep reads it only when dataSourceMode is databases. The count goes
+    in its own output, dataSourceCount: arm-ttk ("Allowed Values Should Actually Be Allowed",
+    enforced by certification) checks a dropdown against the parameter it feeds, and the
+    dataSources default {} is not one of databaseCount's values.
     """
     return {
-        "count": f"[{STEP}.databaseCount]",
         "items": [
             {key: f"[{_db(i)}.{key}]" for key in ITEM_FIELDS} for i in range(1, MAX_DATABASES + 1)
         ],
@@ -329,6 +330,7 @@ def build(ui: dict) -> dict:
     for key in [k for k in outputs if k.startswith("dataSource")]:
         del outputs[key]
     outputs["dataSourceMode"] = f"[{MODE}]"
+    outputs["dataSourceCount"] = f"[{STEP}.databaseCount]"
     outputs["dataSources"] = data_sources_output()
     return ui
 

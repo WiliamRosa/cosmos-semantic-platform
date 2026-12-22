@@ -43,6 +43,16 @@ param oidcAudience string = ''
 ])
 param dataSourceMode string = 'demo'
 
+@description('How many of the dataSources items to use, when dataSourceMode is databases: 1 to 5, as text, as the deployment wizard sends it.')
+@allowed([
+  '1'
+  '2'
+  '3'
+  '4'
+  '5'
+])
+param dataSourceCount string = '1'
+
 @description('Type of your own database, when dataSourceMode is customer: postgres (PostgreSQL, Azure Database for PostgreSQL) or sqlserver (Azure SQL Database, SQL Server).')
 @allowed([
   'postgres'
@@ -69,7 +79,7 @@ param dataSourcePassword string = ''
 @description('Schema whose tables to model, for the suggested cosmos bootstrap command. Empty means public for postgres, dbo for sqlserver.')
 param dataSourceSchema string = ''
 
-@description('Your own databases, when dataSourceMode is databases: {count, items}, as the deployment wizard builds it. Each item has name, type (postgres, sqlserver, mysql, oracle, snowflake, databricks or trino), mode (fields or connectionString), host, port, database, user, password and schema for fields, or connectionString (a JDBC URL, an ADO.NET string or the native URI) with the optional csUser and csPassword. The first item is the default source. Every password and connection string is stored only as a Key Vault secret.')
+@description('Your own databases, when dataSourceMode is databases: {items}, as the deployment wizard builds it. Each item has name, type (postgres, sqlserver, mysql, oracle, snowflake, databricks or trino), mode (fields or connectionString), host, port, database, user, password and schema for fields, or connectionString (a JDBC URL, an ADO.NET string or the native URI) with the optional csUser and csPassword. The first item is the default source. Every password and connection string is stored only as a Key Vault secret.')
 @secure()
 param dataSources object = {}
 
@@ -82,7 +92,7 @@ var identityName = '${namePrefix}-identity-${uniqueSuffix}'
 var customerDatabase = dataSourceMode == 'customer'
 var multiDatabase = dataSourceMode == 'databases'
 // The wizard leaves out hidden fields and sends the count as text, hence .? and int().
-var dsItems = multiDatabase ? take(dataSources.?items ?? [], int(dataSources.?count ?? '0')) : []
+var dsItems = multiDatabase ? take(dataSources.?items ?? [], int(dataSourceCount)) : []
 var dsFieldTypes = [
   'postgres'
   'sqlserver'
@@ -96,7 +106,7 @@ var keyVaultUri = 'https://${keyVaultName}${environment().suffixes.keyvaultDns}'
 // Key Vault secret and Container Apps secret names: lowercase letters, digits and hyphens.
 var dataSourcePasswordSecretName = 'data-source-password'
 
-resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' = {
   name: identityName
   location: location
 }
@@ -119,7 +129,7 @@ resource customerUsageAttribution 'Microsoft.Resources/deployments@2021-04-01' =
   }
 }
 
-resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
+resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2025-02-01' = {
   name: logAnalyticsName
   location: location
   properties: {
@@ -130,7 +140,7 @@ resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   }
 }
 
-resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
+resource keyVault 'Microsoft.KeyVault/vaults@2025-05-01' = {
   name: keyVaultName
   location: location
   properties: {
@@ -161,7 +171,7 @@ resource keyVaultSecretsUserRole 'Microsoft.Authorization/roleAssignments@2022-0
 
 // The password of the customer's own database, only when dataSourceMode is
 // customer. Rotating it is a new version of this secret; see README.md.
-resource dataSourcePasswordSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (customerDatabase) {
+resource dataSourcePasswordSecret 'Microsoft.KeyVault/vaults/secrets@2025-05-01' = if (customerDatabase) {
   parent: keyVault
   name: dataSourcePasswordSecretName
   properties: {
@@ -172,7 +182,7 @@ resource dataSourcePasswordSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01'
 
 // The password or connection string of each of your own databases, when dataSourceMode is
 // databases; and the password given next to a connection string that has none.
-resource dsSecrets 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = [for (item, i) in dsItems: {
+resource dsSecrets 'Microsoft.KeyVault/vaults/secrets@2025-05-01' = [for (item, i) in dsItems: {
   parent: keyVault
   name: 'ds-${i}-secret'
   properties: {
@@ -181,7 +191,7 @@ resource dsSecrets 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = [for (item, 
   }
 }]
 
-resource dsPasswords 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = [for (item, i) in dsItems: if (dsHasPassword[i]) {
+resource dsPasswords 'Microsoft.KeyVault/vaults/secrets@2025-05-01' = [for (item, i) in dsItems: if (dsHasPassword[i]) {
   parent: keyVault
   name: 'ds-${i}-password'
   properties: {

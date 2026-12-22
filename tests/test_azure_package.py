@@ -219,6 +219,10 @@ def passwordbox_problems(element: dict) -> list[str]:
     if not isinstance(constraints, dict) or not constraints.get("regex"):
         return [f"{name}: a PasswordBox needs constraints.regex with a minimum length"]
     problems = [f"{name}: {p}" for p in regex_problems(constraints["regex"])]
+    # arm-ttk CreateUIDefinition_Credential Confirmation Should Not Be Hidden, enforced by
+    # Marketplace certification (it failed package 1.2.0 on 2026-12-22).
+    if (element.get("options") or {}).get("hideConfirmation"):
+        problems.append(f"{name}: options.hideConfirmation must not be true")
     if not str(constraints.get("validationMessage", "")).strip():
         problems.append(f"{name}: constraints.validationMessage is missing or empty")
     length = _LENGTH.search(constraints["regex"])
@@ -425,7 +429,8 @@ def test_outputs_carry_every_field_of_every_database():
     outputs = load_ui_definition()["parameters"]["outputs"]
     assert outputs["dataSourceMode"] == "[steps('dataSource').dataSourceMode]"
     data = outputs["dataSources"]
-    assert data["count"] == "[steps('dataSource').databaseCount]"
+    assert outputs["dataSourceCount"] == "[steps('dataSource').databaseCount]"
+    assert list(data) == ["items"]
     assert len(data["items"]) == builder.MAX_DATABASES
     for i, item in enumerate(data["items"], start=1):
         assert item == {k: f"[steps('dataSource').database{i}.{k}]" for k in builder.ITEM_FIELDS}
@@ -433,15 +438,49 @@ def test_outputs_carry_every_field_of_every_database():
     assert not [
         k
         for k in outputs
-        if k.startswith("dataSource") and k not in ("dataSourceMode", "dataSources")
+        if k.startswith("dataSource")
+        and k not in ("dataSourceMode", "dataSourceCount", "dataSources")
     ]
 
 
 def test_data_sources_parameter_is_secure_and_optional():
     bicep = MAIN_BICEP.read_text(encoding="utf-8")
     assert "dataSources" in bicep_secure_parameters(bicep)
-    # arm-ttk: a secure parameter has no default but an empty one.
+    # arm-ttk: a secure parameter has no default but an empty one. Not `object?`: a nullable
+    # parameter makes Bicep emit languageVersion 2.0, which Partner Center refuses
+    # ("Invalid type. Expected Array but got Object", 2026-12-22).
     assert "param dataSources object = {}" in bicep
+
+
+def test_wizard_dropdowns_fit_the_parameters_they_feed():
+    """arm-ttk "Allowed Values Should Actually Be Allowed", enforced by certification (it failed
+    package 1.2.0 on 2026-12-22): a top-level control with allowed values feeds an output whose
+    parameter's default is one of those values. An object output such as dataSources must not
+    name such a control."""
+    ui = load_ui_definition()
+    params = bicep_parameters(MAIN_BICEP.read_text(encoding="utf-8"))
+    bicep = MAIN_BICEP.read_text(encoding="utf-8")
+    for step in ui["parameters"]["steps"]:
+        for element in step.get("elements", []):
+            allowed = (element.get("constraints") or {}).get("allowedValues")
+            if not allowed:
+                continue
+            ref = f"steps('{step['name']}').{element['name']}"
+            fed = [k for k, v in ui["parameters"]["outputs"].items() if ref in json.dumps(v)]
+            assert len(fed) == 1 and isinstance(ui["parameters"]["outputs"][fed[0]], str), (
+                f"{ref} must feed exactly one plain output, not {fed}"
+            )
+            values = [a["value"] for a in allowed]
+            m = re.search(rf"^param {fed[0]} string = '([^']*)'", bicep, re.MULTILINE)
+            assert params[fed[0]] and m and m.group(1) in values, (
+                f"{fed[0]}: its default must be one of {values}"
+            )
+
+
+def test_template_stays_in_the_classic_language_version():
+    """Partner Center refuses languageVersion 2.0 templates; nullable parameters cause it."""
+    bicep = re.sub(r"//.*", "", MAIN_BICEP.read_text(encoding="utf-8"))
+    assert not re.search(r"^\s*param\s+\w+\s+\w+\?", bicep, re.MULTILINE)
 
 
 def test_database_secrets_reach_the_container_only_through_key_vault():
