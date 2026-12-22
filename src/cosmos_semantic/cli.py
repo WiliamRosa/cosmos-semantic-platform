@@ -297,6 +297,45 @@ def _source_dialects(path: Path) -> dict[str | None, str]:
     return out
 
 
+def _connection_file_issues(path: Path) -> list:
+    """The `files` of each DuckDB source (DEC-161), checked as connecting would check them: a
+    URL, a glob, a path outside the connections file's folder or a missing file is an error.
+    Nothing is opened. A path that needs an unset environment variable is a warning."""
+    import yaml
+
+    from cosmos_semantic.compiler import Issue
+    from cosmos_semantic.connectors import _expand_env, resolve_file
+
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    issues: list = []
+    for name, config in (raw.get("data_sources") or {}).items():
+        files = config.get("files") if isinstance(config, dict) else None
+        if files is None:
+            continue
+        where = f"connections:{name}"
+        if config.get("type") != "duckdb":
+            issues.append(Issue("error", where, "`files` is only valid for `type: duckdb`"))
+            continue
+        if not isinstance(files, dict):
+            issues.append(Issue("error", where, "`files` must map table names to file paths"))
+            continue
+        for table, file in files.items():
+            location = f"{where}.files.{table}"
+            if not isinstance(file, str):
+                issues.append(Issue("error", location, "the path must be a string"))
+                continue
+            try:
+                file = _expand_env(file)
+            except errors.ModelError as exc:
+                issues.append(Issue("warning", location, f"not checked: {exc}"))
+                continue
+            try:
+                resolve_file(str(table), file, path.resolve().parent)
+            except errors.CosmosError as exc:
+                issues.append(Issue("error", location, str(exc).removeprefix("connections: ")))
+    return issues
+
+
 def _load_failure_issues(exc: Exception, model: Path) -> list[dict]:
     """The issues behind a model that does not load or compile: a file that cannot be read,
     the model's validation errors, or the error itself."""
@@ -356,15 +395,18 @@ def validate(
         typer.Option(
             "--connections",
             "-c",
-            help="connections.yml file. Only each data source's `type` is read (nothing is "
-            "opened, no environment variable is needed), so an alert's filters are read in "
-            "the SQL dialect of the source its metric lives on, as `cosmos check` reads them.",
+            help="connections.yml file. Only each data source's `type` and a DuckDB source's "
+            "`files` are read (nothing is opened, no environment variable is needed), so an "
+            "alert's filters are read in the SQL dialect of the source its metric lives on, as "
+            "`cosmos check` reads them, and a file that is missing, outside the connections "
+            "file's folder, a URL or a glob is reported.",
         ),
     ] = None,
 ) -> None:
     """Validates the model: references, entities, join paths and row filters."""
     _exclusive(as_json, github)
     dialects = _source_dialects(connections) if connections is not None else None
+    file_issues = _connection_file_issues(connections) if connections is not None else []
     try:
         graph = compile_project(load_project(model), strict=False)
     except errors.CosmosError as exc:
@@ -387,6 +429,8 @@ def validate(
     if not any(i.severity == "error" for i in graph.issues):
         graph.issues.extend(verified_question_issues(graph))
         graph.issues.extend(alert_issues(graph, dialects))
+    # The connections file's DuckDB `files` (DEC-161).
+    graph.issues.extend(file_issues)
     ok = not any(i.severity == "error" for i in graph.issues)
     if as_json:
         report = {

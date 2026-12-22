@@ -7,6 +7,10 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- CSV and Parquet files queried with no database (DEC-161): a `duckdb` data source in `connections.yml` can list `files`, such as `files: {public.orders: data/orders.parquet, customers: data/customers.csv}`. On connect, Cosmos creates a view per file named as the table the model reads (in an in-memory database without `path`; temporary views on a database file, which is not changed), so queries, evidence and row filters work as on any other source. Paths resolve against the connections file's folder and must stay inside it after `..` and symlinks are resolved; URLs (`https://`, `s3://`, any `scheme://`) and globs are refused, and only `.csv`, `.csv.gz` and `.parquet` are read. The connection can read the listed files only: DuckDB's external access is off, with those files as the only allowed paths, the setting is locked, and no extension is installed or loaded automatically. `files` on another source type is refused. `cosmos validate --connections` reports a missing file, a path outside the folder, a URL or a glob.
+
 ### Fixed
 
 - Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the number of databases reaches the template as its own parameter, `dataSourceCount` (`'1'` to `'5'`), instead of inside `dataSources`. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.

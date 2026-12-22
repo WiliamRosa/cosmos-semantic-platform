@@ -38,6 +38,34 @@ them, to replace any other table or view called `lineitem`, `orders`, `customer`
 `region`, `part`, `partsupp` or `supplier` (your own data, or the e-commerce demo's `orders`),
 unless you pass `--force`. The rest of this quickstart uses the e-commerce demo.
 
+### Query your own CSV or Parquet files
+
+No database needed (DEC-161): a `duckdb` source can list files, each named as the table the
+model reads.
+
+```yaml
+data_sources:
+  local:
+    type: duckdb
+    files:
+      public.orders: data/orders.parquet
+      public.customers: data/customers.csv
+```
+
+When Cosmos connects, it creates a view per file in an in-memory database (without `path`), so
+queries, evidence and row filters work as on any other source. The rules:
+
+- A path is relative to the folder of `connections.yml`, and must stay inside it once `..` and
+  symlinks are resolved; an absolute path is accepted only inside that folder.
+- Local files only: a URL (`https://`, `s3://`, any `scheme://`) and a glob (`*`, `?`, `[`,
+  `]`, `{`, `}`) are refused. Only `.csv`, `.csv.gz` and `.parquet` files are read.
+- The connection reads the listed files and nothing else: DuckDB's external access is turned
+  off, with those files as the only allowed paths, and no extension is downloaded or loaded.
+- With a `path` (a DuckDB database file) the views are temporary, so nothing is written to
+  the file, and each table name must be one without a schema (`orders`).
+- `cosmos validate --connections connections.yml` reports a missing file, a path outside the
+  folder, a URL or a glob without opening anything.
+
 ## 2. Ask for a metric
 
 ```bash

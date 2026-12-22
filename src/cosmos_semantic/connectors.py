@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlsplit
 import pyarrow as pa
 import sqlglot
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 from sqlglot import exp
 
 from cosmos_semantic.errors import ConnectorError, CosmosError, ModelError, QueryError
@@ -76,6 +76,14 @@ class DataSourceConfig(BaseModel):
     )
     uri: str | None = None
     path: str | None = Field(None, description="DuckDB database file.")
+    files: dict[str, str] = Field(
+        {},
+        description=(
+            "DuckDB only: CSV and Parquet files to query as tables, by the table name the model "
+            "reads (`orders` or `public.orders`), each a path relative to the connections file's "
+            "folder, such as `data/orders.parquet`. Without `path`, the database is in memory."
+        ),
+    )
     options: dict[str, Any] = {}
     schema_map: dict[str, str] = Field(
         {},
@@ -84,10 +92,29 @@ class DataSourceConfig(BaseModel):
     max_rows: int = Field(10_000, ge=1)
     timeout_seconds: int = Field(30, ge=1)
     cost: CostRates | None = Field(None, description="Rates for the usage and cost report.")
+    # The folder that relative `files` paths resolve against: the connections file's folder
+    # when it was loaded from a file (`load_connections`), the working directory otherwise.
+    _base_dir: Path | None = PrivateAttr(None)
+
+    @model_validator(mode="after")
+    def _files_are_duckdb_only(self) -> DataSourceConfig:
+        # ModelError, not ValueError, as in ConnectionsFile: pydantic would echo the input.
+        if self.files and self.type != "duckdb":
+            raise ModelError(
+                f"connections: `files` is only valid for `type: duckdb` (this source is "
+                f"`{self.type}`)"
+            )
+        for table, raw in self.files.items():
+            _check_file_entry(table, raw)
+        return self
 
     @property
     def dialect(self) -> str:
         return DIALECTS[self.type]
+
+    @property
+    def base_dir(self) -> Path:
+        return self._base_dir or Path.cwd()
 
 
 class ConnectionsFile(BaseModel):
@@ -160,7 +187,67 @@ def redact_secrets(text: str, config: DataSourceConfig) -> str:
 def load_connections(path: str | Path) -> ConnectionsFile:
     with Path(path).open(encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or {}
-    return ConnectionsFile.model_validate(_expand_env(raw))
+    conns = ConnectionsFile.model_validate(_expand_env(raw))
+    base = Path(path).resolve().parent
+    for config in conns.data_sources.values():
+        config._base_dir = base
+    return conns
+
+
+# A DuckDB `files` entry (DEC-161): a local CSV or Parquet file under the connections file's
+# folder. No URL (DuckDB would read `https://` or `s3://` through httpfs), no glob (DuckDB
+# expands `*`, `?`, `[...]` and `{a,b}` in a path), nothing outside the folder.
+_FILE_TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
+_URL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_GLOB_CHARS = frozenset("*?[]{}")
+FILE_SUFFIXES = (".csv", ".csv.gz", ".parquet")
+
+
+def _has_file_suffix(name: str) -> bool:
+    return name.lower().endswith(FILE_SUFFIXES)
+
+
+def _check_file_entry(table: str, raw: str) -> None:
+    """The checks of a `files` entry that need no file system: the table name, and a path that
+    is no URL, no glob and a CSV or Parquet file. Raises ModelError."""
+    if not _FILE_TABLE_RE.match(table):
+        raise ModelError(
+            f"connections: `files` table `{table}` must be a name or `schema.name` of letters, "
+            "digits and underscores"
+        )
+    where = f"connections: `files.{table}`"
+    if not raw or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise ModelError(f"{where} is empty or holds a control character")
+    if "://" in raw or _URL_RE.match(raw):
+        raise ModelError(f"{where} is a URL; only local files are read")
+    if _GLOB_CHARS & set(raw):
+        raise ModelError(f"{where} holds a glob character (`*`, `?`, `[`, `]`, `{{`, `}}`)")
+    if not _has_file_suffix(raw):
+        raise ModelError(f"{where} must end in {', '.join(FILE_SUFFIXES)}")
+
+
+def resolve_file(table: str, raw: str, base_dir: Path) -> Path:
+    """The real path of a `files` entry, after `_check_file_entry`: ``base_dir / raw`` with every
+    symlink resolved, which must be inside ``base_dir`` (itself resolved) and an existing file
+    with a CSV or Parquet suffix. Raises ConnectorError."""
+    try:
+        _check_file_entry(table, raw)
+    except ModelError as exc:
+        raise ConnectorError(str(exc)) from None
+    where = f"connections: `files.{table}` ({raw})"
+    base = base_dir.resolve(strict=True)
+    real = (base / raw).resolve(strict=False)
+    if not real.is_relative_to(base):
+        raise ConnectorError(f"{where} is outside the connections file's folder")
+    if not real.is_file():
+        raise ConnectorError(f"{where} does not exist or is not a file")
+    if not _has_file_suffix(real.name):
+        raise ConnectorError(f"{where} resolves to a file that is not CSV or Parquet")
+    return real
+
+
+def _sql_string(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
 
 
 def ensure_read_only(sql: str, dialect: str) -> None:
@@ -241,8 +328,49 @@ class DuckDBConnector(Connector):
         import duckdb
 
         self._duckdb = duckdb
-        self._con = duckdb.connect(config.path or ":memory:")
+        if not config.files:
+            self._con = duckdb.connect(config.path or ":memory:")
+        else:
+            files = {t: resolve_file(t, raw, config.base_dir) for t, raw in config.files.items()}
+            # Never download an extension (httpfs, ...) to read a file.
+            self._con = duckdb.connect(
+                config.path or ":memory:",
+                config={"autoinstall_known_extensions": False, "autoload_known_extensions": False},
+            )
+            try:
+                self._create_file_views(files, in_memory=config.path in (None, ":memory:"))
+            except Exception:
+                self._con.close()
+                raise
         self._interrupt_lock = threading.Lock()
+
+    def _create_file_views(self, files: dict[str, Path], *, in_memory: bool) -> None:
+        """A view per file (DEC-161), then the connection may read those files only: external
+        access is off, with the files as the only allowed paths, and the setting is locked."""
+        for table, real in files.items():
+            parts = table.split(".")
+            if not in_memory and len(parts) > 1:
+                # On a database file the views are temporary (nothing is written to it), and
+                # DuckDB's temporary catalog has no schemas.
+                raise ConnectorError(
+                    f"connections: `files` table `{table}` needs an in-memory database: on a "
+                    "database file (`path`) name the table without a schema"
+                )
+            if in_memory and len(parts) > 1:
+                self._con.execute(f'CREATE SCHEMA IF NOT EXISTS "{parts[0]}"')
+            name = ".".join(f'"{p}"' for p in parts)
+            reader = "read_parquet" if real.name.lower().endswith(".parquet") else "read_csv"
+            temp = "" if in_memory else "TEMP "
+            self._con.execute(
+                f"CREATE {temp}VIEW {name} AS SELECT * FROM {reader}({_sql_string(str(real))})"
+            )
+        allowed = ", ".join(_sql_string(str(p)) for p in files.values())
+        self._con.execute(f"SET allowed_paths = [{allowed}]")
+        temp_dir = self._con.sql("SELECT current_setting('temp_directory')").fetchall()[0][0]
+        if temp_dir:
+            self._con.execute(f"SET allowed_directories = [{_sql_string(temp_dir)}]")
+        self._con.execute("SET enable_external_access = false")
+        self._con.execute("SET lock_configuration = true")
 
     @property
     def connection(self):
