@@ -32,6 +32,10 @@ This is a Bring-Your-Own-Azure-subscription offer. It deploys the source-availab
 - A read-only console (also in this deployment) for the people who decide rather than build: metric health, business processes as a graph, the full catalog in business words, every audited answer, and usage/cost per agent.
 - Open, no lock-in: source-available (Business Source License 1.1; subscribing to this offer grants the commercial license for production use), with import from dbt, Power BI, Cube and Apache Ossie.
 
+**Your data**
+
+Start with the bundled demo, or connect up to five of your own databases in the same deployment: PostgreSQL, Azure SQL Database and SQL Server, MySQL and MariaDB, Oracle, Snowflake, Databricks and Trino. Enter a host and a login, or paste the connection string you already have (JDBC, ADO.NET or native). Every password and connection string is stored in the deployment's own Key Vault.
+
 **Identity**
 
 Authenticates every API and MCP call against your own Microsoft Entra ID tenant. No separate user database, no credentials held by the publisher.
