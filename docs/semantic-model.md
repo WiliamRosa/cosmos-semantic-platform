@@ -597,7 +597,9 @@ alerts:
   so it needs no credentials, and refuses a source without a known `type`, as `cosmos check`
   does, or a `default:` that names no source, which every command refuses; it also reports
   each DuckDB `files` entry that is missing, outside the connections file's folder, a URL or
-  a glob, see [the quickstart](quickstart.md#query-your-own-csv-or-parquet-files));
+  a glob, see [the quickstart](quickstart.md#query-your-own-csv-or-parquet-files), which also
+  says how CSV types are read: decimals as `DOUBLE`, ambiguous dates day-first, Parquet for
+  exact amounts);
   without `--connections`, a filter with backticks or brackets
   counts every identifier in it, and one that standard SQL cannot parse cannot be checked. A business rule input bound to a column or SQL expression instead of a
   dimension, such as `bind: {address: "lower(email)"}`, has no `sensitivity` of its own: an

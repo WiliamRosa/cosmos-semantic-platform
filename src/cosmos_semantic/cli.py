@@ -324,15 +324,19 @@ def _connection_file_issues(path: Path) -> list:
             if not isinstance(file, str):
                 issues.append(Issue("error", location, "the path must be a string"))
                 continue
+            # Messages show the path as written in the YAML, never the expanded value: an
+            # environment variable can hold anything.
+            written = f" (written as `{file}`)"
             try:
-                file = _expand_env(file)
+                expanded = _expand_env(file)
             except errors.ModelError as exc:
-                issues.append(Issue("warning", location, f"not checked: {exc}"))
+                issues.append(Issue("warning", location, f"not checked: {exc}{written}"))
                 continue
             try:
-                resolve_file(str(table), file, path.resolve().parent)
+                resolve_file(str(table), expanded, path.resolve().parent)
             except errors.CosmosError as exc:
-                issues.append(Issue("error", location, str(exc).removeprefix("connections: ")))
+                message = str(exc).removeprefix("connections: ")
+                issues.append(Issue("error", location, message + written))
     return issues
 
 

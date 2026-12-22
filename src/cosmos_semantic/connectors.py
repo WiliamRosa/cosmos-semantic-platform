@@ -6,9 +6,12 @@ ADBC is the default path; SQLAlchemy is the fallback for sources without a matur
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
+import shutil
+import tempfile
 import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -229,20 +232,35 @@ def _check_file_entry(table: str, raw: str) -> None:
 def resolve_file(table: str, raw: str, base_dir: Path) -> Path:
     """The real path of a `files` entry, after `_check_file_entry`: ``base_dir / raw`` with every
     symlink resolved, which must be inside ``base_dir`` (itself resolved) and an existing file
-    with a CSV or Parquet suffix. Raises ConnectorError."""
+    with a CSV or Parquet suffix, and with no glob or control character in its full path.
+    Raises ConnectorError. The errors name the table only, never the path: it can hold the
+    value of an environment variable."""
     try:
         _check_file_entry(table, raw)
     except ModelError as exc:
         raise ConnectorError(str(exc)) from None
-    where = f"connections: `files.{table}` ({raw})"
-    base = base_dir.resolve(strict=True)
-    real = (base / raw).resolve(strict=False)
-    if not real.is_relative_to(base):
+    where = f"connections: `files.{table}`"
+    try:
+        base = base_dir.resolve(strict=True)
+        real = (base / raw).resolve(strict=False)
+        inside = real.is_relative_to(base)
+        is_file = inside and real.is_file()
+    except (OSError, RuntimeError, ValueError):
+        # A path too long for the system, a symlink loop, a folder that is gone.
+        raise ConnectorError(f"{where} cannot be resolved") from None
+    if not inside:
         raise ConnectorError(f"{where} is outside the connections file's folder")
-    if not real.is_file():
+    if not is_file:
         raise ConnectorError(f"{where} does not exist or is not a file")
     if not _has_file_suffix(real.name):
         raise ConnectorError(f"{where} resolves to a file that is not CSV or Parquet")
+    full = str(real)
+    if _GLOB_CHARS & set(full) or any(ord(c) < 32 or ord(c) == 127 for c in full):
+        # DuckDB would expand a glob anywhere in the path, the folders included.
+        raise ConnectorError(
+            f"{where} resolves to a path with a glob character (`*`, `?`, `[`, `]`, `{{`, `}}`) "
+            "or a control character; rename the folder or the file"
+        )
     return real
 
 
@@ -328,6 +346,8 @@ class DuckDBConnector(Connector):
         import duckdb
 
         self._duckdb = duckdb
+        self._temp_dir: str | None = None
+        self._file_paths: dict[str, str] = {}
         if not config.files:
             self._con = duckdb.connect(config.path or ":memory:")
         else:
@@ -340,7 +360,7 @@ class DuckDBConnector(Connector):
             try:
                 self._create_file_views(files, in_memory=config.path in (None, ":memory:"))
             except Exception:
-                self._con.close()
+                self.close()
                 raise
         self._interrupt_lock = threading.Lock()
 
@@ -359,16 +379,28 @@ class DuckDBConnector(Connector):
             if in_memory and len(parts) > 1:
                 self._con.execute(f'CREATE SCHEMA IF NOT EXISTS "{parts[0]}"')
             name = ".".join(f'"{p}"' for p in parts)
-            reader = "read_parquet" if real.name.lower().endswith(".parquet") else "read_csv"
+            if real.name.lower().endswith(".parquet"):
+                reader = f"read_parquet({_sql_string(str(real))})"
+            else:
+                # Types are detected from every row, not a sample: a decimal after the first
+                # 20,480 rows must not be read as an integer column and rounded.
+                reader = f"read_csv({_sql_string(str(real))}, sample_size = -1)"
             temp = "" if in_memory else "TEMP "
-            self._con.execute(
-                f"CREATE {temp}VIEW {name} AS SELECT * FROM {reader}({_sql_string(str(real))})"
-            )
+            try:
+                self._con.execute(f"CREATE {temp}VIEW {name} AS SELECT * FROM {reader}")
+            except self._duckdb.Error as exc:
+                # Never DuckDB's text: a CSV error quotes the line it read and the path.
+                log.warning(
+                    "could not read the file behind table %s (%s)", table, type(exc).__name__
+                )
+                raise ConnectorError(f"could not read the file behind table `{table}`") from None
+            self._file_paths[table] = str(real)
         allowed = ", ".join(_sql_string(str(p)) for p in files.values())
         self._con.execute(f"SET allowed_paths = [{allowed}]")
-        temp_dir = self._con.sql("SELECT current_setting('temp_directory')").fetchall()[0][0]
-        if temp_dir:
-            self._con.execute(f"SET allowed_directories = [{_sql_string(temp_dir)}]")
+        # A private folder for DuckDB's spill files, so the default (`.tmp` in the working
+        # directory) is not used; spilling needs no allowed directory with external access off.
+        self._temp_dir = tempfile.mkdtemp(prefix="cosmos-duckdb-")
+        self._con.execute(f"SET temp_directory = {_sql_string(self._temp_dir)}")
         self._con.execute("SET enable_external_access = false")
         self._con.execute("SET lock_configuration = true")
 
@@ -400,16 +432,51 @@ class DuckDBConnector(Connector):
             if state["interrupted"]:
                 raise _timeout_error(self.config) from None
             raise
+        except (
+            self._duckdb.DataError,
+            self._duckdb.InvalidInputException,
+            self._duckdb.IOException,
+        ) as exc:
+            if not self._file_paths:
+                raise
+            # A conversion or CSV error quotes the file's rows (even rows a filter excludes)
+            # and its path: name the table only (DEC-161).
+            tables = self._file_tables(sql, str(exc))
+            log.warning("could not read the files behind %s (%s)", tables, type(exc).__name__)
+            noun = "table" if len(tables) == 1 else "tables"
+            raise ConnectorError(
+                f"could not read the file behind {noun} {', '.join(f'`{t}`' for t in tables)}: "
+                "a value does not convert to its column's type, or the file is malformed"
+            ) from None
         finally:
             with self._interrupt_lock:
                 state["running"] = False
             timer.cancel()
+
+    def _file_tables(self, sql: str, error: str) -> list[str]:
+        """The `files` tables an error is about: those whose path it names, else those the
+        query reads, else all of them."""
+        named = [t for t, p in self._file_paths.items() if p in error]
+        if named:
+            return named
+        with contextlib.suppress(Exception):
+            read = {
+                ".".join(part for part in (table.db, table.name) if part).lower()
+                for table in sqlglot.parse_one(sql, read="duckdb").find_all(exp.Table)
+            }
+            found = [t for t in self._file_paths if t.lower() in read]
+            if found:
+                return found
+        return list(self._file_paths)
 
     def run_script(self, sql: str) -> None:
         self._con.execute(sql)
 
     def close(self) -> None:
         self._con.close()
+        if self._temp_dir:
+            shutil.rmtree(self._temp_dir, ignore_errors=True)
+            self._temp_dir = None
 
 
 class ADBCPostgresConnector(Connector):

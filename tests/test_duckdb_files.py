@@ -289,3 +289,239 @@ def test_validate_connections_reports_missing_and_refused_files(tmp_path):
     ok = _project(project, FILES)
     result = runner.invoke(app, ["validate", "-m", str(project / "semantic"), "-c", str(ok)])
     assert result.exit_code == 0, result.output
+
+
+# -- security review of #281 ---------------------------------------------------------------
+
+LEAKED_CELL = "SECRET-CELL-7f3a"
+
+
+def _late_bad_row_project(tmp_path: Path) -> Path:
+    """Customers with more rows than DuckDB's CSV sniffer samples (20,480), where only a late
+    row, which the row filter excludes, holds text in `customer_id`. Every row is read for the
+    types, so the column is text, and a dimension that casts it to a number makes DuckDB
+    convert each value: its error would quote the late cell."""
+    path = _project(tmp_path, FILES)
+    model = MODEL.replace(
+        "      - {name: region, type: categorical}",
+        "      - {name: region, type: categorical}\n"
+        "      - {name: code, type: categorical, expr: 'CAST(customer_id AS INTEGER)'}",
+    )
+    (tmp_path / "semantic" / "model.yml").write_text(model, encoding="utf-8")
+    lines = ["customer_id,region", "10,North", "20,South", "30,North"]
+    lines += [f"{1000 + i},Elsewhere" for i in range(25_000)]
+    lines.append(f"{LEAKED_CELL},Elsewhere")
+    (tmp_path / "data" / "customers.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _assert_no_leak(text: str, tmp_path: Path) -> None:
+    assert LEAKED_CELL not in text
+    assert str(tmp_path) not in text
+    assert "customers.csv" not in text
+    assert "Original Line" not in text
+
+
+def test_a_conversion_error_names_the_table_not_the_row_or_the_path(tmp_path):
+    conns = load_connections(_late_bad_row_project(tmp_path))
+    graph = compile_project(load_project(tmp_path / "semantic"))
+    engine = Engine(graph, conns)
+    service = SemanticService(engine, audit_path=tmp_path / "audit.jsonl")
+    request = QueryRequest(
+        metrics=["revenue"], dimensions=["customers.region"], filters=["{customers.code} > 0"]
+    )
+    with pytest.raises(ConnectorError) as info:
+        service.query(request, NORTH)
+    message = str(info.value)
+    # The error does not say which file; the query read both tables.
+    assert message.startswith("could not read the file behind tables `public.orders`, `customers`")
+    _assert_no_leak(message, tmp_path)
+    assert info.value.__cause__ is None and info.value.__suppress_context__
+    engine.close()
+
+
+def test_a_conversion_error_does_not_leak_over_rest(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from cosmos_semantic.api import create_app
+    from cosmos_semantic.auth import Authenticator, AuthSettings, DevKey
+
+    conns = load_connections(_late_bad_row_project(tmp_path))
+    graph = compile_project(load_project(tmp_path / "semantic"))
+    engine = Engine(graph, conns)
+    settings = AuthSettings(
+        issuer="https://issuer.example",
+        audience="api://cosmos",
+        jwks_url="https://example.invalid/keys",
+        dev_keys={"dev": DevKey(subject="dev@local", user={"region": "North"})},
+    )
+    authenticator = Authenticator(settings, graph.project.user_context)
+    client = TestClient(create_app(SemanticService(engine), authenticator))
+    response = client.post(
+        "/v1/query",
+        headers={"X-API-Key": "dev"},
+        json={
+            "metrics": ["revenue"],
+            "dimensions": ["customers.region"],
+            "filters": ["{customers.code} > 0"],
+        },
+    )
+    assert response.status_code >= 400
+    assert "customers" in response.text
+    _assert_no_leak(response.text, tmp_path)
+    engine.close()
+
+
+def test_a_bad_file_at_connect_names_the_table_only(tmp_path):
+    path = _project(tmp_path, {"public.orders": "data/orders.parquet"})
+    (tmp_path / "data" / "orders.parquet").write_text(LEAKED_CELL, encoding="utf-8")
+    with pytest.raises(ConnectorError, match="behind table `public.orders`") as info:
+        connect(load_connections(path).data_sources["files"])
+    _assert_no_leak(str(info.value), tmp_path)
+    assert "orders.parquet" not in str(info.value)
+
+
+def test_errors_do_not_echo_an_expanded_environment_variable(tmp_path, monkeypatch):
+    secret_dir = "secret-dir-91ab"
+    monkeypatch.setenv("COSMOS_TEST_FILES_DIR", f"../{secret_dir}")
+    project = tmp_path / "project"
+    project.mkdir()
+    files = {"customers": "${COSMOS_TEST_FILES_DIR}/customers.csv"}
+    path = _project(project, files)
+    with pytest.raises(ConnectorError, match="outside") as info:
+        connect(load_connections(path).data_sources["files"])
+    assert secret_dir not in str(info.value)
+
+    result = runner.invoke(
+        app, ["validate", "-m", str(project / "semantic"), "-c", str(path), "--json"]
+    )
+    assert result.exit_code == 1, result.output
+    assert secret_dir not in result.output
+    issues = {i["member"]: i["message"] for i in json.loads(result.output)["issues"]}
+    message = issues["connections:files.files.customers"]
+    assert "outside" in message and "${COSMOS_TEST_FILES_DIR}/customers.csv" in message
+
+
+def test_spill_files_go_to_a_private_folder_and_dot_tmp_is_not_readable(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".tmp").mkdir()
+    (tmp_path / ".tmp" / "x.csv").write_text("a\n1\n", encoding="utf-8")
+    conns = load_connections(_project(tmp_path, {"customers": "data/customers.csv"}))
+    connector = connect(conns.data_sources["files"])
+    for path in (".tmp/x.csv", str(tmp_path / ".tmp" / "x.csv")):
+        with pytest.raises(ConnectorError, match="Permission"):
+            connector.execute(f"SELECT * FROM read_csv('{path}')")
+    temp_dir = connector.execute("SELECT current_setting('temp_directory') AS d").to_pylist()[0][
+        "d"
+    ]
+    assert Path(temp_dir).name.startswith("cosmos-duckdb-") and Path(temp_dir).is_dir()
+    connector.close()
+    assert not Path(temp_dir).exists()
+
+
+def test_a_glob_character_in_the_resolved_path_is_refused(tmp_path):
+    project = tmp_path / "proj[1]"
+    project.mkdir()
+    conns = load_connections(_project(project, {"customers": "data/customers.csv"}))
+    with pytest.raises(ConnectorError, match="glob character"):
+        connect(conns.data_sources["files"])
+
+
+def test_a_path_that_cannot_be_resolved_is_refused(tmp_path):
+    config = DataSourceConfig(type="duckdb", files={"customers": "a" * 5000 + "/x.csv"})
+    config._base_dir = tmp_path
+    with pytest.raises(ConnectorError, match="cannot be resolved|does not exist"):
+        connect(config)
+
+
+# -- semantic review of #281: CSV types ----------------------------------------------------
+
+SALES_MODEL = """\
+version: 1
+semantic_models:
+  - name: sales
+    table: sales
+    entities:
+      - {name: sale, type: primary, expr: id}
+    dimensions:
+      - {name: sold_on, type: categorical, expr: sold_on}
+    measures:
+      - {name: id_total, agg: sum, expr: id}
+      - {name: amount_total, agg: sum, expr: amount}
+      - {name: sale_count, agg: count}
+"""
+
+SALES_CSV = """id,amount,sold_on
+1,0.10,2026-01-02
+2,0.20,2026-01-02
+3,0.30,2026-01-02
+4,19.99,2026-02-01
+5,1234.56,2026-02-01
+"""
+
+# Hand-written, with explicit types: not read through read_csv.
+SALES_TABLE = """
+CREATE TABLE sales (id INTEGER, amount DECIMAL(12, 2), sold_on DATE);
+INSERT INTO sales VALUES
+  (1, 0.10, DATE '2026-01-02'), (2, 0.20, DATE '2026-01-02'), (3, 0.30, DATE '2026-01-02'),
+  (4, 19.99, DATE '2026-02-01'), (5, 1234.56, DATE '2026-02-01');
+"""
+
+SALES_SQL = """
+SELECT sold_on, SUM(id) AS id_total, SUM(amount) AS amount_total, COUNT(*) AS sale_count
+FROM sales GROUP BY sold_on ORDER BY sold_on
+"""
+
+
+def test_reference_csv_against_a_table_with_explicit_types(tmp_path):
+    """Integers and ISO dates give the same values as an explicitly typed table; CSV decimals
+    are DOUBLE (as the quickstart says), so they agree within floating-point rounding."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "sales.csv").write_text(SALES_CSV, encoding="utf-8")
+    (tmp_path / "semantic").mkdir()
+    (tmp_path / "semantic" / "model.yml").write_text(SALES_MODEL, encoding="utf-8")
+    path = tmp_path / "connections.yml"
+    path.write_text(
+        "data_sources:\n  files:\n    type: duckdb\n    files:\n      sales: data/sales.csv\n",
+        encoding="utf-8",
+    )
+    engine = Engine(compile_project(load_project(tmp_path / "semantic")), load_connections(path))
+    request = QueryRequest(
+        metrics=["id_total", "amount_total", "sale_count"],
+        dimensions=["sales.sold_on"],
+        order_by=["sales.sold_on"],
+    )
+    cosmos = engine.query(request, Principal(channel="api")).to_pylist()
+    types = engine.connector("files").execute(
+        "SELECT typeof(id) AS i, typeof(amount) AS a, typeof(sold_on) AS d FROM sales LIMIT 1"
+    )
+    engine.close()
+    assert types.to_pylist() == [{"i": "BIGINT", "a": "DOUBLE", "d": "DATE"}]
+
+    con = duckdb.connect()
+    con.execute(SALES_TABLE)
+    expected = con.execute(SALES_SQL).fetchall()
+    con.close()
+
+    assert len(cosmos) == len(expected) == 2
+    for row, (sold_on, id_total, amount_total, sale_count) in zip(cosmos, expected, strict=True):
+        assert row["sales__sold_on"] == sold_on
+        assert row["id_total"] == id_total
+        assert row["sale_count"] == sale_count
+        assert isinstance(amount_total, Decimal)
+        assert abs(Decimal(str(row["amount_total"])) - amount_total) < Decimal("1e-9")
+    assert expected[0][2] == Decimal("0.60")
+
+
+def test_csv_types_are_detected_from_every_row(tmp_path):
+    """A decimal after DuckDB's 20,480-row sample is not rounded: 30,000 rows of 1 and one of
+    1.5 sum to 30001.5."""
+    (tmp_path / "data").mkdir()
+    lines = ["x"] + ["1"] * 30_000 + ["1.5"]
+    (tmp_path / "data" / "values.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    config = DataSourceConfig(type="duckdb", files={"vals": "data/values.csv"})
+    config._base_dir = tmp_path
+    connector = connect(config)
+    assert connector.execute("SELECT sum(x) AS s FROM vals").to_pylist() == [{"s": 30001.5}]
+    connector.close()
