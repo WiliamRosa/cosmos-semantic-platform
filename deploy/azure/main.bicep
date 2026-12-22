@@ -43,6 +43,16 @@ param oidcAudience string = ''
 ])
 param dataSourceMode string = 'demo'
 
+@description('How many of the dataSources items to use, when dataSourceMode is databases: 1 to 5, as text, as the deployment wizard sends it.')
+@allowed([
+  '1'
+  '2'
+  '3'
+  '4'
+  '5'
+])
+param dataSourceCount string = '1'
+
 @description('Type of your own database, when dataSourceMode is customer: postgres (PostgreSQL, Azure Database for PostgreSQL) or sqlserver (Azure SQL Database, SQL Server).')
 @allowed([
   'postgres'
@@ -69,9 +79,9 @@ param dataSourcePassword string = ''
 @description('Schema whose tables to model, for the suggested cosmos bootstrap command. Empty means public for postgres, dbo for sqlserver.')
 param dataSourceSchema string = ''
 
-@description('Your own databases, when dataSourceMode is databases (omit otherwise): {count, items}, as the deployment wizard builds it. Each item has name, type (postgres, sqlserver, mysql, oracle, snowflake, databricks or trino), mode (fields or connectionString), host, port, database, user, password and schema for fields, or connectionString (a JDBC URL, an ADO.NET string or the native URI) with the optional csUser and csPassword. The first item is the default source. Every password and connection string is stored only as a Key Vault secret.')
+@description('Your own databases, when dataSourceMode is databases: {items}, as the deployment wizard builds it. Each item has name, type (postgres, sqlserver, mysql, oracle, snowflake, databricks or trino), mode (fields or connectionString), host, port, database, user, password and schema for fields, or connectionString (a JDBC URL, an ADO.NET string or the native URI) with the optional csUser and csPassword. The first item is the default source. Every password and connection string is stored only as a Key Vault secret.')
 @secure()
-param dataSources object?
+param dataSources object = {}
 
 var uniqueSuffix = uniqueString(resourceGroup().id)
 var logAnalyticsName = '${namePrefix}-logs-${uniqueSuffix}'
@@ -82,7 +92,7 @@ var identityName = '${namePrefix}-identity-${uniqueSuffix}'
 var customerDatabase = dataSourceMode == 'customer'
 var multiDatabase = dataSourceMode == 'databases'
 // The wizard leaves out hidden fields and sends the count as text, hence .? and int().
-var dsItems = multiDatabase ? take(dataSources.?items ?? [], int(dataSources.?count ?? '0')) : []
+var dsItems = multiDatabase ? take(dataSources.?items ?? [], int(dataSourceCount)) : []
 var dsFieldTypes = [
   'postgres'
   'sqlserver'

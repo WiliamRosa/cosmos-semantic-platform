@@ -9,7 +9,7 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
-- Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the `dataSources` template parameter is nullable with no default. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.
+- Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the number of databases reaches the template as its own parameter, `dataSourceCount` (`'1'` to `'5'`), instead of inside `dataSources`. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.
 
 ## [0.8.0] - 2026-12-22
 

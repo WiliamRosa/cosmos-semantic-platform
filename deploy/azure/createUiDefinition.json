@@ -1371,8 +1371,8 @@
       "oidcIssuer": "[steps('identity').oidcIssuer]",
       "oidcAudience": "[steps('identity').oidcAudience]",
       "dataSourceMode": "[steps('dataSource').dataSourceMode]",
+      "dataSourceCount": "[steps('dataSource').databaseCount]",
       "dataSources": {
-        "count": "[steps('dataSource').databaseCount]",
         "items": [
           {
             "name": "[steps('dataSource').database1.name]",
