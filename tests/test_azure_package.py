@@ -467,9 +467,9 @@ def test_wizard_dropdowns_fit_the_parameters_they_feed():
                 continue
             ref = f"steps('{step['name']}').{element['name']}"
             fed = [k for k, v in ui["parameters"]["outputs"].items() if ref in json.dumps(v)]
-            assert len(fed) == 1 and isinstance(
-                ui["parameters"]["outputs"][fed[0]], str
-            ), f"{ref} must feed exactly one plain output, not {fed}"
+            assert len(fed) == 1 and isinstance(ui["parameters"]["outputs"][fed[0]], str), (
+                f"{ref} must feed exactly one plain output, not {fed}"
+            )
             values = [a["value"] for a in allowed]
             m = re.search(rf"^param {fed[0]} string = '([^']*)'", bicep, re.MULTILINE)
             assert params[fed[0]] and m and m.group(1) in values, (
