@@ -35,10 +35,11 @@ param oidcIssuer string = ''
 @description('Microsoft Entra ID application (client) ID or API audience for COSMOS_OIDC_AUDIENCE. Leave empty to deploy the demo in anonymous/test mode; required when dataSourceMode is customer.')
 param oidcAudience string = ''
 
-@description('Data the app answers from: demo (the bundled e-commerce sample on DuckDB) or customer (your own database, below). customer requires oidcIssuer and oidcAudience: ARM has no clean way to fail on that here, so the wizard requires them and the container refuses to start without them, never serving a customer database anonymously.')
+@description('Data the app answers from: demo (the bundled e-commerce sample on DuckDB), databases (several of your own databases, in dataSources; the wizard of package 1.2.0 and later) or customer (a single database in the dataSource* parameters below, as package 1.1.0 deployed it). databases and customer require oidcIssuer and oidcAudience: ARM has no clean way to fail on that here, so the wizard requires them and the container refuses to start without them, never serving a customer database anonymously.')
 @allowed([
   'demo'
   'customer'
+  'databases'
 ])
 param dataSourceMode string = 'demo'
 
@@ -68,6 +69,10 @@ param dataSourcePassword string = ''
 @description('Schema whose tables to model, for the suggested cosmos bootstrap command. Empty means public for postgres, dbo for sqlserver.')
 param dataSourceSchema string = ''
 
+@description('Your own databases, when dataSourceMode is databases: {count, items}, as the deployment wizard builds it. Each item has name, type (postgres, sqlserver, mysql, oracle, snowflake, databricks or trino), mode (fields or connectionString), host, port, database, user, password and schema for fields, or connectionString (a JDBC URL, an ADO.NET string or the native URI) with the optional csUser and csPassword. The first item is the default source. Every password and connection string is stored only as a Key Vault secret.')
+@secure()
+param dataSources object = {}
+
 var uniqueSuffix = uniqueString(resourceGroup().id)
 var logAnalyticsName = '${namePrefix}-logs-${uniqueSuffix}'
 var envName = '${namePrefix}-env-${uniqueSuffix}'
@@ -75,6 +80,19 @@ var appName = '${namePrefix}-app-${uniqueSuffix}'
 var keyVaultName = take('${namePrefix}kv${uniqueSuffix}', 24)
 var identityName = '${namePrefix}-identity-${uniqueSuffix}'
 var customerDatabase = dataSourceMode == 'customer'
+var multiDatabase = dataSourceMode == 'databases'
+// The wizard leaves out hidden fields and sends the count as text, hence .? and int().
+var dsItems = multiDatabase ? take(dataSources.?items ?? [], int(dataSources.?count ?? '0')) : []
+var dsFieldTypes = [
+  'postgres'
+  'sqlserver'
+  'mysql'
+  'oracle'
+]
+// Snowflake, Databricks and Trino always connect with a connection string.
+var dsByString = [for item in dsItems: !contains(dsFieldTypes, item.?type ?? '') || (item.?mode ?? 'fields') == 'connectionString']
+var dsHasPassword = [for (item, i) in dsItems: dsByString[i] && !empty(item.?csPassword ?? '')]
+var keyVaultUri = 'https://${keyVaultName}${environment().suffixes.keyvaultDns}'
 // Key Vault secret and Container Apps secret names: lowercase letters, digits and hyphens.
 var dataSourcePasswordSecretName = 'data-source-password'
 
@@ -152,6 +170,26 @@ resource dataSourcePasswordSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01'
   }
 }
 
+// The password or connection string of each of your own databases, when dataSourceMode is
+// databases; and the password given next to a connection string that has none.
+resource dsSecrets 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = [for (item, i) in dsItems: {
+  parent: keyVault
+  name: 'ds-${i}-secret'
+  properties: {
+    value: dsByString[i] ? (item.?connectionString ?? '') : (item.?password ?? '')
+    contentType: dsByString[i] ? 'Connection string of a Cosmos Semantic data source' : 'Password of a Cosmos Semantic data source login'
+  }
+}]
+
+resource dsPasswords 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = [for (item, i) in dsItems: if (dsHasPassword[i]) {
+  parent: keyVault
+  name: 'ds-${i}-password'
+  properties: {
+    value: item.?csPassword ?? ''
+    contentType: 'Password of a Cosmos Semantic data source login'
+  }
+}]
+
 // AcrPull, granted to the Container App's identity only when registryResourceId
 // is set, so a private registry (e.g. an ACR used while testing) can be
 // pulled from without storing a registry password anywhere. A module because
@@ -203,6 +241,20 @@ var appConfiguration = {
 // Only for the customer's database, so the demo deployment stays exactly what
 // it was. A Key Vault reference without a version: Container Apps reads the
 // latest version of the secret with the user-assigned identity.
+// Key Vault references for each of your own databases (dataSourceMode databases).
+var dsSecretRefs = [for (item, i) in dsItems: {
+  name: 'ds-${i}-secret'
+  keyVaultUrl: '${keyVaultUri}/secrets/ds-${i}-secret'
+  identity: identity.id
+}]
+var dsPasswordRefs = [for (item, i) in dsItems: dsHasPassword[i] ? [
+  {
+    name: 'ds-${i}-password'
+    keyVaultUrl: '${keyVaultUri}/secrets/ds-${i}-password'
+    identity: identity.id
+  }
+] : []]
+
 var dataSourceConfiguration = customerDatabase ? {
   secrets: [
     {
@@ -211,6 +263,8 @@ var dataSourceConfiguration = customerDatabase ? {
       identity: identity.id
     }
   ]
+} : multiDatabase ? {
+  secrets: concat(dsSecretRefs, flatten(dsPasswordRefs))
 } : {}
 
 var identityEnv = [
@@ -257,6 +311,41 @@ var dataSourceEnv = customerDatabase ? [
   }
 ] : []
 
+// cosmos_semantic.azure_runtime builds connections.yml from these: COSMOS_DATA_SOURCES holds only
+// the non-secret settings; each password or connection string comes through secretRef.
+var dsPublic = [for (item, i) in dsItems: {
+  name: item.?name ?? ''
+  type: item.?type ?? ''
+  mode: dsByString[i] ? 'connectionString' : 'fields'
+  host: dsByString[i] ? '' : (item.?host ?? '')
+  port: dsByString[i] ? '' : (item.?port ?? '')
+  database: dsByString[i] ? '' : (item.?database ?? '')
+  user: dsByString[i] ? (item.?csUser ?? '') : (item.?user ?? '')
+  schema: dsByString[i] ? '' : (item.?schema ?? '')
+}]
+
+var dsSecretEnv = [for (item, i) in dsItems: {
+  name: 'COSMOS_DS_SECRET_${i}'
+  secretRef: 'ds-${i}-secret'
+}]
+var dsPasswordEnv = [for (item, i) in dsItems: dsHasPassword[i] ? [
+  {
+    name: 'COSMOS_DS_PASSWORD_${i}'
+    secretRef: 'ds-${i}-password'
+  }
+] : []]
+
+var dsEnv = multiDatabase ? concat(
+  [
+    {
+      name: 'COSMOS_DATA_SOURCES'
+      value: string(dsPublic)
+    }
+  ],
+  dsSecretEnv,
+  flatten(dsPasswordEnv)
+) : []
+
 resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
   name: appName
   location: location
@@ -278,7 +367,7 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json('0.5')
             memory: '1Gi'
           }
-          env: concat(identityEnv, dataSourceEnv)
+          env: concat(identityEnv, dataSourceEnv, dsEnv)
           probes: [
             {
               type: 'Liveness'
@@ -302,7 +391,7 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
   // secret and the identity's role on the vault must exist first. acrPullRole
   // is a module reference; Bicep allows depending on a conditional module the
   // same way it allows depending on a conditional resource.
-  dependsOn: empty(registryResourceId) ? [keyVaultSecretsUserRole, dataSourcePasswordSecret] : [keyVaultSecretsUserRole, dataSourcePasswordSecret, acrPullRole]
+  dependsOn: empty(registryResourceId) ? [keyVaultSecretsUserRole, dataSourcePasswordSecret, dsSecrets, dsPasswords] : [keyVaultSecretsUserRole, dataSourcePasswordSecret, dsSecrets, dsPasswords, acrPullRole]
 }
 
 @description('The public URL of the deployed Cosmos Semantic instance (REST API, MCP server and read-only console).')
