@@ -27,7 +27,7 @@ Authorization: Bearer <token>
 | --- | --- | --- |
 | Identity provider (production) | `COSMOS_OIDC_ISSUER` and `COSMOS_OIDC_AUDIENCE`, such as Microsoft Entra ID | An access token from the provider for that audience. Cosmos only validates tokens; it never issues them |
 | Development API keys (pilots) | `COSMOS_DEV_API_KEYS`, a file with `keys: {<key>: {subject, user}}` | The key, as `Authorization: Bearer <key>` or `X-API-Key: <key>` |
-| Anonymous (local development and demos) | `cosmos serve --allow-anonymous` | Nothing. Anyone who reaches the server can use it |
+| Anonymous (local development and demos) | `cosmos serve --allow-anonymous`, or `cosmos serve --demo ecommerce` | Nothing. Anyone who reaches the server can use it. On `127.0.0.1` or `localhost` (always `127.0.0.1` with `--demo`) the server answers only a `Host` of `127.0.0.1` or `localhost`, so connect by one of those names |
 
 When the server sets `COSMOS_QUERY_RATE_LIMIT` (such as `60/minute`, DEC-158), each user runs at
 most that many queries; past it, the tools `query`, `dimension_values`, `explain_change` and
