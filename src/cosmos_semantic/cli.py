@@ -3084,8 +3084,8 @@ def serve(
         identity = [n for n in ("COSMOS_OIDC_ISSUER", "COSMOS_DEV_API_KEYS") if os.environ.get(n)]
         if identity:
             typer.secho(
-                f"warning: {' and '.join(identity)} set: credentials are checked when sent, "
-                "but --demo also accepts calls without them",
+                f"warning: {' and '.join(identity)} set: --demo requires credentials, as "
+                "`cosmos serve` does; unset them to use the demo without credentials",
                 fg=typer.colors.YELLOW,
                 err=True,
             )
@@ -3117,7 +3117,7 @@ def serve(
         mcp_app=mcp_app,
         public_url=os.environ.get("COSMOS_PUBLIC_URL"),
     )
-    if allow_anonymous and host == DEMO_HOST:
+    if allow_anonymous and host in LOOPBACK_HOSTS:
         _loopback_hosts_only(api)
     uvicorn.run(api, host=host, port=port)
 

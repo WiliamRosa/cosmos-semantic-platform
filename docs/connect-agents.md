@@ -27,7 +27,7 @@ Authorization: Bearer <token>
 | --- | --- | --- |
 | Identity provider (production) | `COSMOS_OIDC_ISSUER` and `COSMOS_OIDC_AUDIENCE`, such as Microsoft Entra ID | An access token from the provider for that audience. Cosmos only validates tokens; it never issues them |
 | Development API keys (pilots) | `COSMOS_DEV_API_KEYS`, a file with `keys: {<key>: {subject, user}}` | The key, as `Authorization: Bearer <key>` or `X-API-Key: <key>` |
-| Anonymous (local development and demos) | `cosmos serve --allow-anonymous`, or `cosmos serve --demo ecommerce` | Nothing. Anyone who reaches the server can use it. On `127.0.0.1` (always, with `--demo`) the server answers only a `Host` of `127.0.0.1` or `localhost`, so connect by one of those names |
+| Anonymous (local development and demos) | `cosmos serve --allow-anonymous`, or `cosmos serve --demo ecommerce` | Nothing. Anyone who reaches the server can use it. On `127.0.0.1` or `localhost` (always `127.0.0.1` with `--demo`) the server answers only a `Host` of `127.0.0.1` or `localhost`, so connect by one of those names |
 
 The MCP endpoint is an OAuth protected resource. A request without a valid token gets HTTP 401
 with a `WWW-Authenticate` header that points to `/.well-known/oauth-protected-resource`, which

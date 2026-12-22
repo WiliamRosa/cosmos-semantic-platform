@@ -48,12 +48,13 @@ cosmos serve --demo ecommerce      # or: cosmos serve --demo tpch
 `cosmos serve --demo` (DEC-140) does `cosmos init --demo <name>` and `cosmos demo-data` into a
 `cosmos-demo` folder of the current directory, then serves it: open
 <http://127.0.0.1:8080/console>. It runs in development mode, which accepts calls without
-credentials (even when `COSMOS_OIDC_ISSUER` or `COSMOS_DEV_API_KEYS` is set; it warns then), so:
+credentials. (When `COSMOS_OIDC_ISSUER` or `COSMOS_DEV_API_KEYS` is set, it warns and requires
+credentials, as `cosmos serve` does; unset them to use the demo without credentials.) So:
 
 - it listens on `127.0.0.1` only and refuses any other `--host`, and answers only requests whose
   `Host` is `127.0.0.1` or `localhost` (any port; others get 400), so a web page cannot reach it
-  through DNS rebinding. `cosmos serve --allow-anonymous` on `127.0.0.1` checks the `Host` the
-  same way;
+  through DNS rebinding. `cosmos serve --allow-anonymous` on `127.0.0.1` or `localhost` checks
+  the `Host` the same way;
 - it takes no `--model` or `--connections`;
 - the demo's data goes only into `cosmos-demo/data/<name>.duckdb`, whatever `COSMOS_DUCKDB_PATH`
   says.

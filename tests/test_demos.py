@@ -427,6 +427,10 @@ def test_anonymous_loopback_serve_checks_the_host_too(served, tmp_path):
     assert runner.invoke(app, ["serve", "--allow-anonymous"]).exit_code == 0
     assert _get(served.apps[-1], "localhost:8080").status_code == 200
     assert _get(served.apps[-1], "evil.example").status_code == 400
+    assert runner.invoke(app, ["serve", "--allow-anonymous", "--host", "localhost"]).exit_code == 0
+    assert served[-1]["host"] == "localhost"
+    assert _get(served.apps[-1], "localhost:8080").status_code == 200
+    assert _get(served.apps[-1], "evil.example").status_code == 400
     # Bound elsewhere on purpose, the server keeps answering any Host, as before.
     assert runner.invoke(app, ["serve", "--allow-anonymous", "--host", "0.0.0.0"]).exit_code == 0
     assert _get(served.apps[-1], "evil.example").status_code == 200
@@ -496,5 +500,7 @@ def test_serve_demo_warns_when_identity_is_configured(served, tmp_path, monkeypa
     monkeypatch.setenv("COSMOS_DEV_API_KEYS", str(keys))
     result = CliRunner().invoke(app, ["serve", "--demo", "ecommerce"])
     assert result.exit_code == 0, result.output
-    assert "warning: COSMOS_DEV_API_KEYS set" in result.output
+    assert "warning: COSMOS_DEV_API_KEYS set: --demo requires credentials" in result.output
     assert "calls without credentials are accepted" not in result.output
+    # Fails closed: with identity configured, a call without credentials is refused.
+    assert _get(served.apps[0], "127.0.0.1:8080").status_code == 401
