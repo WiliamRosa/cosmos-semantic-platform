@@ -9,12 +9,19 @@ such as who queried the members a change affects.
 Reconciliation cases (DEC-45) are declared by the operator in a file (``COSMOS_CHECK_CASES``,
 the format ``cosmos check --cases`` reads). The API and MCP run them by id, never SQL from the
 caller, and refuse a case when a row filter applies to it: row filters cannot be applied to its
-hand-written SQL, so its row diff could show rows the caller may not see."""
+hand-written SQL, so its row diff could show rows the caller may not see.
+
+``COSMOS_QUERY_RATE_LIMIT`` (DEC-158, off by default) limits how many queries each caller runs:
+``query``, ``dimension_values`` and ``explain_change`` (one request each) take a token from the
+caller's bucket (``QueryRateLimiter``); over the limit they raise a RateLimitError, audited,
+before anything is compiled or run. Showing SQL (``compile``) does not reach the database and
+is not limited."""
 
 from __future__ import annotations
 
 import datetime as dt
 import decimal
+import hashlib
 import json
 import logging
 import math
@@ -23,6 +30,7 @@ import re
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -74,6 +82,13 @@ MAX_RECONCILE_DIFF_ROWS = 200
 # Least time between two runs of the same case through the API or MCP, in seconds; the
 # default of COSMOS_RECONCILE_MIN_INTERVAL.
 RECONCILE_MIN_INTERVAL = 60.0
+# DEC-158: the periods COSMOS_QUERY_RATE_LIMIT accepts (`60/minute`), in seconds.
+QUERY_RATE_PERIODS = {"second": 1.0, "minute": 60.0, "hour": 3600.0}
+QUERY_RATE_RE = re.compile(r"\s*([0-9]{1,9})\s*/\s*(second|minute|hour)\s*", re.IGNORECASE)
+# Most callers whose buckets the query rate limiter keeps at once (DEC-158). Past it, buckets
+# that have refilled are dropped first (they are the same as a new one), then the least
+# recently used.
+MAX_RATE_BUCKETS = 10_000
 
 # DEC-109: the caveat of every answer produced under the console's View as.
 VIEW_AS_CAVEAT = (
@@ -730,6 +745,95 @@ class _LockedConnector:
         raise AttributeError(f"`{name}` is not available on a reconciliation's connector")
 
 
+class QueryRateLimiter:
+    """A token bucket per caller (DEC-158): each holds at most ``count`` tokens and refills at
+    ``count`` per ``period`` seconds, so a caller may run ``count`` queries at once, then one
+    every ``period / count`` seconds. Thread-safe; kept in memory, per process.
+
+    Callers are keyed by ``rate_key``: a hash of the subject, so a key's size does not depend
+    on what a credential carries. At most ``max_buckets`` buckets are kept; a bucket untouched
+    for a whole ``period`` is full, the same as no bucket, so those go first, then the least
+    recently used (which resets that caller's bucket)."""
+
+    def __init__(
+        self,
+        count: int,
+        period: float,
+        *,
+        max_buckets: int = MAX_RATE_BUCKETS,
+        clock: Any = time.monotonic,
+    ) -> None:
+        if count < 1 or period <= 0:
+            raise ValueError("a rate limit needs at least one query per period")
+        self.count = count
+        self.period = period
+        self.max_buckets = max_buckets
+        self._clock = clock
+        self._rate = count / period
+        self._lock = threading.Lock()
+        # key -> (tokens, last update), least recently used first.
+        self._buckets: OrderedDict[str, tuple[float, float]] = OrderedDict()
+
+    @classmethod
+    def parse(cls, raw: str | None, **kwargs: Any) -> QueryRateLimiter | None:
+        """``None`` (no limit) for an empty value; ``60/minute``, ``5/second`` or ``1000/hour``
+        otherwise. Anything else is a ModelError that names the expected format."""
+        if raw is None or not raw.strip():
+            return None
+        match = QUERY_RATE_RE.fullmatch(raw)
+        if match is None or int(match.group(1)) < 1:
+            raise ModelError(
+                "COSMOS_QUERY_RATE_LIMIT must be a number of queries per second, minute or "
+                "hour, such as `60/minute`"
+            )
+        return cls(int(match.group(1)), QUERY_RATE_PERIODS[match.group(2).lower()], **kwargs)
+
+    def describe(self) -> str:
+        unit = next(k for k, v in QUERY_RATE_PERIODS.items() if v == self.period)
+        return f"{self.count}/{unit}"
+
+    @staticmethod
+    def rate_key(principal: Principal) -> str:
+        """The caller a bucket belongs to: the subject (an API key's or an OIDC token's),
+        hashed, on every channel, so REST and MCP share one bucket. The anonymous caller, and a
+        token without a subject, share the `anonymous` bucket."""
+        if principal.local_anonymous or not principal.subject:
+            return "anonymous"
+        return "subject:" + hashlib.sha256(principal.subject.encode("utf-8")).hexdigest()
+
+    def take(self, key: str) -> float:
+        """Takes a token from ``key``'s bucket: 0.0 when it had one, otherwise the seconds
+        until it will have one (nothing is taken)."""
+        with self._lock:
+            now = self._clock()
+            bucket = self._buckets.pop(key, None)
+            if bucket is None:
+                self._make_room(now)
+                tokens = float(self.count)
+            else:
+                tokens = min(float(self.count), bucket[0] + (now - bucket[1]) * self._rate)
+            if tokens >= 1.0:
+                self._buckets[key] = (tokens - 1.0, now)
+                return 0.0
+            self._buckets[key] = (tokens, now)
+            return (1.0 - tokens) / self._rate
+
+    def _make_room(self, now: float) -> None:
+        # Least recently used first: a bucket untouched for a whole period has refilled, the
+        # same as no bucket, so dropping it changes nothing.
+        while self._buckets:
+            key, (_, last) = next(iter(self._buckets.items()))
+            if now - last < self.period:
+                break
+            del self._buckets[key]
+        # Still full: drop the least recently used bucket, which resets that caller.
+        while len(self._buckets) >= self.max_buckets:
+            self._buckets.popitem(last=False)
+
+    def __len__(self) -> int:
+        return len(self._buckets)
+
+
 class SemanticService:
     def __init__(
         self,
@@ -740,6 +844,7 @@ class SemanticService:
         cases_path: str | Path | None = None,
         runs_path: str | Path | None = None,
         reconcile_min_interval: float | None = None,
+        query_rate_limit: str | None = None,
     ) -> None:
         self.engine = engine
         self.catalog = Catalog(engine.graph)
@@ -780,6 +885,40 @@ class SemanticService:
             if math.isnan(reconcile_min_interval):
                 raise ModelError("COSMOS_RECONCILE_MIN_INTERVAL must be a number of seconds")
         self.reconcile_min_interval = max(reconcile_min_interval, 0.0)
+        # Queries per caller (COSMOS_QUERY_RATE_LIMIT, DEC-158); None: no limit, the default.
+        # An invalid value is a ModelError here, at startup.
+        if query_rate_limit is None:
+            query_rate_limit = os.environ.get("COSMOS_QUERY_RATE_LIMIT")
+        self.query_limiter = QueryRateLimiter.parse(query_rate_limit)
+
+    def admit_query(
+        self,
+        principal: Principal,
+        request: QueryRequest | dict[str, Any],
+        *,
+        event: str = "query",
+        view_as: dict[str, Any] | None = None,
+    ) -> None:
+        """Takes one query from ``principal``'s rate limit (DEC-158). Over the limit, records
+        the refusal in the audit log and raises a RateLimitError carrying ``retry_after``.
+        Does nothing when no limit is set."""
+        limiter = self.query_limiter
+        if limiter is None:
+            return
+        wait = limiter.take(QueryRateLimiter.rate_key(principal))
+        if not wait:
+            return
+        # Rounded up, ignoring float noise (20.000000001 seconds is 20).
+        retry_after = max(1, math.ceil(wait - 1e-6))
+        exc = RateLimitError(
+            f"the query rate limit ({limiter.describe()}) is reached for this caller; "
+            f"try again in {retry_after} seconds",
+            retry_after=retry_after,
+        )
+        self._audit(
+            {"request": request, "principal": principal, "view_as": view_as}, error=exc, event=event
+        )
+        raise exc
 
     def compile(
         self,
@@ -806,7 +945,24 @@ class SemanticService:
     ) -> dict[str, Any]:
         """Runs ``request`` as ``principal``. ``view_as`` (DEC-109, set only by the console's
         View as, ``cosmos_semantic.view_as``) marks the evidence and the audit record as
-        produced under View as, inside the signature when evidence is signed."""
+        produced under View as, inside the signature when evidence is signed. Counts against
+        the caller's query rate limit (``admit_query``)."""
+        self.admit_query(principal, request, view_as=view_as)
+        return self._run_query(
+            request, principal, max_rows=max_rows, query_id=query_id, view_as=view_as
+        )
+
+    def _run_query(
+        self,
+        request: QueryRequest,
+        principal: Principal,
+        *,
+        max_rows: int | None = None,
+        query_id: str | None = None,
+        view_as: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """``query`` without the rate limit: for the queries of one `explain_change`, which
+        counts once."""
         started = time.perf_counter()
         compiled = self.compile(request, principal, view_as=view_as)
         # Pin the reference date in the request, so the audit record replays the same "today".
@@ -941,6 +1097,7 @@ class SemanticService:
                 for f in filters
             ]
         context: dict[str, Any] = {"request": request, "principal": principal, "filters": filters}
+        self.admit_query(principal, request, event="dimension_values")
         try:
             graph = self.engine.graph
             ref = graph.resolve_dimension(dimension)
@@ -1021,6 +1178,8 @@ class SemanticService:
             "request": change.model_dump(mode="json", exclude_defaults=True),
             "principal": principal,
         }
+        # One request counts once against the rate limit, although it runs four queries.
+        self.admit_query(principal, context["request"], event="explain_change")
         try:
             plan = self._plan_change(change)
         except CosmosError as exc:
@@ -1067,13 +1226,13 @@ class SemanticService:
                         "several values, so the contributions would not add up to the change; "
                         "split by a dimension each row has one value of"
                     )
-            results = {side: self.query(grid, principal) for side, grid in grids.items()}
+            results = {side: self._run_query(grid, principal) for side, grid in grids.items()}
             if any(r["row_count"] > CHANGE_FETCH_CEILING for r in results.values()):
                 raise QueryError(
                     f"the dimensions have more than {CHANGE_FETCH_CEILING} combinations of "
                     "values in a period; use fewer dimensions or narrow the filters"
                 )
-            whole = {side: self.query(total, principal) for side, total in totals.items()}
+            whole = {side: self._run_query(total, principal) for side, total in totals.items()}
             if shape["kind"] == "additive":
                 answer = _contributions(change, plan, results, whole)
             else:
@@ -1307,7 +1466,8 @@ class SemanticService:
                     wait = max(1, round(self.reconcile_min_interval - (now - last)))
                     raise RateLimitError(
                         f"case `{case.id}` ran less than {self.reconcile_min_interval:g} "
-                        f"seconds ago; try again in {wait} seconds"
+                        f"seconds ago; try again in {wait} seconds",
+                        retry_after=wait,
                     )
                 self._last_reconciled[case.id] = now
                 # This run replaces the kept report, even when it errors: without a runs log

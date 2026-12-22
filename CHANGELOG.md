@@ -7,6 +7,18 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- A per-caller rate limit on queries over REST and MCP (DEC-158). With
+  `COSMOS_QUERY_RATE_LIMIT` set (`60/minute`; also `/second` and `/hour`; off by default),
+  `cosmos serve` keeps a token bucket per caller (the subject of an API key or OIDC token, shared
+  by REST and MCP, or the anonymous caller). Over the limit, `POST /v1/query`, the dimension
+  values routes and `POST /v1/explain-change` answer 429 with a `Retry-After` header, and the
+  MCP tools `query`, `dimension_values` and `explain_change` answer a `RateLimitError` with
+  `retry_after_seconds`; every refusal is written to the audit log. Showing SQL is not limited.
+  An invalid value stops the server at startup. The 429 of `COSMOS_RECONCILE_MIN_INTERVAL` now
+  carries `Retry-After` too. See [the architecture](docs/architecture.md#security).
+
 ### Fixed
 
 - Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the number of databases reaches the template as its own parameter, `dataSourceCount` (`'1'` to `'5'`), instead of inside `dataSources`. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.

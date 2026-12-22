@@ -29,6 +29,11 @@ Authorization: Bearer <token>
 | Development API keys (pilots) | `COSMOS_DEV_API_KEYS`, a file with `keys: {<key>: {subject, user}}` | The key, as `Authorization: Bearer <key>` or `X-API-Key: <key>` |
 | Anonymous (local development and demos) | `cosmos serve --allow-anonymous` | Nothing. Anyone who reaches the server can use it |
 
+When the server sets `COSMOS_QUERY_RATE_LIMIT` (such as `60/minute`, DEC-158), each user runs at
+most that many queries; past it, the tools `query`, `dimension_values` and `explain_change`
+answer `RateLimitError` with `retry_after_seconds`, and REST answers 429 with `Retry-After`.
+Showing SQL is not limited. See [the architecture](architecture.md#security).
+
 The MCP endpoint is an OAuth protected resource. A request without a valid token gets HTTP 401
 with a `WWW-Authenticate` header that points to `/.well-known/oauth-protected-resource`, which
 names the identity provider, so clients that support the MCP authorization spec can sign the
