@@ -9,6 +9,16 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Display formats on metrics (DEC-162). A metric can declare
+  `format: {type: currency, currency: BRL, decimals: 2}`, with `type` one of `number`,
+  `integer`, `percent` (the value is a fraction) or `currency` (an ISO 4217 `currency`
+  required), and optional `decimals` (0 to 10). Unknown types, codes that are not ISO 4217
+  currencies and inconsistent fields are refused with a clear error. Query result columns, the
+  evidence (`metrics[].format`), `GET /v1/members`, `GET /v1/explain/{name}`, the MCP tools
+  `list_members` and `explain` and the console catalog state it when declared; the console's
+  Explore page renders values with it through `Intl.NumberFormat`. Metadata only: the numbers,
+  the generated SQL and, for metrics without a format, the model hash and the evidence do not
+  change. See `docs/semantic-model.md#display-format`.
 - The console's Fresh trust badge reads freshness from the latest `cosmos check` (DEC-116).
   It reads the freshness each check with a data source records in the runs log (DEC-90, see
   `docs/ci.md`), so the catalog still runs no data query. Per declared model, on today's date in

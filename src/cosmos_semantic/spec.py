@@ -217,11 +217,96 @@ class ReconciliationSettings(_Base):
         )
 
 
+# Active ISO 4217 currency codes (DEC-162), for a metric's `format: {type: currency}`. Fund
+# and precious-metal codes (XAU, XDR, ...) are left out: no metric is displayed in them.
+CURRENCY_CODES = frozenset(
+    """
+    AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN
+    BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD
+    FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY
+    KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP
+    MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR
+    RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT
+    TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XCG XOF XPF YER ZAR
+    ZMW ZWG
+    """.split()
+)
+
+FORMAT_TYPES = ("number", "integer", "percent", "currency")
+
+
+class MetricFormat(_Base):
+    """How a metric's values are displayed (DEC-162). Metadata only: it never changes the
+    number computed or the SQL generated."""
+
+    type: Literal["number", "integer", "percent", "currency"] = Field(
+        description=(
+            "`number`, `integer` (no decimals), `percent` (the value is a fraction: 0.25 "
+            "displays as 25%) or `currency` (needs `currency`)."
+        )
+    )
+    currency: str | None = Field(
+        None,
+        description="ISO 4217 code, such as `BRL` or `USD`. Required for, and only for, `currency`.",
+    )
+    decimals: int | None = Field(
+        None,
+        ge=0,
+        le=10,
+        strict=True,
+        description=(
+            "Digits after the decimal point, 0 to 10. Default: the display's own (2 for most "
+            "currencies, up to 2 for numbers and 1 for percentages)."
+        ),
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _known_type(cls, data: Any) -> Any:
+        # A clearer message than Literal's for the most likely mistake.
+        if isinstance(data, dict) and "type" in data and data["type"] not in FORMAT_TYPES:
+            raise ValueError(
+                f"unknown format type {data['type']!r}; use one of: {', '.join(FORMAT_TYPES)}"
+            )
+        return data
+
+    @model_validator(mode="after")
+    def _consistent(self) -> MetricFormat:
+        if self.type == "currency":
+            if self.currency is None:
+                raise ValueError(
+                    "a `currency` format needs `currency`, an ISO 4217 code such as `BRL`"
+                )
+            if self.currency not in CURRENCY_CODES:
+                raise ValueError(
+                    f"`currency` {self.currency!r} is not an ISO 4217 currency code "
+                    "(three upper-case letters, such as `BRL`, `USD` or `EUR`)"
+                )
+        elif self.currency is not None:
+            raise ValueError(
+                f"`currency` applies only to `type: currency`, not to `type: {self.type}`"
+            )
+        if self.type == "integer" and self.decimals not in (None, 0):
+            raise ValueError("an `integer` format has no decimals; use `type: number`")
+        return self
+
+    def metadata(self) -> dict[str, Any]:
+        """The format as results, evidence and the catalog state it: only the fields set."""
+        return self.model_dump(exclude_none=True)
+
+
 class _MetricBase(_Base):
     name: Name
     description: str | None = None
     label: str | None = None
     owner: str | None = Field(None, description="Team responsible for the definition.")
+    format: MetricFormat | None = Field(
+        None,
+        description=(
+            "How values are displayed (DEC-162), such as `{type: currency, currency: BRL, "
+            "decimals: 2}`. Metadata only: the numbers and the SQL do not change."
+        ),
+    )
     reconciliation: ReconciliationSettings | None = Field(
         None,
         description=(
@@ -238,6 +323,11 @@ class _MetricBase(_Base):
         data = handler(self)
         if self.reconciliation is None and isinstance(data, dict):
             data.pop("reconciliation", None)
+        # The same for a metric without `format` (DEC-162).
+        if self.format is None and isinstance(data, dict):
+            data.pop("format", None)
+        elif isinstance(data, dict) and isinstance(data.get("format"), dict):
+            data["format"] = {k: v for k, v in data["format"].items() if v is not None}
         # The same for a ratio without `denominator_over` (DEC-79).
         if getattr(self, "denominator_over", "") is None and isinstance(data, dict):
             data.pop("denominator_over", None)

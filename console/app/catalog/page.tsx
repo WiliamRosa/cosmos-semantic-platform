@@ -20,6 +20,7 @@ import {
   StateBadge,
 } from "@/components/ui";
 import { type CatalogItem, endpoints, type Labels, type Member, type State } from "@/lib/api";
+import { describeFormat } from "@/lib/format";
 import { type Key, useI18n } from "@/lib/i18n";
 import { useLoad } from "@/lib/session";
 import { markTour } from "@/lib/tour";
@@ -241,6 +242,7 @@ function Filtered({
                   <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
                     {t(`kind.${i.kind}` as Key)}
                     {i.type ? ` · ${i.type}` : ""}
+                    {i.format ? ` · ${describeFormat(i.format)}` : ""}
                   </div>
                   <MemberLink id={i.id}>{i.kind === "concept" ? label(i.label, i.name) : i.name}</MemberLink>
                   {i.description && (
