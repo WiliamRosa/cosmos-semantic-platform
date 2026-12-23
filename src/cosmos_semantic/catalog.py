@@ -24,6 +24,7 @@ class Catalog:
         g = self.graph
         metrics = [
             {"name": m.name, "type": m.type, "description": m.description}
+            | ({"format": m.format.metadata()} if m.format else {})
             for m in g.metrics.values()
         ]
         metrics += [
@@ -149,6 +150,7 @@ class Catalog:
                 "type": metric.type,
                 "description": metric.description,
                 "definition": _metric_text(metric),
+                **({"format": metric.format.metadata()} if metric.format else {}),
                 "concepts": self._concepts(f"metric:{name}"),
                 **self._context(f"metric:{name}"),
             }

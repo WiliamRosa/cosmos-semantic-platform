@@ -376,6 +376,9 @@ class EvidenceBuilder:
             # present when the metric declares one, so other envelopes keep their shape.
             abs_tol, rel_tol = metric.reconciliation.tolerances()
             entry["reconciliation"] = {"abs_tolerance": abs_tol, "rel_tolerance": rel_tol}
+        if metric.format is not None:
+            # How the metric's values are displayed (DEC-162); only present when declared.
+            entry["format"] = metric.format.metadata()
         return entry
 
     def time(

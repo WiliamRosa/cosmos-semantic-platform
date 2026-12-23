@@ -9,6 +9,16 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Display formats on metrics (DEC-162). A metric can declare
+  `format: {type: currency, currency: BRL, decimals: 2}`, with `type` one of `number`,
+  `integer`, `percent` (the value is a fraction) or `currency` (an ISO 4217 `currency`
+  required), and optional `decimals` (0 to 10). Unknown types, codes that are not ISO 4217
+  currencies and inconsistent fields are refused with a clear error. Query result columns, the
+  evidence (`metrics[].format`), `GET /v1/members`, `GET /v1/explain/{name}`, the MCP tools
+  `list_members` and `explain` and the console catalog state it when declared; the console's
+  Explore page renders values with it through `Intl.NumberFormat`. Metadata only: the numbers,
+  the generated SQL and, for metrics without a format, the model hash and the evidence do not
+  change. See `docs/semantic-model.md#display-format`.
 - Verified questions and reconciliation cases for the TPC-H demo (DEC-142). The TPC-H model
   (`examples/tpch/semantic/tpch.yml`, packaged for `cosmos init --demo tpch` and
   `cosmos serve --demo tpch`) declares six verified questions with their expected rows at the

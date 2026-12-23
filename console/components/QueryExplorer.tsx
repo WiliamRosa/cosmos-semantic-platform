@@ -24,6 +24,7 @@ import {
   type StructuredFilter,
 } from "@/lib/api";
 import { downloadName, evidenceJson, saveFile, toCsv } from "@/lib/download";
+import { formatMetricValue, type MetricFormat } from "@/lib/format";
 import { type Key, useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 import { Card, Code, Empty, Rich } from "./ui";
@@ -472,9 +473,10 @@ function SqlCard({ sql, note }: { sql: string; note?: string }) {
   );
 }
 
-function cell(value: unknown, number: (v: number, digits?: number) => string): string {
+// A metric value with the metric's declared format (DEC-162), or up to two decimals.
+function cell(value: unknown, locale: string, format?: MetricFormat): string {
   if (value === null || value === undefined) return "—";
-  if (typeof value === "number") return number(value, 2);
+  if (typeof value === "number") return formatMetricValue(value, format, locale);
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }
@@ -488,7 +490,7 @@ export function ResultView({
   limit: number;
   timeDimensions?: string[];
 }) {
-  const { t, number, count, date } = useI18n();
+  const { t, count, date, locale } = useI18n();
   const e = result.evidence;
   const hashes: [string, string][] = [
     ["model", e.model_hash],
@@ -551,7 +553,7 @@ export function ResultView({
                         key={c.name}
                         className={`px-3 py-1.5 ${c.kind === "metric" ? "text-right tabular-nums" : ""}`}
                       >
-                        {cell(row[c.name], number)}
+                        {cell(row[c.name], locale, c.format)}
                       </td>
                     ))}
                   </tr>

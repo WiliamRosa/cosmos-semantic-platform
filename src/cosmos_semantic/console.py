@@ -485,7 +485,15 @@ class Console:
             }
 
         items = [
-            row(f"metric:{n}", "metric", n, m.description, type=m.type, queries=usage.get(n, 0))
+            row(
+                f"metric:{n}",
+                "metric",
+                n,
+                m.description,
+                type=m.type,
+                queries=usage.get(n, 0),
+                **({"format": m.format.metadata()} if m.format else {}),
+            )
             for n, m in g.metrics.items()
         ]
         items += [
