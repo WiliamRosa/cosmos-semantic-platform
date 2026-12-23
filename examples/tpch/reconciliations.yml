@@ -1,0 +1,60 @@
+# Reconciliation cases for the TPC-H demo (ADR 0012, DEC-142): legacy reports written as
+# hand-written SQL against the TPC-H tables, each compared with the governed metric on every
+# run. The cases carry no expectation: a case passes when the legacy numbers match the governed
+# ones. On the TPC-H data they all match; tests/test_tpch_verified.py keeps it that way.
+#
+#   cosmos demo-data --demo tpch -c <connections.yml>     # once
+#   cosmos check -m examples/tpch/semantic -c <connections.yml> \
+#     --cases examples/tpch/reconciliations.yml
+#
+# In a project made by `cosmos init --demo tpch` (or `cosmos serve --demo tpch`, ./cosmos-demo),
+# pass `-m semantic -c connections.yml`. Legacy columns are matched by position: dimensions
+# first, then the value. The SQL is in the Postgres dialect, as in examples/tpch/queries.yml;
+# `sql_by_dialect` spells it where another dialect differs.
+
+cases:
+  - id: TPCH-FIN-01
+    title: Finance yearly revenue report (discounted line value by order year)
+    request:
+      metrics: [revenue]
+      dimensions: [orders.ordered_at__year]
+    sql: |
+      SELECT DATE_TRUNC('year', o.o_orderdate), SUM(l.l_extendedprice * (1 - l.l_discount))
+      FROM lineitem l JOIN orders o ON o.o_orderkey = l.l_orderkey
+      GROUP BY 1
+    sql_by_dialect:
+      tsql: |
+        SELECT DATETRUNC(year, o.o_orderdate), SUM(l.l_extendedprice * (1 - l.l_discount))
+        FROM lineitem l JOIN orders o ON o.o_orderkey = l.l_orderkey
+        GROUP BY DATETRUNC(year, o.o_orderdate)
+      mysql: |
+        SELECT CAST(DATE_FORMAT(o.o_orderdate, '%Y-01-01') AS DATE),
+               SUM(l.l_extendedprice * (1 - l.l_discount))
+        FROM lineitem l JOIN orders o ON o.o_orderkey = l.l_orderkey
+        GROUP BY CAST(DATE_FORMAT(o.o_orderdate, '%Y-01-01') AS DATE)
+      oracle: |
+        SELECT TRUNC(o.o_orderdate, 'YYYY'), SUM(l.l_extendedprice * (1 - l.l_discount))
+        FROM lineitem l JOIN orders o ON o.o_orderkey = l.l_orderkey
+        GROUP BY TRUNC(o.o_orderdate, 'YYYY')
+
+  - id: TPCH-OPS-02
+    title: Operations dashboard, orders by status
+    request:
+      metrics: [order_count]
+      dimensions: [orders.status]
+    sql: |
+      SELECT o_orderstatus, COUNT(*) FROM orders GROUP BY o_orderstatus
+
+  - id: TPCH-SAL-03
+    title: Sales scorecard, revenue by customer region (a four-join path from line items)
+    request:
+      metrics: [revenue]
+      dimensions: [region.name]
+    sql: |
+      SELECT r.r_name, SUM(l.l_extendedprice * (1 - l.l_discount))
+      FROM lineitem l
+      JOIN orders o ON o.o_orderkey = l.l_orderkey
+      JOIN customer c ON c.c_custkey = o.o_custkey
+      JOIN nation n ON n.n_nationkey = c.c_nationkey
+      JOIN region r ON r.r_regionkey = n.n_regionkey
+      GROUP BY r.r_name

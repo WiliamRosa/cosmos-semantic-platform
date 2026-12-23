@@ -194,3 +194,75 @@ metrics:
     measure: revenue
     window: 7 days
     description: Revenue of the 7 days ending on each day (a range self-join of the daily aggregate)
+
+# Verified questions (DEC-104, DEC-142): questions people ask, tied to the request that answers
+# them. `cosmos check` plans each one as an AI agent would ask it and, with a data source, runs
+# it and compares the rows with `expect`; agents receive them as examples (MCP
+# `verified_questions`). The expected values are those of the data `cosmos demo-data --demo tpch`
+# loads by default (scale factor 0.01). They are TPC-H's own answers at that scale factor:
+# Q1 (the pricing summary report, shipped through 1998-09-02) and Q14 (promotion effect,
+# September 1995); tests/test_tpch_verified.py checks them against hand-written SQL.
+verified_questions:
+  - id: pricing_summary_by_status
+    question: >-
+      How many units, how much gross and discounted revenue and how many lines did we ship
+      through 1998-09-02, by return flag and line status?
+    request:
+      metrics: [quantity, gross_revenue, revenue, line_count]
+      dimensions: [lineitem.return_flag, lineitem.line_status]
+      filters: ["{lineitem.shipped_at} <= DATE '1998-09-02'"]
+    expect:
+      - { lineitem__return_flag: A, lineitem__line_status: F, quantity: 380456,
+          gross_revenue: 532348211.65, revenue: 505822441.4861, line_count: 14876 }
+      - { lineitem__return_flag: N, lineitem__line_status: F, quantity: 8971,
+          gross_revenue: 12384801.37, revenue: 11798257.2080, line_count: 348 }
+      - { lineitem__return_flag: N, lineitem__line_status: O, quantity: 742802,
+          gross_revenue: 1041502841.45, revenue: 989737518.6346, line_count: 29181 }
+      - { lineitem__return_flag: R, lineitem__line_status: F, quantity: 381449,
+          gross_revenue: 534594445.35, revenue: 507996454.4067, line_count: 14902 }
+
+  - id: average_quantity_by_status
+    question: How many units does an order line carry on average, by return flag and line status?
+    request:
+      metrics: [avg_quantity]
+      dimensions: [lineitem.return_flag, lineitem.line_status]
+      filters: ["{lineitem.shipped_at} <= DATE '1998-09-02'"]
+    expect:
+      - { lineitem__return_flag: A, lineitem__line_status: F, avg_quantity: 25.5752 }
+      - { lineitem__return_flag: N, lineitem__line_status: F, avg_quantity: 25.7787 }
+      - { lineitem__return_flag: N, lineitem__line_status: O, avg_quantity: 25.4550 }
+      - { lineitem__return_flag: R, lineitem__line_status: F, avg_quantity: 25.5972 }
+
+  - id: revenue_shipped_through_1998_09_02
+    question: What was our discounted revenue, and how many lines did we ship, through 1998-09-02?
+    request:
+      metrics: [revenue, line_count]
+      filters: ["{lineitem.shipped_at} <= DATE '1998-09-02'"]
+    expect:
+      - { revenue: 2015354671.7354, line_count: 59307 }
+
+  - id: discount_rate_shipped
+    question: What share of gross line value went to discounts on lines shipped through 1998-09-02?
+    request:
+      metrics: [discount_rate]
+      filters: ["{lineitem.shipped_at} <= DATE '1998-09-02'"]
+    expect:
+      - { discount_rate: 0.0497 }
+
+  - id: returned_revenue_shipped
+    question: How much discounted revenue came back as returns on lines shipped through 1998-09-02?
+    request:
+      metrics: [returned_revenue]
+      filters: ["{lineitem.shipped_at} <= DATE '1998-09-02'"]
+    expect:
+      - { returned_revenue: 507996454.4067 }
+
+  - id: promo_revenue_share_september_1995
+    question: What percentage of revenue came from promotional parts in September 1995?
+    request:
+      metrics: [promo_revenue_share]
+      filters:
+        - "{lineitem.shipped_at} >= DATE '1995-09-01'"
+        - "{lineitem.shipped_at} < DATE '1995-10-01'"
+    expect:
+      - { promo_revenue_share: 15.4865 }
