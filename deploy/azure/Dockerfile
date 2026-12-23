@@ -12,6 +12,16 @@
 # Once a PyPI release matches the example model in use, this can switch to
 # `pip install "cosmos-semantic[...]==X.Y.Z"` instead.
 
+# The console (ADR 0012) is a static Next.js export. Its build output is git-ignored, so it is
+# built here rather than taken from whatever the build machine has in src/ (image 0.8.0 first
+# shipped without it: /console answered "The console is not built in this installation").
+FROM node:22-slim AS console
+WORKDIR /build/console
+COPY console/package.json console/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY console ./
+RUN mkdir -p /build/src/cosmos_semantic     && npm run build     && test -f /build/src/cosmos_semantic/console_dist/index.html
+
 FROM python:3.12-slim
 
 RUN apt-get update \
@@ -23,8 +33,10 @@ WORKDIR /app
 
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
+COPY --from=console /build/src/cosmos_semantic/console_dist ./src/cosmos_semantic/console_dist
 
 RUN pip install --no-cache-dir ".[server,duckdb,postgres,sqlserver,mysql,oracle,snowflake,databricks,trino,testdata]"
+RUN python -c "import cosmos_semantic, pathlib, sys; sys.exit(0 if (pathlib.Path(cosmos_semantic.__file__).parent / 'console_dist' / 'index.html').exists() else 'console missing from the image')"
 
 COPY examples/ecommerce/semantic ./semantic
 COPY examples/ecommerce/connections.yml ./connections.yml
