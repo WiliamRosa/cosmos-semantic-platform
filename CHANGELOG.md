@@ -9,6 +9,15 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Verified questions and reconciliation cases for the TPC-H demo (DEC-142). The TPC-H model
+  (`examples/tpch/semantic/tpch.yml`, packaged for `cosmos init --demo tpch` and
+  `cosmos serve --demo tpch`) declares six verified questions with their expected rows at the
+  default scale factor 0.01: TPC-H Q1's pricing summary by return flag and line status, revenue
+  and line count, discount rate and returned revenue on lines shipped through 1998-09-02, and
+  Q14's promotion revenue share for September 1995. Agents get them as examples (MCP
+  `verified_questions`), and `cosmos check` runs them. `examples/tpch/reconciliations.yml` adds
+  three reconciliation cases (yearly revenue, orders by status, revenue by customer region), each
+  with hand-written SQL that matches the governed metric. See `docs/quickstart.md`.
 - The console's Fresh trust badge reads freshness from the latest `cosmos check` (DEC-116).
   It reads the freshness each check with a data source records in the runs log (DEC-90, see
   `docs/ci.md`), so the catalog still runs no data query. Per declared model, on today's date in
