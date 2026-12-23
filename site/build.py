@@ -37,6 +37,10 @@ MEDIA = {
     "console-answer.png": MEDIA_DIR / "console-answer.png",
     "console-process.png": MEDIA_DIR / "console-process.png",
     "console-demo.mp4": MEDIA_DIR / "console-demo.mp4",
+    # Azure Marketplace deploy walkthrough, recorded on a real deployment of the published offer.
+    "azure-deploy.mp4": MEDIA_DIR / "azure-deploy.mp4",
+    "azure-deploy.en.vtt": MEDIA_DIR / "azure-deploy.en.vtt",
+    "azure-deploy-poster.jpg": MEDIA_DIR / "azure-deploy-poster.jpg",
     # CosmosProof: logo and app screenshots from the CosmosProof repository.
     "cosmosproof/logo-horizontal-dark.svg": PROOF / "cosmosproof-horizontal-dark.svg",
     "cosmosproof/icon.svg": PROOF / "cosmosproof-icon.svg",

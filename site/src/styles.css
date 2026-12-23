@@ -146,6 +146,8 @@ h1 em { font-style: normal; color: var(--sky); }
 
 .video-frame { margin-top: 32px; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); background: #000; }
 .video-frame video { width: 100%; aspect-ratio: 16 / 9; }
+.azure-deploy { margin-top: 64px; }
+.azure-deploy h3 { margin: 0 0 8px; }
 .demo-head { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin: 64px 0 20px; }
 .demo-head p { color: var(--muted); margin: 8px 0 0; max-width: 40em; }
 .browser { position: relative; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--bg); }
