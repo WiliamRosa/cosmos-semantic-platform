@@ -1543,6 +1543,8 @@ const dictionaries: Record<Lang, Record<Key, string>> = { en, pt };
 
 interface I18n {
   lang: Lang;
+  /** BCP 47 locale of `lang`, for Intl formatters. */
+  locale: string;
   setLang: (lang: Lang) => void;
   t: (key: Key, params?: Record<string, string | number>) => string;
   count: (n: number | null | undefined, one: Key, many: Key) => string;
@@ -1593,6 +1595,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
       format(dict[key] ?? en[key] ?? key, params);
     return {
       lang,
+      locale,
       setLang,
       t,
       count: (n, one, many) =>

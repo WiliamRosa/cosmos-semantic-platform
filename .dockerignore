@@ -6,5 +6,12 @@
 !src
 !examples/ecommerce
 !deploy/azure
+!console
+console/node_modules
+console/.next
+console/out
+console/tsconfig.tsbuildinfo
+# Built in the image's console stage, never taken from the build machine.
+src/cosmos_semantic/console_dist
 **/__pycache__
 **/*.pyc

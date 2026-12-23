@@ -272,7 +272,7 @@ The query explorer (`/console/explore/`) asks a governed metric by dimensions, a
 | Row limit | `limit`, 100 by default |
 
 **Run** calls `POST /v1/query`. It shows:
-- the result table;
+- the result table, each metric value displayed with the metric's `format` when it declares one (`R$ 1.234,50`, `12.3%`; DEC-162, see [display format](semantic-model.md#display-format)), otherwise with up to two decimals;
 - the evidence: query id, reference date, formula, the rules applied and their tests, the user context and row filters, the model, SQL and result fingerprints, and the caveats;
 - the generated SQL;
 - a link to the audited answer.
