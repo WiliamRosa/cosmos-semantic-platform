@@ -347,7 +347,7 @@ metrics:
 
 | Field | Required | Description |
 | --- | --- | --- |
-| `type` | Yes | `number`, `integer` (no decimals), `percent` (the value is a fraction: `0.25` displays as 25%) or `currency` |
+| `type` | Yes | `number`, `integer` (no decimals), `percent` (the value is a fraction: `0.25` displays as 25%; a metric already on a 0 to 100 scale, such as `100.0 * a / b`, should use `number` instead, or it would display 100 times too large) or `currency` |
 | `currency` | For `currency` only | ISO 4217 code in upper case, such as `BRL`, `USD` or `EUR` |
 | `decimals` | No | Digits after the decimal point, 0 to 10. Default: the display's own (the currency's minor unit, such as 2 for `BRL` and 0 for `JPY`; up to 2 for `number`; up to 1 for `percent`) |
 
