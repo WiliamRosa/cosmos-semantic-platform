@@ -16,6 +16,10 @@ on:
       version:
         description: "Version to build and push, without the v (must match pyproject.toml)"
         required: true
+      ref:
+        description: "Git ref to build (default: the vX.Y.Z tag). Use a hotfix branch cut from that tag to republish an image."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -27,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.ref != '' && inputs.ref || format('v{0}', inputs.version)) || github.ref }}
       - name: Version
         id: version
         run: |
