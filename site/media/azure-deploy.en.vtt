@@ -1,0 +1,49 @@
+WEBVTT
+
+00:00:00.400 --> 00:00:07.852
+Cosmos Semantic is on the Azure Marketplace. Let's deploy it from scratch, into a new resource group, without writing any code.
+
+00:00:15.956 --> 00:00:19.228
+Click Create, and a step-by-step wizard opens.
+
+00:00:19.801 --> 00:00:24.908
+On Basics, choose your subscription and create a new resource group for this deployment.
+
+00:00:25.474 --> 00:00:30.488
+Pick a region and name the application. Azure fills in the managed resource group for you.
+
+00:00:32.639 --> 00:00:41.867
+On Identity, you can connect your own Microsoft Entra ID tenant, so every API and MCP call requires sign-in. For a quick trial, leave it empty.
+
+00:00:44.016 --> 00:00:52.431
+Data source is where you choose what Cosmos Semantic answers from: the bundled demo, or up to five of your own databases in the same deployment.
+
+00:00:53.002 --> 00:01:03.960
+Each database gets a name and a type: PostgreSQL, SQL Server, MySQL, Oracle, Snowflake, Databricks or Trino. Connect with a host and a login...
+
+00:01:04.553 --> 00:01:12.144
+...or paste the connection string you already have: a JDBC URL, an ADO.NET string, or the native URI.
+
+00:01:12.742 --> 00:01:23.967
+Every password and connection string is stored as a secret in this deployment's Key Vault, never as a plain setting. And, as the wizard reminds you, your own data always requires Entra ID sign-in.
+
+00:01:24.558 --> 00:01:30.199
+For this walkthrough, we keep the bundled e-commerce demo data, so there is no database to set up.
+
+00:01:34.901 --> 00:01:39.265
+Review and create validates every setting before a single resource is deployed.
+
+00:01:42.015 --> 00:01:49.003
+Click Create. Azure deploys a container app, a Key Vault and a managed identity into your own subscription.
+
+00:01:56.055 --> 00:01:58.886
+A few minutes later, the deployment is complete.
+
+00:02:15.732 --> 00:02:20.490
+The managed application lists its outputs, including the address of the console.
+
+00:02:24.037 --> 00:02:31.825
+Open it, and Cosmos Semantic is running in your own Azure subscription, with its metrics, business rules and audited answers.
+
+00:02:32.336 --> 00:02:37.187
+Search for Cosmos Semantic on the Azure Marketplace, and deploy it in minutes.

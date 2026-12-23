@@ -388,6 +388,18 @@
           "description": "Team responsible for the definition.",
           "title": "Owner"
         },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MetricFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How values are displayed (DEC-162), such as `{type: currency, currency: BRL, decimals: 2}`. Metadata only: the numbers and the SQL do not change."
+        },
         "reconciliation": {
           "anyOf": [
             {
@@ -540,6 +552,18 @@
           "default": null,
           "description": "Team responsible for the definition.",
           "title": "Owner"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MetricFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How values are displayed (DEC-162), such as `{type: currency, currency: BRL, decimals: 2}`. Metadata only: the numbers and the SQL do not change."
         },
         "reconciliation": {
           "anyOf": [
@@ -819,6 +843,56 @@
       "title": "Measure",
       "type": "object"
     },
+    "MetricFormat": {
+      "additionalProperties": false,
+      "description": "How a metric's values are displayed (DEC-162). Metadata only: it never changes the\nnumber computed or the SQL generated.",
+      "properties": {
+        "type": {
+          "description": "`number`, `integer` (no decimals), `percent` (the value is a fraction: 0.25 displays as 25%) or `currency` (needs `currency`).",
+          "enum": [
+            "number",
+            "integer",
+            "percent",
+            "currency"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO 4217 code, such as `BRL` or `USD`. Required for, and only for, `currency`.",
+          "title": "Currency"
+        },
+        "decimals": {
+          "anyOf": [
+            {
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Digits after the decimal point, 0 to 10. Default: the display's own (2 for most currencies, up to 2 for numbers and 1 for percentages).",
+          "title": "Decimals"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "MetricFormat",
+      "type": "object"
+    },
     "OffsetInput": {
       "additionalProperties": false,
       "description": "A derived metric's input read at an earlier period (DEC-18).",
@@ -964,6 +1038,18 @@
           "default": null,
           "description": "Team responsible for the definition.",
           "title": "Owner"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MetricFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How values are displayed (DEC-162), such as `{type: currency, currency: BRL, decimals: 2}`. Metadata only: the numbers and the SQL do not change."
         },
         "reconciliation": {
           "anyOf": [
@@ -1357,6 +1443,18 @@
           "default": null,
           "description": "Team responsible for the definition.",
           "title": "Owner"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MetricFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How values are displayed (DEC-162), such as `{type: currency, currency: BRL, decimals: 2}`. Metadata only: the numbers and the SQL do not change."
         },
         "reconciliation": {
           "anyOf": [

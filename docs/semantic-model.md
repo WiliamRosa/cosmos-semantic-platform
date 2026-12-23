@@ -167,7 +167,7 @@ Time dimensions accept a grain suffix in requests: `orders.ordered_at__day`, `__
 
 Because the planner aggregates each measure at its own grain before combining them, ratios and derived metrics can use measures from different models without row multiplication.
 
-Every metric also takes the optional fields `description`, `label`, `owner` and `reconciliation` ([reconciliation tolerance](#reconciliation-tolerance)).
+Every metric also takes the optional fields `description`, `label`, `owner`, `format` ([display format](#display-format)) and `reconciliation` ([reconciliation tolerance](#reconciliation-tolerance)).
 
 #### Share of the total
 
@@ -326,6 +326,36 @@ metrics:
 - **Where it applies.** The tolerance of the reconciled metric decides matched and differing rows in `cosmos reconcile` (against SQL, another model or a report's CSV), the pass or fail of each `cosmos check` case, and so the metric's health. The likely-cause probes compare within it too, so a cause is still found when the legacy report is also rounded. A measure reconciled on its own always uses the default.
 - **What the output states.** The reconcile report has `tolerance` (`abs_tolerance`, `rel_tolerance` and `source`: `metric` or `default`), `rows.within_tolerance` (matched rows that are not equal), `tolerated` (up to five of them) and a `difference` (legacy minus governed) on each example. Each check run case records its `tolerance`, health's `reconciled` and `reconciliation_failed` reasons carry it when it is the metric's own, and the evidence of a query lists it under the metric as `reconciliation`.
 - **Hashes.** A metric without `reconciliation` serializes as before, so the model hash, the generated SQL and the evidence of existing models do not change. Declaring a tolerance changes the model hash (as any change to the model does) but not the SQL.
+
+#### Display format
+
+A metric can declare how its values are displayed (DEC-162), so the console, agents and other clients show `R$ 1.234,50` or `12.3%` instead of `1234.5` or `0.123`:
+
+```yaml
+metrics:
+  - name: average_order_value
+    type: ratio
+    numerator: revenue
+    denominator: order_count
+    format: { type: currency, currency: BRL, decimals: 2 }
+  - name: discount_rate
+    type: ratio
+    numerator: discounts
+    denominator: revenue
+    format: { type: percent, decimals: 1 }
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `type` | Yes | `number`, `integer` (no decimals), `percent` (the value is a fraction: `0.25` displays as 25%; a metric already on a 0 to 100 scale, such as `100.0 * a / b`, should use `number` instead, or it would display 100 times too large) or `currency` |
+| `currency` | For `currency` only | ISO 4217 code in upper case, such as `BRL`, `USD` or `EUR` |
+| `decimals` | No | Digits after the decimal point, 0 to 10. Default: the display's own (the currency's minor unit, such as 2 for `BRL` and 0 for `JPY`; up to 2 for `number`; up to 1 for `percent`) |
+
+- **Metadata only.** The format never changes the number computed or the SQL generated: the API returns the full value, and only its display is rounded. The CSV download and the evidence's result hash keep the value as it came.
+- **Validation.** An unknown `type`, a `currency` format without `currency`, a code that is not an active ISO 4217 currency (`brl`, `BRR`, `REAL`), `currency` on another type, `decimals` outside 0 to 10 or not an integer, `decimals` above 0 on `integer` and unknown keys are refused by `cosmos validate`, `cosmos check` and the loader, with the file and the reason.
+- **Where it is stated.** Each metric column of a query result (`POST /v1/query`, the MCP tool `query`) carries `format`, and so does the metric's entry in the evidence (`metrics[].format`), `GET /v1/members` and the MCP tool `list_members`, `GET /v1/explain/{name}` and the MCP tool `explain`, and the console catalog. The console's Explore page renders each value with it (`Intl.NumberFormat`, in the console's language) and the catalog lists it next to the metric type. A metric without `format` has no `format` key anywhere, so existing answers keep their shape.
+- **Hashes.** A metric without `format` serializes as before, so the model hash, the generated SQL and the evidence of existing models do not change. Declaring a format changes the model hash (as any change to the model does) but not the SQL.
+- **Not yet.** Measures take no format; the exports (Cube, dbt, Databricks, Power BI, Ossie) do not write it yet.
 
 ### Expressions
 

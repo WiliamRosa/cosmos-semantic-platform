@@ -9,6 +9,25 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Display formats on metrics (DEC-162). A metric can declare
+  `format: {type: currency, currency: BRL, decimals: 2}`, with `type` one of `number`,
+  `integer`, `percent` (the value is a fraction) or `currency` (an ISO 4217 `currency`
+  required), and optional `decimals` (0 to 10). Unknown types, codes that are not ISO 4217
+  currencies and inconsistent fields are refused with a clear error. Query result columns, the
+  evidence (`metrics[].format`), `GET /v1/members`, `GET /v1/explain/{name}`, the MCP tools
+  `list_members` and `explain` and the console catalog state it when declared; the console's
+  Explore page renders values with it through `Intl.NumberFormat`. Metadata only: the numbers,
+  the generated SQL and, for metrics without a format, the model hash and the evidence do not
+  change. See `docs/semantic-model.md#display-format`.
+- Verified questions and reconciliation cases for the TPC-H demo (DEC-142). The TPC-H model
+  (`examples/tpch/semantic/tpch.yml`, packaged for `cosmos init --demo tpch` and
+  `cosmos serve --demo tpch`) declares six verified questions with their expected rows at the
+  default scale factor 0.01: TPC-H Q1's pricing summary by return flag and line status, revenue
+  and line count, discount rate and returned revenue on lines shipped through 1998-09-02, and
+  Q14's promotion revenue share for September 1995. Agents get them as examples (MCP
+  `verified_questions`), and `cosmos check` runs them. `examples/tpch/reconciliations.yml` adds
+  three reconciliation cases (yearly revenue, orders by status, revenue by customer region), each
+  with hand-written SQL that matches the governed metric. See `docs/quickstart.md`.
 - The console's Fresh trust badge reads freshness from the latest `cosmos check` (DEC-116).
   It reads the freshness each check with a data source records in the runs log (DEC-90, see
   `docs/ci.md`), so the catalog still runs no data query. Per declared model, on today's date in
@@ -38,6 +57,7 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- The Azure image builds the console in its own Node stage. Image 0.8.0, the first built by the `image` workflow, had no console: `/console` answered "The console is not built in this installation", because the build output is git-ignored and the earlier, locally built image had picked it up from the build machine. The `.dockerignore` now keeps any local build out, and the workflow's smoke test also checks `/console/`. The 0.8.0 tag was republished with the console.
 - Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the number of databases reaches the template as its own parameter, `dataSourceCount` (`'1'` to `'5'`), instead of inside `dataSources`. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.
 
 ## [0.8.0] - 2026-12-22
@@ -63,7 +83,9 @@ This release lets the Azure Marketplace deployment connect several of your own d
 
 ## [0.7.1] - 2026-12-21
 
-This patch release fixes a wrong number: `cosmos import dbt` imported a measure with `non_additive_dimension`, such as a balance or a snapshot, as a plain `sum` with no warning; it now skips that measure and the metrics built on it, and names them in a warning. If you imported a dbt project that has such measures, run the import again. It also adds a `row_filter_gap` line to `explain_change` and `cosmos explain-change`, for the share of a change that a row filter keeps out of a split.
+Not published: this version was never tagged or released to PyPI; its changes shipped in 0.8.0.
+
+This patch release fixes a wrong number: `cosmos import dbt` imported a measure with `non_additive_dimension`, such as a balance or a snapshot, as a plain `sum` with no warning; it now skips that measure and the metrics built on it, and names them in a warning. If you imported a dbt project that has such measures, upgrade to 0.8.0 and run the import again. It also adds a `row_filter_gap` line to `explain_change` and `cosmos explain-change`, for the share of a change that a row filter keeps out of a split.
 
 ### Added
 
@@ -1772,8 +1794,8 @@ and on the lowest dependency versions this release allows.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
 [Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.8.0...HEAD
-[0.8.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.1...v0.8.0
-[0.7.1]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.7.1
+[0.8.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.8.0
+[0.7.1]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.4.0...v0.5.0

@@ -36,7 +36,22 @@ that run needs network access. It loads into a `duckdb` data source only. It mar
 it creates (a table comment), so running it again replaces its own tables; it refuses, naming
 them, to replace any other table or view called `lineitem`, `orders`, `customer`, `nation`,
 `region`, `part`, `partsupp` or `supplier` (your own data, or the e-commerce demo's `orders`),
-unless you pass `--force`. The rest of this quickstart uses the e-commerce demo.
+unless you pass `--force`.
+
+The TPC-H model carries six verified questions (DEC-142): TPC-H Q1's pricing summary by return
+flag and line status, revenue, discount rate and returned revenue on lines shipped through
+1998-09-02, and Q14's promotion share for September 1995, each with its expected rows at scale
+factor 0.01 (TPC-H's own answers). Agents get them as examples (MCP `verified_questions`), also
+from `cosmos serve --demo tpch`, and `cosmos check` runs them:
+
+```bash
+cosmos check --run-questions
+# with the three reconciliation cases of a clone of the repository (legacy SQL per metric):
+cosmos check --cases path/to/cosmos-semantic-platform/examples/tpch/reconciliations.yml
+```
+
+The expected rows hold at the default scale factor only; after `--scale-factor`, the questions
+fail on their values. The rest of this quickstart uses the e-commerce demo.
 
 ### The console in one command
 
