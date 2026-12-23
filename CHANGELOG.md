@@ -72,7 +72,9 @@ This release lets the Azure Marketplace deployment connect several of your own d
 
 ## [0.7.1] - 2026-12-21
 
-This patch release fixes a wrong number: `cosmos import dbt` imported a measure with `non_additive_dimension`, such as a balance or a snapshot, as a plain `sum` with no warning; it now skips that measure and the metrics built on it, and names them in a warning. If you imported a dbt project that has such measures, run the import again. It also adds a `row_filter_gap` line to `explain_change` and `cosmos explain-change`, for the share of a change that a row filter keeps out of a split.
+Not published: this version was never tagged or released to PyPI; its changes shipped in 0.8.0.
+
+This patch release fixes a wrong number: `cosmos import dbt` imported a measure with `non_additive_dimension`, such as a balance or a snapshot, as a plain `sum` with no warning; it now skips that measure and the metrics built on it, and names them in a warning. If you imported a dbt project that has such measures, upgrade to 0.8.0 and run the import again. It also adds a `row_filter_gap` line to `explain_change` and `cosmos explain-change`, for the share of a change that a row filter keeps out of a split.
 
 ### Added
 
@@ -1781,8 +1783,8 @@ and on the lowest dependency versions this release allows.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
 [Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.8.0...HEAD
-[0.8.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.1...v0.8.0
-[0.7.1]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.7.1
+[0.8.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.8.0
+[0.7.1]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.4.0...v0.5.0
