@@ -23,7 +23,8 @@ from pathlib import PurePosixPath
 
 PACKAGE = "src/cosmos_semantic"
 
-# ADR 0019's SQL-generation files, plus the spec and the reference-case runner. A module that
+# ADR 0019's SQL-generation files, plus the spec, the ontology, the engine and the
+# reference-case runner. A module that
 # becomes a package (dialects.py -> dialects/) stays protected.
 PROTECTED_MODULES = frozenset(
     {
@@ -36,8 +37,12 @@ PROTECTED_MODULES = frozenset(
         "demo_data",
         "spec",
         "reference",
+        "ontology",
+        "engine",
     }
 )
+# Dependency pins (sqlglot renders the SQL, the drivers run it) and the export with a live test.
+PROTECTED_FILES = frozenset({"pyproject.toml", "uv.lock", f"{PACKAGE}/interchange/databricks.py"})
 # The reference queries.
 PROTECTED_DIRS = ("reference",)
 
@@ -47,6 +52,8 @@ def is_protected(path: str) -> bool:
     parts = PurePosixPath(path).parts
     if not parts:
         return False
+    if PurePosixPath(path).as_posix() in PROTECTED_FILES:
+        return True
     if parts[0] in PROTECTED_DIRS:
         return True
     package = PurePosixPath(PACKAGE).parts
@@ -85,7 +92,8 @@ def check(repo: str, live_sha: str, head_sha: str) -> tuple[bool, list[str]]:
     if protected:
         return False, [f"changed since the live run: {p}" for p in protected]
     return True, [
-        f"{len(changed)} file(s) changed since {live}, none of them SQL-generation files or spec.py"
+        f"{len(changed)} file(s) changed since {live}, none of them SQL-generation files, "
+        "spec.py, ontology.py, engine.py, the Databricks export or the dependency files"
     ]
 
 

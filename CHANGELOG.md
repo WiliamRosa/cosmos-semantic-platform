@@ -54,7 +54,8 @@ format or the API; such changes are listed under **Changed**.
 
 - Agent team (DEC-171, DEC-174, amending [ADR 0019](docs/decisions/0019-autonomous-agent-team.md)): a
   `live` success on a pull request still counts after the branch takes in `main`, as long as the
-  commits added since the tested commit change none of the SQL-generation files or `spec.py`.
+  commits added since the tested commit change none of the SQL-generation files, `spec.py`,
+  `ontology.py`, `engine.py`, the Databricks export or the dependency files.
   `scripts/live_still_valid.py <live-sha> <head-sha>` decides it, and the execute run merges such
   pull requests first. At most two pull requests wait for a live run at a time, oldest first, and
   the daily names them.

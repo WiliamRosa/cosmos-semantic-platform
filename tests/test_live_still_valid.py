@@ -92,6 +92,11 @@ def on_main(repo: Path, files: dict[str, str]) -> None:
         "src/cosmos_semantic/dialects/bigquery.py",
         "reference/queries.yml",
         "reference/new_case.yml",
+        "src/cosmos_semantic/ontology.py",
+        "src/cosmos_semantic/engine.py",
+        "pyproject.toml",
+        "uv.lock",
+        "src/cosmos_semantic/interchange/databricks.py",
     ],
 )
 def test_protected_paths(path: str) -> None:
