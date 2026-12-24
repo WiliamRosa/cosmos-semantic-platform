@@ -6,7 +6,12 @@ name: image
 # image it was certified with; the release that bumps the version also bumps the pin.
 #
 # The package was first pushed by hand. For GITHUB_TOKEN to write to it, the package's settings on
-# GitHub must give this repository write access ("Manage Actions access"), once.
+# GitHub must give this repository write access ("Manage Actions access"), once. Without it the push
+# is refused with "denied: permission_denied: write_package", whatever the event: that is why the
+# v0.8.0 tag run failed and a manual run of the same commit, after the access was granted, passed.
+#
+# The image is built and smoke-tested locally first, and pushed only if the smoke test passes, so a
+# failed run never replaces the versioned tag a Marketplace package pins.
 
 on:
   push:
@@ -45,7 +50,31 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/azure/Dockerfile
+          load: true
+          tags: ghcr.io/wiliamrosa/cosmos-semantic-demo:${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/WiliamRosa/cosmos-semantic-platform
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.licenses=BUSL-1.1
+      - name: Smoke test the image before pushing it
+        run: |
+          image=ghcr.io/wiliamrosa/cosmos-semantic-demo:${{ steps.version.outputs.version }}
+          docker run -d --pull never --name smoke -p 8080:8080 "$image"
+          for i in $(seq 1 30); do curl -fs http://localhost:8080/healthz && break; sleep 2; done
+          curl -fs http://localhost:8080/healthz
+          # The console must be in the image, not the "not built" placeholder.
+          curl -fsL http://localhost:8080/console/ -o console.html
+          grep -q "_next/" console.html || { echo "the image has no console build"; exit 1; }
+          docker rm -f smoke
+      # Same inputs as the Build step: the builder's cache makes this a push of the tested image.
+      - name: Push
+        id: push
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/azure/Dockerfile
@@ -55,13 +84,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/WiliamRosa/cosmos-semantic-platform
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.licenses=BUSL-1.1
-      - name: Smoke test the published image
+      - name: Explain a refused push
+        if: failure() && steps.push.outcome == 'failure'
         run: |
-          image=ghcr.io/wiliamrosa/cosmos-semantic-demo:${{ steps.version.outputs.version }}
-          docker run -d --name smoke -p 8080:8080 "$image"
-          for i in $(seq 1 30); do curl -fs http://localhost:8080/healthz && break; sleep 2; done
-          curl -fs http://localhost:8080/healthz
-          # The console must be in the image, not the "not built" placeholder.
-          curl -fsL http://localhost:8080/console/ -o console.html
-          grep -q "_next/" console.html || { echo "the image has no console build"; exit 1; }
-          docker rm -f smoke
+          echo "::error title=GHCR push refused::If the log says permission_denied: write_package, give this repository write access in the cosmos-semantic-demo package settings (Manage Actions access), then run this workflow by hand with version=${{ steps.version.outputs.version }}."
