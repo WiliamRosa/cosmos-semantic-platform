@@ -86,13 +86,7 @@ class TrustBadges:
         self.today = today or dt.date.today()
         self.now = now or dt.datetime.now(dt.UTC)
         # Freshness is judged in the business time zone, as an answer's `as_of` (DEC-64).
-        if today is not None:
-            self.local_today = today
-        else:
-            from zoneinfo import ZoneInfo
-
-            zone = ZoneInfo(graph.project.timezone or "UTC")
-            self.local_today = dt.datetime.now(zone).date()
+        self.local_today = today if today is not None else local_today(graph)
         self.freshness = latest_freshness(runs)
         self.cases_unreadable = cases_unreadable
         self.owners = dict(owned_items(graph))
@@ -245,43 +239,9 @@ class TrustBadges:
 
     def _fresh_model(self, model: str, freshness: Freshness) -> tuple[str, dict[str, Any]]:
         """One declared model's freshness from its latest check record (DEC-116)."""
-        max_age = freshness.max_age
-        days = freshness.max_age_days()
-        record = self.freshness.get(model)
-        if record is None or record.get("status") in (None, "skipped"):
-            # Never measured; `latest_freshness` then gives the newest skipped entry, which
-            # says why (DEC-90), or none.
-            needs_user = record is not None and record.get("reason") == "row_filters_need_user"
-            code = "freshness_needs_user" if needs_user else "freshness_not_checked"
-            return "unknown", {"code": code, "model": model, "max_age": max_age}
-        try:
-            checked = dt.date.fromisoformat(str(record.get("as_of")))
-        except ValueError:
-            return "unknown", {"code": "freshness_not_checked", "model": model, "max_age": max_age}
-        base = {"model": model, "max_age": max_age, "checked_on": checked.isoformat()}
-        if (self.local_today - checked).days > days:
-            return "unknown", {"code": "freshness_record_old", **base}
-        if record.get("status") == "error":
-            return "warn", {"code": "freshness_check_failed", **base}
-        try:
-            through = dt.date.fromisoformat(str(record.get("data_through")))
-        except ValueError:
-            return "warn", {"code": "freshness_check_failed", **base}
-        age = (self.local_today - through).days
-        base |= {"data_through": through.isoformat(), "age_days": age}
-        if age < 0:
-            # A day after today: the record cannot be read as a freshness.
-            return "warn", {"code": "freshness_check_failed", **base}
-        if age <= days:
-            status, reason = "yes", {"code": "fresh_through", **base}
-        elif record.get("status") == "stale":
-            return "no", {"code": "stale_at_check", **base}
-        else:
-            return "unknown", {"code": "freshness_aged_since_check", **base}
-        if record.get("model_hash") and record["model_hash"] != self.model_hash:
-            # Checked under another version of the model: its row filters may differ.
-            return "warn", reason | {"code": "fresh_through_model_changed"}
-        return status, reason
+        return judge_freshness(
+            model, freshness, self.freshness.get(model), self.local_today, self.model_hash
+        )
 
     def owned(self, member: str) -> dict[str, Any]:
         kind, _, name = member.partition(":")
@@ -330,3 +290,58 @@ class TrustBadges:
             "unknown",
             {"code": "no_recent_rule_version", "rules": len(rules), "days": RECENT_DAYS},
         )
+
+
+def local_today(graph: SemanticGraph) -> dt.date:
+    """Today in the project's business time zone, as an answer's ``as_of`` (DEC-64)."""
+    from zoneinfo import ZoneInfo
+
+    return dt.datetime.now(ZoneInfo(graph.project.timezone or "UTC")).date()
+
+
+def judge_freshness(
+    model: str,
+    freshness: Freshness,
+    record: dict[str, Any] | None,
+    today: dt.date,
+    model_hash: str,
+) -> tuple[str, dict[str, Any]]:
+    """One declared model's freshness from its latest check record (DEC-116): the ``fresh``
+    badge's status and reason for the model, on ``today`` in the project's time zone. The
+    badge and the ``data_freshness`` tool (DEC-129) both read it."""
+    max_age = freshness.max_age
+    days = freshness.max_age_days()
+    if record is None or record.get("status") in (None, "skipped"):
+        # Never measured; `latest_freshness` then gives the newest skipped entry, which
+        # says why (DEC-90), or none.
+        needs_user = record is not None and record.get("reason") == "row_filters_need_user"
+        code = "freshness_needs_user" if needs_user else "freshness_not_checked"
+        return "unknown", {"code": code, "model": model, "max_age": max_age}
+    try:
+        checked = dt.date.fromisoformat(str(record.get("as_of")))
+    except ValueError:
+        return "unknown", {"code": "freshness_not_checked", "model": model, "max_age": max_age}
+    base = {"model": model, "max_age": max_age, "checked_on": checked.isoformat()}
+    if (today - checked).days > days:
+        return "unknown", {"code": "freshness_record_old", **base}
+    if record.get("status") == "error":
+        return "warn", {"code": "freshness_check_failed", **base}
+    try:
+        through = dt.date.fromisoformat(str(record.get("data_through")))
+    except ValueError:
+        return "warn", {"code": "freshness_check_failed", **base}
+    age = (today - through).days
+    base |= {"data_through": through.isoformat(), "age_days": age}
+    if age < 0:
+        # A day after today: the record cannot be read as a freshness.
+        return "warn", {"code": "freshness_check_failed", **base}
+    if age <= days:
+        status, reason = "yes", {"code": "fresh_through", **base}
+    elif record.get("status") == "stale":
+        return "no", {"code": "stale_at_check", **base}
+    else:
+        return "unknown", {"code": "freshness_aged_since_check", **base}
+    if record.get("model_hash") and record["model_hash"] != model_hash:
+        # Checked under another version of the model: its row filters may differ.
+        return "warn", reason | {"code": "fresh_through_model_changed"}
+    return status, reason
