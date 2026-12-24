@@ -260,7 +260,7 @@ claude mcp add cosmos \
 ```
 
 Any MCP client works the same way: command `cosmos`, arguments `mcp -m <semantic> -c
-<connections.yml>`, and those three environment variables. The agent gets eleven tools:
+<connections.yml>`, and those three environment variables. The agent gets twelve tools:
 
 | Tool | What it does |
 | --- | --- |
@@ -275,6 +275,7 @@ Any MCP client works the same way: command `cosmos`, arguments `mcp -m <semantic
 | `dimension_values` | The exact values of a categorical or boolean dimension (`customers.region`), with row counts, after the user's row filters; personal data is refused; at most 100 values (past 10,000 distinct values the list is marked `truncated`, and ties at that cut-off may differ between databases). For a time dimension (`orders.ordered_at`), the first and last day with data and the number of distinct days, in the model's time zone. `filters`, as in `query`, narrow the rows counted |
 | `reconcile` | Runs a reconciliation case the operator declared (`COSMOS_CHECK_CASES`, the file `cosmos check --cases` reads) and returns whether the metric still matches the legacy report, the row diff and the likely causes; it records a check run, so the metric's health updates. Without `case` it lists the declared cases (id and title). Cases that read data under row filters are refused, and a case runs at most once a minute. Its `reconcile_id` is not replayable |
 | `explain_change` | Why a number changed: a metric in two periods (`before` and `after`), the change split by each dimension's values and ranked by contribution, with the `query_id`s of its four queries and a check that the splits add up to the change. Simple metrics over `sum` and `count` measures; ratios and averages too, each value's change split into a rate and a mix effect; distinct counts are refused with the reason |
+| `data_freshness` | Whether the data of each model that declares `freshness` was current at the latest `cosmos check` with a data source (DEC-129), the same judgment as the console's Fresh badge: `yes`, `no`, `warn` or `unknown` per model, with `checked_at`, `data_through` and `age_days`; `unknown` when no check has run. Runs no query |
 
 Ask it "how many active buyers do we have?": it finds the rule through the synonym, queries
 `customer_count` filtered by `{rule.active_customer}` for the Midwest, and cannot group by e-mail.
