@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-21
 - **Amends:** [ADR 0013](0013-supervised-agent-team.md), [ADR 0014](0014-social-media-agent.md) and [ADR 0017](0017-agent-pull-requests-merge-automatically.md)
+- **Amended:** 2026-12-24 (DEC-171, DEC-174 in #291): a `live` success survives harmless updates of the branch; at most two live runs a day. See [Live results after the branch moves](#live-results-after-the-branch-moves)
 
 ## Context
 
@@ -16,7 +17,7 @@ The maintainer decided on 2026-12-21 that the agents act for them: they choose t
 | --- | --- |
 | Decisions | The orchestrator decides. Each daily lists its decisions as **decided**, not as questions. A decision the daily recommends is approved by default: the next 18:00 execute run implements it unless the maintainer has written `DEC-<n> hold` or `DEC-<n> reject` in the daily by then. A decision marked `later` waits until a later daily recommends it |
 | Merging | The execute run merges every pull request authored by `cosmosagentsteam-lab` whose required checks are green on a head up to date with `main`, whose reviewer verdicts are a pass, and which has no `hold` label. ADR 0017's exclusions are lifted except those below |
-| SQL generated for Databricks and BigQuery | A pull request that changes `dialects.py`, `connectors.py`, `planner.py`, `compiler.py`, `expressions.py`, `bootstrap.py`, `demo_data.py` or `reference/` gets the label `needs-live-run`. The local runner runs the Databricks and BigQuery suites on it and sets the commit status `live` (success or failure). The execute run merges it once `live` is a success on its current head. Once the repository has CI secrets for both platforms, a `live` workflow job replaces the local runner |
+| SQL generated for Databricks and BigQuery | A pull request that changes `dialects.py`, `connectors.py`, `planner.py`, `compiler.py`, `expressions.py`, `bootstrap.py`, `demo_data.py`, `spec.py`, `ontology.py`, `engine.py`, `reference.py` (or any of these modules turned into a package), `reference/` or `interchange/databricks.py` gets the label `needs-live-run`. The local runner runs the Databricks and BigQuery suites on it and sets the commit status `live` (success or failure). The execute run merges it once `live` is a success on its current head, or on an earlier commit of the branch when the commits since change none of these files, `spec.py`, `ontology.py`, `engine.py`, the Databricks export or the dependency files (amended 2026-12-24, below). Once the repository has CI secrets for both platforms, a `live` workflow job replaces the local runner |
 | Governance files | Changes to `CLAUDE.md`, `.claude/` and `docs/decisions/` merge like any other agent pull request. They need the security reviewer's pass |
 | Workflows | The agents' token cannot push to `.github/workflows/`. A pull request that needs a workflow change is labelled `needs-runner`. The local runner merges it once its checks and the security reviewer's verdict are a pass |
 | New dependencies | Allowed with the security reviewer's pass: maintained project, license compatible with Apache 2.0, pinned lower bound, no install scripts |
@@ -41,6 +42,16 @@ Some actions need the maintainer's machine: a logged-in Chrome for LinkedIn and 
 | 21:30 | Partner Center: new plan versions and Go live; the capacity planner |
 
 When the machine is off or a login has expired, the job fails, writes the reason to the next daily (as a comment on the latest daily issue) and retries the next day.
+
+### Live results after the branch moves
+
+*Amended 2026-12-24 (DEC-171, DEC-174, decided in daily #291).*
+
+The 16:30 live job takes about 3.5 hours, so its results land after the 18:00 execute run. Branch protection requires the head to be up to date with `main`, and updating the branch creates a new head without a `live` status. A passing live run therefore never reached a mergeable head.
+
+- **A `live` success survives harmless updates.** It still counts for a later head when the tested commit is an ancestor of that head and the commits added since (including those taken in from `main`) change none of the SQL-generation files listed above (`dialects.py`, `connectors.py`, `planner.py`, `compiler.py`, `expressions.py`, `bootstrap.py`, `demo_data.py`, `reference/`), `spec.py`, `ontology.py`, `engine.py`, the Databricks export (`interchange/databricks.py`) or the dependency files (`pyproject.toml`, `uv.lock`: sqlglot renders the SQL, the drivers run it). `scripts/live_still_valid.py <live-sha> <head-sha>` decides it: exit code 0 means the result counts, 1 means a new live run is needed. The execute run extracts `main`'s copy of the script into a new empty directory and runs that copy, never a file from a working tree; a `live` status counts only when the local runner's account (`WiliamRosa`) set it. It also treats `src/cosmos_semantic/reference.py` and a module turned into a package (for example `dialects/`) as SQL-generation files. The `test` job and the semantic guardian still run on every head.
+- **Such pull requests merge first** in the execute run, before other merges move `main` and force another update.
+- **At most two live runs a day.** Each live run takes about 1h45. The execute run keeps at most two pull requests waiting for a live run, oldest first (a pull request with a failed `live` or a `hold` label does not take a slot); the others wait for a later day. The daily names the pull requests that run that day.
 
 ## Alternatives considered
 
