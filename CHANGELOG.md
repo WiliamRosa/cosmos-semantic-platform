@@ -17,6 +17,16 @@ format or the API; such changes are listed under **Changed**.
   other dimension, cumulative metrics, offsets and hour, quarter or year grain stay refused. The
   SQL of every request without the other dimension is unchanged on every dialect. Reference
   cases A96 and A97.
+- The MCP tool `data_freshness` and `GET /v1/freshness` (DEC-129), so an agent can tell whether
+  the data behind an answer is current before quoting it. They read the freshness the latest
+  `cosmos check` with a data source recorded and judge it as the console's Fresh badge does
+  (DEC-116): per model that declares `freshness`, `status` (`yes`, `no`, `warn` or `unknown`),
+  the badge's reason code, `checked_at`, `data_through` and `age_days`, with an overall
+  `status` that is `unknown` when no check has run. No data source is queried. The same
+  credentials as every other route are required; a model whose row filters need a user
+  attribute has its day and age withheld, as on the Checks page, and a failed check's error
+  detail is never returned. The MCP server now has twelve tools. See
+  `docs/architecture.md#data-freshness-for-agents`.
 - Display formats on metrics (DEC-162). A metric can declare
   `format: {type: currency, currency: BRL, decimals: 2}`, with `type` one of `number`,
   `integer`, `percent` (the value is a fraction) or `currency` (an ISO 4217 `currency`
@@ -60,6 +70,13 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- Agent team (DEC-171, DEC-174, amending [ADR 0019](docs/decisions/0019-autonomous-agent-team.md)): a
+  `live` success on a pull request still counts after the branch takes in `main`, as long as the
+  commits added since the tested commit change none of the SQL-generation files, `spec.py`,
+  `ontology.py`, `engine.py`, the Databricks export or the dependency files.
+  `scripts/live_still_valid.py <live-sha> <head-sha>` decides it, and the execute run merges such
+  pull requests first. At most two pull requests wait for a live run at a time, oldest first, and
+  the daily names them.
 - `cosmos serve --allow-anonymous` bound to `127.0.0.1` or `localhost` (and `serve --demo`) answers only requests whose `Host` header is `127.0.0.1` or `localhost`, on any port; others get 400. A web page can no longer reach the anonymous server through DNS rebinding. A server bound to another address, or with credentials required, accepts any `Host` as before.
 
 ### Fixed
