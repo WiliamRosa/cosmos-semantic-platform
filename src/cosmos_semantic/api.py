@@ -317,6 +317,16 @@ def create_app(
     def explain_change(body: ChangeRequest, user: User) -> dict[str, Any]:
         return service.explain_change(body, user)
 
+    @app.get(
+        "/v1/freshness",
+        summary=(
+            "Whether the data of each model is current, as the latest `cosmos check` measured "
+            "it (the console's Fresh badge); runs no query"
+        ),
+    )
+    def freshness(user: User) -> dict[str, Any]:
+        return service.data_freshness(user)
+
     @app.get("/v1/reconcile", summary="The declared reconciliation cases (id and title)")
     def reconcile_cases(_user: User) -> dict[str, Any]:
         return service.reconcile_cases()

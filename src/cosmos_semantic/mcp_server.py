@@ -58,7 +58,8 @@ Always answer with the number the tool returned. Every `query` result has an `ev
 envelope: cite the metric formula, the business rules applied (with owner and test status),
 the reference date (`as_of`) and the `query_id`, so the answer can be audited and replayed.
 When the evidence has a `stale_data` warning, say that the data only runs through its
-`data_through` day.
+`data_through` day. Call `data_freshness` to tell, before quoting a number, whether the data
+of each model was current at the latest `cosmos check`; `unknown` means no check says so.
 Call `replay` with a `query_id` the user ran to tell whether the model, the SQL or the data
 changed since then. Call `explain_change` to answer "why did this number change?": the
 change of a metric between two periods, split by the values of dimensions.
@@ -337,6 +338,20 @@ def build_mcp(service: SemanticService, authenticator: Authenticator | None) -> 
             return service.reconcile(case, user, max_rows=MAX_RECONCILE_DIFF_ROWS)
 
         return guarded(run)()
+
+    @mcp.tool(
+        description=(
+            "Whether the data behind answers is current (DEC-129), as the latest `cosmos check` "
+            "with a data source measured it, without running a query: per model that declares "
+            "`freshness`, `status` (`yes` fresh, `no` stale, `warn` the check failed or the "
+            "model changed since, `unknown` not checked, record too old or aged since), the "
+            "`reason` code, `checked_at`, `data_through` and `age_days` in days before "
+            "`today`. The top `status` is the worst model's, `unknown` when no check ran. Say "
+            "so when you quote a number whose model is not `yes`."
+        )
+    )
+    def data_freshness(ctx: Context) -> dict[str, Any]:
+        return guarded(lambda: service.data_freshness(principal(ctx)))()
 
     _register_prompts(mcp, service, principal)
     return mcp

@@ -28,6 +28,7 @@ than the viewer may see; its evidence and audit record say it was produced under
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from collections import Counter, defaultdict
 from functools import cached_property
 from pathlib import Path
@@ -44,6 +45,8 @@ if TYPE_CHECKING:
     from cosmos_semantic.service import SemanticService
     from cosmos_semantic.trust import TrustBadges
 
+
+log = logging.getLogger(__name__)
 
 # The DuckDB files of the demo projects `cosmos init` writes (DEC-111): `ecommerce.duckdb`, which
 # the Azure Marketplace image also ships, and `tpch.duckdb` for `cosmos init --demo tpch`.
@@ -188,6 +191,79 @@ class Console:
                         row[key] = record[key]
             rows.append(row)
         return self._scoped_freshness(rows, principal)
+
+    def data_freshness(
+        self, principal: Principal, *, today: dt.date | None = None
+    ) -> dict[str, Any]:
+        """Whether the data of each model is current, for agents (DEC-129): the ``fresh``
+        badge's judgment per model that declares ``freshness``, from the latest ``cosmos
+        check`` with a data source (DEC-116); no data source is queried. ``status`` is the
+        worst model's (``no``, ``warn``, ``unknown``, ``yes``), and ``unknown`` when no model
+        declares freshness or no check has measured one. A model's ``data_through`` and
+        ``age_days`` are withheld as on the Checks page when its row filters need a user
+        attribute; a failed check's ``detail`` is never shown."""
+        from cosmos_semantic.trust import _FRESH_RANK, judge_freshness, local_today
+
+        day = today or local_today(self.graph)
+        unreadable = False
+        try:
+            latest = latest_freshness(self._runs())
+        except (OSError, ValueError) as exc:  # unreadable runs log; JSON errors are ValueErrors
+            # The type only, as in `explain`: the message of a parse error may quote the file.
+            log.warning("cannot read the check runs log: %s", type(exc).__name__)
+            latest, unreadable = {}, True
+        model_hash = self.service.evidence.model_hash
+        models: list[dict[str, Any]] = []
+        undeclared: list[str] = []
+        withheld: dict[str, bool] = {}
+        for name in sorted(self.graph.models):
+            dim = self.graph.models[name].spec.freshness_dimension()
+            if dim is None or dim.freshness is None:
+                undeclared.append(name)
+                continue
+            member = f"{name}.{dim.name}"
+            record = latest.get(name)
+            status, reason = judge_freshness(name, dim.freshness, record, day, model_hash)
+            measured = record is not None and record.get("status") not in (None, "skipped")
+            row: dict[str, Any] = {
+                "model": name,
+                "time_dimension": member,
+                "max_age": dim.freshness.max_age,
+                "status": status,
+                "reason": reason["code"],
+                "checked_at": record.get("at") if measured else None,
+                "checked_on": reason.get("checked_on"),
+                "data_through": reason.get("data_through"),
+                "age_days": reason.get("age_days"),
+            }
+            if row["data_through"] is not None:
+                if member not in withheld:
+                    withheld[member] = self._freshness_withheld(member)
+                if withheld[member]:
+                    row |= {"data_through": None, "age_days": None, "withheld": "row_filters"}
+            models.append(row)
+        ats = [m["checked_at"] for m in models if m["checked_at"]]
+        oldest = dt.datetime.min.replace(tzinfo=dt.UTC)
+        checked_at = max(ats, key=lambda a: _parse_at(a) or oldest) if ats else None
+        if not models:
+            status, reason = "unknown", "freshness_not_declared"
+        elif unreadable:
+            status, reason = "unknown", "runs_log_unreadable"
+        elif not ats:
+            status, reason = "unknown", "freshness_not_checked"
+        else:
+            status = max((m["status"] for m in models), key=_FRESH_RANK.__getitem__)
+            reason = None
+        out: dict[str, Any] = {
+            "status": status,
+            "today": day.isoformat(),
+            "checked_at": checked_at,
+            "models": models,
+            "undeclared": undeclared,
+        }
+        if reason:
+            out["reason"] = reason
+        return out
 
     # -- health ----------------------------------------------------------------------
 

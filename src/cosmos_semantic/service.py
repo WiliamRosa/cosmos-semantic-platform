@@ -1587,6 +1587,16 @@ class SemanticService:
             return True
         return principal.subject is not None and principal.subject in self.admins
 
+    # -- freshness -----------------------------------------------------------------
+
+    def data_freshness(self, principal: Principal) -> dict[str, Any]:
+        """Whether the data behind answers is current (DEC-129): per model that declares
+        ``freshness``, the judgment the console's Fresh badge makes from the latest ``cosmos
+        check`` (DEC-116). Reads the check runs log only; no data source is queried."""
+        from cosmos_semantic.console import Console
+
+        return Console(self).data_freshness(principal)
+
     # -- explain -----------------------------------------------------------------
 
     def explain(self, name: str) -> dict[str, Any]:
