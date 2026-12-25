@@ -382,13 +382,62 @@ def append_run(path: str | Path, run: dict[str, Any]) -> None:
         fh.write(json.dumps(run, ensure_ascii=False, default=str) + "\n")
 
 
+class RunsLogError(ValueError):
+    """A line of the check runs log is not valid JSON, or not a record of the shape ``cosmos
+    check`` writes (DEC-175). The message gives the line number only, never the file's path
+    or contents, and callers log only the exception's type."""
+
+
+def _is_str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _check_record_shape(record: dict[str, Any]) -> bool:
+    """Whether a check record has the shape its readers rely on: ``freshness`` a list of
+    objects whose ``model``, when present, is a string; ``reconciliations`` a list of objects
+    with a string ``id`` and a list of string ``metrics``. Other keys are read defensively."""
+    freshness = record.get("freshness")
+    if freshness is not None:
+        if not isinstance(freshness, list):
+            return False
+        for entry in freshness:
+            if not isinstance(entry, dict):
+                return False
+            if "model" in entry and not isinstance(entry["model"], str):
+                return False
+    cases = record.get("reconciliations")
+    if cases is not None:
+        if not isinstance(cases, list):
+            return False
+        for case in cases:
+            if not isinstance(case, dict) or not isinstance(case.get("id"), str):
+                return False
+            if not _is_str_list(case.get("metrics", [])):
+                return False
+    return True
+
+
 def read_runs(path: str | Path | None) -> Iterator[dict[str, Any]]:
-    """Check runs in the order they were recorded; nothing when there is no log yet."""
+    """Check runs in the order they were recorded; nothing when there is no log yet.
+
+    Raises ``RunsLogError`` (a ``ValueError``) when a line is not valid JSON, not an object,
+    or a check record of the wrong shape (DEC-175). One bad line makes the whole log
+    unreadable rather than being skipped: skipping it could present an older check as the
+    latest one."""
     if path is None or not Path(path).exists():
         return
     with Path(path).open(encoding="utf-8") as fh:
-        for line in fh:
-            if line.strip():
+        for number, line in enumerate(fh, start=1):
+            if not line.strip():
+                continue
+            try:
                 record = json.loads(line)
-                if record.get("event") == "check":
-                    yield record
+            except ValueError:
+                # `from None`: the parse error's message can quote the line.
+                raise RunsLogError(f"line {number} of the check runs log is not JSON") from None
+            if not isinstance(record, dict):
+                raise RunsLogError(f"line {number} of the check runs log is not an object")
+            if record.get("event") == "check":
+                if not _check_record_shape(record):
+                    raise RunsLogError(f"line {number} of the check runs log is not a check record")
+                yield record

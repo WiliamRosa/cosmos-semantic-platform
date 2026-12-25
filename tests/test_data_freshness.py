@@ -275,6 +275,84 @@ def test_an_unreadable_runs_log_is_unknown(declared, tmp_path):
     assert all(m["reason"] == "freshness_not_checked" for m in body["models"])
 
 
+# A malformed line after a valid check run (DEC-175): not JSON, not an object, or a check
+# record of the wrong shape. Each carries a marker that must never reach a response.
+MALFORMED = [
+    pytest.param('{"event": "check", "secret": "SECRET-MARKER"\n', id="not-json"),
+    pytest.param('["SECRET-MARKER"]\n', id="array"),
+    pytest.param('"SECRET-MARKER"\n', id="string"),
+    pytest.param('{"event": "check", "freshness": "SECRET-MARKER"}\n', id="freshness-not-list"),
+    pytest.param('{"event": "check", "freshness": ["SECRET-MARKER"]}\n', id="entry-not-object"),
+    pytest.param(
+        '{"event": "check", "freshness": [{"model": ["SECRET-MARKER"], "status": "ok"}]}\n',
+        id="model-not-string",
+    ),
+    pytest.param(
+        '{"event": "check", "reconciliations": [{"id": "SECRET-MARKER", "metrics": 1}]}\n',
+        id="case-wrong-shape",
+    ),
+]
+
+
+def _with_malformed_line(path, graph, line):
+    today = local_today(graph)
+    _write_runs(
+        path,
+        graph,
+        _entry("orders", "orders.ordered_at", "1 day", 1, "ok", as_of=today, through=today),
+    )
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line)
+    return path
+
+
+def test_read_runs_refuses_a_malformed_line_without_quoting_it(tmp_path):
+    from cosmos_semantic.checks import RunsLogError, read_runs
+
+    path = tmp_path / "runs.jsonl"
+    path.write_text('{"event": "note"}\n{"secret": "SECRET-MARKER"\n', encoding="utf-8")
+    with pytest.raises(RunsLogError) as info:
+        list(read_runs(path))
+    assert isinstance(info.value, ValueError)
+    assert "line 2" in str(info.value)
+    assert "SECRET-MARKER" not in str(info.value) and str(tmp_path) not in str(info.value)
+    assert info.value.__cause__ is None and info.value.__suppress_context__
+
+
+@pytest.mark.parametrize("line", MALFORMED)
+def test_a_malformed_line_makes_the_runs_log_unreadable(declared, tmp_path, line, caplog):
+    runs = _with_malformed_line(tmp_path / "runs.jsonl", declared, line)
+    response = _client(declared, runs).get("/v1/freshness", headers=ANALYST)
+    assert response.status_code == 200
+    body = response.json()
+    # The valid run before the bad line is not used: it may not be the latest.
+    assert (body["status"], body["reason"]) == ("unknown", "runs_log_unreadable")
+    assert body["checked_at"] is None
+    assert all(m["reason"] == "freshness_not_checked" for m in body["models"])
+    assert "SECRET-MARKER" not in response.text and str(tmp_path) not in response.text
+    assert "SECRET-MARKER" not in caplog.text and str(tmp_path) not in caplog.text
+
+
+@pytest.mark.parametrize("line", MALFORMED)
+def test_a_malformed_line_makes_the_fresh_badge_unknown(declared, tmp_path, line, caplog):
+    runs = _with_malformed_line(tmp_path / "runs.jsonl", declared, line)
+    response = _client(declared, runs).get("/v1/console/catalog", headers=ANALYST)
+    assert response.status_code == 200
+    items = {i["id"]: i for i in response.json()["items"]}
+    revenue = items["metric:completed_revenue"]
+    badges = {b["badge"]: b for b in revenue["trust"]}
+    assert badges["fresh"] == {
+        "badge": "fresh",
+        "status": "unknown",
+        "reasons": [{"code": "runs_log_unreadable"}],
+    }
+    assert badges["reconciled"]["reasons"] == [{"code": "runs_log_unreadable"}]
+    assert revenue["state"] == "unchecked"
+    assert revenue["reasons"] == [{"code": "runs_log_unreadable"}]
+    assert "SECRET-MARKER" not in response.text and str(tmp_path) not in response.text
+    assert "SECRET-MARKER" not in caplog.text and str(tmp_path) not in caplog.text
+
+
 # -- MCP ------------------------------------------------------------------------------
 
 
@@ -321,3 +399,18 @@ def test_mcp_tool_without_a_check_is_unknown(declared, tmp_path, monkeypatch):
     monkeypatch.setenv("COSMOS_API_KEY", "analyst")
     answer = _call(server, "data_freshness")
     assert (answer["status"], answer["reason"]) == ("unknown", "freshness_not_checked")
+
+
+@pytest.mark.parametrize("line", MALFORMED)
+def test_mcp_tool_with_a_malformed_line_is_unreadable(declared, tmp_path, monkeypatch, line):
+    runs = _with_malformed_line(tmp_path / "runs.jsonl", declared, line)
+    service = _service(declared, runs)
+    authenticator = Authenticator(SETTINGS, declared.project.user_context)
+    monkeypatch.setenv("COSMOS_API_KEY", "analyst")
+    answer = _call(build_mcp(service, authenticator), "data_freshness")
+    assert (answer["status"], answer["reason"]) == ("unknown", "runs_log_unreadable")
+    assert "error" not in answer
+    text = json.dumps(answer)
+    assert "SECRET-MARKER" not in text and str(tmp_path) not in text
+    rest = TestClient(create_app(service, authenticator)).get("/v1/freshness", headers=ANALYST)
+    assert answer == rest.json()
