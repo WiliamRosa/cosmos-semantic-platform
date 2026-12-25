@@ -192,6 +192,13 @@ class EvidenceBuilder:
                 "metrics are 0 there and the other metrics null, and a ratio or derived metric "
                 "is computed from those values."
             )
+            if filled.get("by"):
+                # DEC-120: the periods are repeated for each value of one more dimension.
+                caveats.append(
+                    f"Every period is returned for each value of `{filled['by']}` that has facts "
+                    "between the bounds (NULL included), so the rows are the periods times those "
+                    "values; a value with no facts in the whole range is not a row."
+                )
         rules = []
         for name, uses in sorted(trace.rules.items()):
             rule = g.rules[name]

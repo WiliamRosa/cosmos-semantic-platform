@@ -160,9 +160,11 @@ class QueryRequest(BaseModel):
         description=(
             "Return every period between the bounds of the date filter, including periods "
             "with no facts (DEC-72): `count` and `count_distinct` inputs give 0 there and the "
-            "others null, and a ratio or derived metric is computed from them. Needs exactly "
-            "one dimension, a time dimension at day, week or month grain, and filters on it "
-            "with a lower bound (`>=`) and an upper bound (`<` or `<=`), or a `BETWEEN`."
+            "others null, and a ratio or derived metric is computed from them. Needs a time "
+            "dimension at day, week or month grain, and filters on it with a lower bound "
+            "(`>=`) and an upper bound (`<` or `<=`), or a `BETWEEN`. One other, non-time "
+            "dimension may be requested with it (DEC-120): every period is then returned for "
+            "each of its values in the answer."
         ),
     )
 
@@ -292,10 +294,13 @@ class _Bound:
 @dataclass
 class _Fill:
     """The period series of a ``fill_periods`` request (DEC-72) and the CTE columns of its
-    ``count`` and ``count_distinct`` inputs, which read 0 in a period without facts."""
+    ``count`` and ``count_distinct`` inputs, which read 0 in a period without facts. With one
+    other, non-time dimension (DEC-120), ``other`` is it: the series is crossed with its values
+    in the answer."""
 
     series: exp.Select
     counts: set[tuple[str, str]]
+    other: DimensionRef | None = None
 
 
 @dataclass(frozen=True)
@@ -932,15 +937,26 @@ class Planner:
         which the planner does not know. Other filters on the time dimension (``NOT``, ``IN``,
         ``<>``) restrict the facts only: a period they empty is returned without facts. Ratio
         and derived metrics are computed from their inputs in a period without facts as over
-        no facts: counts 0, other aggregates NULL."""
+        no facts: counts 0, other aggregates NULL.
+
+        One other, non-time dimension may come with the time dimension (DEC-120): every period
+        is returned for each value of it that the answer has (NULL included, as a group of its
+        own), the values the request's filters and the user's row filters leave."""
         g = self.graph
-        if len(dims) != 1 or g.dimension(dims[0]).type != "time":
+        times = [d for d in dims if g.dimension(d).type == "time"]
+        if len(times) != 1:
             raise QueryError(
-                "fill_periods needs exactly one dimension, a time dimension at day, week or "
-                "month grain (such as `orders.ordered_at__day`); other dimensions are not "
-                "supported yet"
+                "fill_periods needs exactly one time dimension, at day, week or month grain "
+                f"(such as `orders.ordered_at__day`); {len(times)} requested"
             )
-        time = dims[0]
+        time = times[0]
+        others = [d for d in dims if d != time]
+        if len(others) > 1:
+            raise QueryError(
+                "fill_periods takes at most one dimension next to the time dimension "
+                f"({', '.join(f'`{_dim_member(d)}`' for d in others)} requested); more are "
+                "not supported yet"
+            )
         if time.grain not in FILL_GRAINS:
             raise QueryError(
                 "fill_periods needs the time dimension at day, week or month grain "
@@ -999,7 +1015,11 @@ class Planner:
             "grain": time.grain,
             "filters": list(dict.fromkeys([lower.text, upper.text])),
         }
-        return _Fill(series=series, counts=counts)
+        other = others[0] if others else None
+        if other is not None:
+            # DEC-120: the periods are crossed with the values of this dimension in the answer.
+            self._trace.filled_periods["by"] = _dim_member(other)
+        return _Fill(series=series, counts=counts, other=other)
 
     def _fill_bounds(self, time: DimensionRef, filters: list[Template]) -> tuple[_Bound, _Bound]:
         """The lower and upper bound of a ``fill_periods`` request: the conditions, ANDed at
@@ -1381,11 +1401,15 @@ class Planner:
         # With ``fill`` (DEC-72) the spine is the series of periods between the bounds of the
         # request's date filter instead: every CTE is LEFT JOINed to it on plain equality of the
         # period, and a count input of a period without facts reads 0 instead of NULL.
+        # With one other dimension next to the time dimension (DEC-120), the series is CROSS
+        # JOINed with that dimension's distinct values in the CTEs (the values in the answer,
+        # NULL included), and each CTE joins on it with null-safe equality.
         use_spine = (len(names) > 1 or bool(shifts) or fill is not None) and bool(dims)
         anchor = _PERIODS if fill is not None else "dimensions" if use_spine else names[0]
+        other = fill.other if fill is not None else None
 
         def dim_out(d: DimensionRef) -> exp.Expression:
-            return exp.column(d.alias, table=anchor)
+            return exp.column(d.alias, table=_VALUES if d == other else anchor)
 
         def counted(node: exp.Expression) -> exp.Expression:
             assert fill is not None
@@ -1402,6 +1426,8 @@ class Planner:
             projections.append(expression.as_(name))
 
         body = select = exp.select(*projections).from_(exp.to_table(anchor))
+        if other is not None:
+            body = select = body.join(exp.to_table(_VALUES), join_type="cross")
         if kept is not None:
             # Metric filters (DEC-29): an outer WHERE over the result at the requested grain,
             # read from a CTE (SQL Server accepts WITH only at the top). Ordering and the limit
@@ -1416,7 +1442,7 @@ class Planner:
                     if name in shifts and d == time:
                         moved = dialects.shift(mine, *shifts[name])
                         conditions.append(exp.EQ(this=dim_out(d), expression=moved))
-                    elif fill is not None:
+                    elif fill is not None and d != other:
                         conditions.append(exp.EQ(this=dim_out(d), expression=mine))
                     else:
                         conditions.append(exp.NullSafeEQ(this=dim_out(d), expression=mine))
@@ -1433,6 +1459,12 @@ class Planner:
         if fill is not None:
             select = select.with_(_DIGITS, as_=dialects.digits(self.dialect))
             select = select.with_(_PERIODS, as_=fill.series)
+            if other is not None:
+                values: exp.Query = exp.select(exp.column(other.alias)).from_(names[0]).distinct()
+                for name in names[1:]:
+                    part = exp.select(exp.column(other.alias)).from_(name)
+                    values = exp.union(values, part, distinct=True)
+                select = select.with_(_VALUES, as_=values)
         elif use_spine:
             sources = dict.fromkeys(rows_from.get(n, n) for n in names)
             parts = [exp.select(*[exp.column(d.alias) for d in dims]).from_(n) for n in sources]
@@ -2035,6 +2067,8 @@ MAX_FILL_PERIODS = 10_000
 # The CTEs of the period series: the ten digits, and the periods kept (the spine).
 _DIGITS = "cosmos_digits"
 _PERIODS = "cosmos_periods"
+# The values of the other dimension of a `fill_periods` request (DEC-120).
+_VALUES = "cosmos_values"
 _CANDIDATES = "cosmos_candidates"
 _LOWER = (exp.GT, exp.GTE)
 _UPPER = (exp.LT, exp.LTE)
