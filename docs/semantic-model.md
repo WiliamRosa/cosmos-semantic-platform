@@ -355,7 +355,8 @@ metrics:
 - **Validation.** An unknown `type`, a `currency` format without `currency`, a code that is not an active ISO 4217 currency (`brl`, `BRR`, `REAL`), `currency` on another type, `decimals` outside 0 to 10 or not an integer, `decimals` above 0 on `integer` and unknown keys are refused by `cosmos validate`, `cosmos check` and the loader, with the file and the reason.
 - **Where it is stated.** Each metric column of a query result (`POST /v1/query`, the MCP tool `query`) carries `format`, and so does the metric's entry in the evidence (`metrics[].format`), `GET /v1/members` and the MCP tool `list_members`, `GET /v1/explain/{name}` and the MCP tool `explain`, and the console catalog. The console's Explore page renders each value with it (`Intl.NumberFormat`, in the console's language) and the catalog lists it next to the metric type. A metric without `format` has no `format` key anywhere, so existing answers keep their shape.
 - **Hashes.** A metric without `format` serializes as before, so the model hash, the generated SQL and the evidence of existing models do not change. Declaring a format changes the model hash (as any change to the model does) but not the SQL.
-- **Not yet.** Measures take no format; the exports (Cube, dbt, Databricks, Power BI, Ossie) do not write it yet.
+- **Exports.** `cosmos export cube` writes it as Cube's named measure format (DEC-173; see "Display formats" in [exporting Cube](interoperability.md#exporting-cube)).
+- **Not yet.** Measures take no format; the dbt, Databricks and Ossie exports do not write it yet, Cosmos has no Power BI export, and `cosmos import cube` does not read Cube's `format` back.
 
 ### Expressions
 

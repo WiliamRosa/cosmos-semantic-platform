@@ -9,6 +9,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos export cube` writes a metric's display `format` (DEC-173, first slice of carrying
+  DEC-162's formats in the exports). Each format becomes Cube's named measure format: `number`
+  or `number_N`, `integer` as `number_0`, `percent` as `percent_N` (`percent_1` by default,
+  the console's own; Cube's percent multiplies by 100, as Cosmos's fraction expects) and
+  `currency` or `currency_N` with the measure's ISO 4217 `currency`. More than 6 decimals is
+  written as `_6` with a warning. Metadata only: the measure SQL and numbers do not change.
+  Cosmos has no Power BI export yet, so Power BI `formatString` is left for a later slice. See
+  "Display formats" in `docs/interoperability.md#exporting-cube`.
 - The MCP tool `data_freshness` and `GET /v1/freshness` (DEC-129), so an agent can tell whether
   the data behind an answer is current before quoting it. They read the freshness the latest
   `cosmos check` with a data source recorded and judge it as the console's Fresh badge does
