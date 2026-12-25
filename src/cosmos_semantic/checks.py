@@ -395,7 +395,8 @@ def _is_str_list(value: Any) -> bool:
 def _check_record_shape(record: dict[str, Any]) -> bool:
     """Whether a check record has the shape its readers rely on: ``freshness`` a list of
     objects whose ``model``, when present, is a string; ``reconciliations`` a list of objects
-    with a string ``id`` and a list of string ``metrics``. Other keys are read defensively."""
+    with a string ``id``, a string ``outcome`` and a list of string ``metrics``. Other keys are
+    read defensively."""
     freshness = record.get("freshness")
     if freshness is not None:
         if not isinstance(freshness, list):
@@ -411,6 +412,8 @@ def _check_record_shape(record: dict[str, Any]) -> bool:
             return False
         for case in cases:
             if not isinstance(case, dict) or not isinstance(case.get("id"), str):
+                return False
+            if not isinstance(case.get("outcome"), str):
                 return False
             if not _is_str_list(case.get("metrics", [])):
                 return False

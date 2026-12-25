@@ -291,6 +291,10 @@ MALFORMED = [
         '{"event": "check", "reconciliations": [{"id": "SECRET-MARKER", "metrics": 1}]}\n',
         id="case-wrong-shape",
     ),
+    pytest.param(
+        '{"event": "check", "reconciliations": [{"id": "SECRET-MARKER", "metrics": []}]}\n',
+        id="case-without-outcome",
+    ),
 ]
 
 
