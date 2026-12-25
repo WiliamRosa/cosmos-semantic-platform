@@ -20,7 +20,10 @@ Five badges, each computed from what the server already has, without querying a 
   ``max_age`` since is unknown. No measured record is unknown (``freshness_needs_user`` when
   the check skipped the model because its row filters need a user attribute). The badge is the worst of the declared
   models (no, then needs attention, then unknown, then yes); models without ``freshness``
-  are listed and do not count.
+  are listed and do not count. When the runs log cannot be read, or a line of it is not
+  valid JSON or not a check record of the right shape, the badge is unknown with the reason
+  ``runs_log_unreadable`` (DEC-175), as are ``reconciled`` and, without a cases file,
+  ``verified``; the file's path and contents are never shown.
 - ``owned``: the member has an owner (a measure inherits its model's owner).
 - ``changed``: a business rule the member reads has a version that took effect within
   ``RECENT_DAYS`` days, or takes effect later. Changes to a member's own YAML are not tracked
@@ -62,7 +65,8 @@ class TrustBadges:
 
     ``declared_cases``: the cases the operator declared, as ``(id, metrics)`` pairs, or None
     when no cases file is set; ``cases_unreadable`` when it is set but cannot be read.
-    ``runs``: the check runs log, oldest first. ``latest_cases``: the latest result of each
+    ``runs``: the check runs log, oldest first; ``runs_unreadable`` when the log is set but
+    cannot be read or has a malformed line (DEC-175), and ``runs`` is then empty. ``latest_cases``: the latest result of each
     case, each with the ``at`` and ``model_hash`` of its run (``health._latest_cases``).
     """
 
@@ -75,6 +79,7 @@ class TrustBadges:
         declared_cases: list[tuple[str, list[str]]] | None,
         cases_unreadable: bool = False,
         runs: list[dict[str, Any]],
+        runs_unreadable: bool = False,
         latest_cases: list[dict[str, Any]],
         today: dt.date | None = None,
         now: dt.datetime | None = None,
@@ -89,6 +94,7 @@ class TrustBadges:
         self.local_today = today if today is not None else local_today(graph)
         self.freshness = latest_freshness(runs)
         self.cases_unreadable = cases_unreadable
+        self.runs_unreadable = runs_unreadable
         self.owners = dict(owned_items(graph))
         self.teams = {t.name for t in graph.project.teams}
         uses: dict[str, set[str]] = defaultdict(set)
@@ -161,9 +167,14 @@ class TrustBadges:
             )
         if self.cases_unreadable:
             return _badge("verified", "unknown", *extra)
+        if self.runs_unreadable and not self.cases_declared:
+            # Without a cases file the known cases come from the runs log.
+            return _badge("verified", "unknown", {"code": "runs_log_unreadable"})
         return _badge("verified", "unknown", {"code": "no_cases_declared"})
 
     def reconciled(self, name: str) -> dict[str, Any]:
+        if self.runs_unreadable:
+            return _badge("reconciled", "unknown", {"code": "runs_log_unreadable"})
         cases = self.latest.get(name, [])
         # Declared cases that cover the member but have no latest result.
         ran = {c["id"] for c in cases}
@@ -231,6 +242,12 @@ class TrustBadges:
                 undeclared.append(model)
         if not judged:
             return _badge("fresh", "unknown", {"code": "freshness_not_declared", "models": models})
+        if self.runs_unreadable:
+            # A malformed line (DEC-175): no record can be trusted to be the latest.
+            reason: dict[str, Any] = {"code": "runs_log_unreadable"}
+            if undeclared:
+                reason["undeclared"] = undeclared
+            return _badge("fresh", "unknown", reason)
         status = max((s for s, _ in judged), key=_FRESH_RANK.__getitem__)
         reasons = [r for _, r in judged]
         if undeclared:
