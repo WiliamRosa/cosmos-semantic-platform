@@ -383,10 +383,13 @@ def validate(
         _fail(exc)
     from cosmos_semantic.alerts import alert_issues
     from cosmos_semantic.evidence import row_filter_gaps
+    from cosmos_semantic.formats import percent_format_issues
     from cosmos_semantic.readiness import verified_question_issues
 
     # Row filters a model with measures does not reach (DEC-83): warnings, never errors.
     graph.issues.extend(row_filter_gaps(graph))
+    # Percent formats on metrics that already multiply by 100 (DEC-172): warnings too.
+    graph.issues.extend(percent_format_issues(graph))
     # Verified questions an agent could not ask (DEC-104) and alerts that cannot be checked
     # (DEC-110); planned only on a valid model.
     if not any(i.severity == "error" for i in graph.issues):

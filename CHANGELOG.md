@@ -9,6 +9,13 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- `cosmos validate` warns about a metric with `format: {type: percent}` whose expression
+  already multiplies by 100 (DEC-172), such as `100.0 * {discounts} / {revenue}`: a percent
+  format displays a fraction, so the metric would display 100 times too large. It reads a
+  derived metric's `expr` and the `expr` of the measure a simple or cumulative metric
+  aggregates or of a ratio's numerator; the console's draft validation warns too. A warning,
+  not an error; the numbers and the SQL do not change. See
+  `docs/semantic-model.md#display-format`.
 - The MCP tool `data_freshness` and `GET /v1/freshness` (DEC-129), so an agent can tell whether
   the data behind an answer is current before quoting it. They read the freshness the latest
   `cosmos check` with a data source recorded and judge it as the console's Fresh badge does
