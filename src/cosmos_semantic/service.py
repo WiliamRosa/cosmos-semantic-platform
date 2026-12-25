@@ -65,6 +65,7 @@ from cosmos_semantic.planner import (
     FILTERS_DESCRIPTION,
     CompiledQuery,
     Filter,
+    OutputColumn,
     Principal,
     QueryRequest,
 )
@@ -171,6 +172,16 @@ def jsonable(value: Any) -> Any:
     if isinstance(value, bytes):
         return value.hex()
     return value
+
+
+def _column(graph: Any, column: OutputColumn) -> dict[str, Any]:
+    """A result column as the API states it: a metric column carries the metric's display
+    ``format`` when it declares one (DEC-162), so other answers keep their shape."""
+    out: dict[str, Any] = {"name": column.name, "kind": column.kind, "member": column.member}
+    metric = graph.metrics.get(column.member) if column.kind == "metric" else None
+    if metric is not None and metric.format is not None:
+        out["format"] = metric.format.metadata()
+    return out
 
 
 def _iso_day(value: Any) -> str | None:
@@ -1008,9 +1019,7 @@ class SemanticService:
         if self.signer is not None:
             evidence = self.signer.sign(evidence)
         return {
-            "columns": [
-                {"name": c.name, "kind": c.kind, "member": c.member} for c in compiled.columns
-            ],
+            "columns": [_column(self.engine.graph, c) for c in compiled.columns],
             "rows": rows[:max_rows] if truncated else rows,
             "row_count": len(rows),
             "truncated": truncated,
@@ -1577,6 +1586,16 @@ class SemanticService:
         if principal.local_anonymous:
             return True
         return principal.subject is not None and principal.subject in self.admins
+
+    # -- freshness -----------------------------------------------------------------
+
+    def data_freshness(self, principal: Principal) -> dict[str, Any]:
+        """Whether the data behind answers is current (DEC-129): per model that declares
+        ``freshness``, the judgment the console's Fresh badge makes from the latest ``cosmos
+        check`` (DEC-116). Reads the check runs log only; no data source is queried."""
+        from cosmos_semantic.console import Console
+
+        return Console(self).data_freshness(principal)
 
     # -- explain -----------------------------------------------------------------
 

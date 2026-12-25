@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>A right number on old data</title>
+<style>
+:root{--bg:#0b1220;--bg2:#0f1a2e;--ink:#f8fafc;--muted:#94a3b8;--sky:#38bdf8}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#222;font-family:Inter,system-ui,sans-serif;color:var(--ink)}
+#card{width:1080px;height:1350px;position:relative;overflow:hidden;padding:96px 88px;display:flex;flex-direction:column;
+ background:radial-gradient(900px 600px at 110% -10%,rgba(56,189,248,.18),transparent 60%),linear-gradient(180deg,var(--bg),var(--bg2))}
+.kicker{font-size:22px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--sky)}
+h1{margin-top:20px;font-size:76px;line-height:1.07;font-weight:800;letter-spacing:-.03em}
+h1 b{color:var(--sky)}
+.badges{margin-top:56px;display:flex;flex-direction:column;gap:18px}
+.row{display:flex;align-items:center;justify-content:space-between;border:1px solid rgba(56,189,248,.3);background:rgba(56,189,248,.06);border-radius:20px;padding:24px 36px;font-size:34px;font-weight:700}
+.row small{font-size:24px;font-weight:500;color:#cbd5e1}
+.row.hl{border-color:var(--sky);background:rgba(56,189,248,.16)}
+.note{margin-top:40px;font-size:28px;line-height:1.45;color:#cbd5e1}
+.lic{margin-top:24px;font-size:24px;line-height:1.4;color:var(--muted)}
+.footer{position:absolute;left:88px;right:88px;bottom:56px;display:flex;justify-content:space-between;font-size:22px;color:var(--muted)}
+</style></head><body>
+<div id="card">
+<div class="kicker">Trust badges · Cosmos Semantic console</div>
+<h1>A right number on <b>old data</b> is still a wrong answer</h1>
+<div class="badges">
+<div class="row"><span>Verified</span><small>hand-written SQL covers it</small></div>
+<div class="row"><span>Reconciled</span><small>latest case matched</small></div>
+<div class="row hl"><span>Fresh</span><small>read from the latest cosmos check</small></div>
+<div class="row"><span>Owned</span><small>a declared owner</small></div>
+<div class="row"><span>Changed recently</span><small>rules in the last 30 days</small></div>
+</div>
+<p class="note">No data query to draw the badge. When it cannot know, it says unknown, never fresh.</p>
+<p class="lic">Source-available under the Business Source License 1.1.</p>
+<div class="footer"><span>cosmosdata.ai</span><span>pip install cosmos-semantic</span></div>
+</div></body></html>

@@ -2,6 +2,7 @@
 // `cosmos serve`); NEXT_PUBLIC_COSMOS_API points the dev server at a running API.
 
 import { type AuthConfig, accessToken } from "./auth";
+import type { MetricFormat } from "./format";
 
 export type State = "healthy" | "attention" | "failing" | "unchecked";
 
@@ -220,6 +221,8 @@ export interface CatalogItem {
   maps_to?: string | null;
   /** Metrics and measures only. */
   trust?: TrustBadge[];
+  /** Metrics only, when the metric declares one (DEC-162). */
+  format?: MetricFormat;
 }
 
 /** A metric, measure or business rule on the model map, with its health. */
@@ -681,7 +684,7 @@ export interface ViewAsPolicies extends ViewAsMarker {
 
 /** `GET /v1/members`: what a request can ask for. */
 export interface Members {
-  metrics: { name: string; type: string; description: string | null; model?: string }[];
+  metrics: { name: string; type: string; description: string | null; model?: string; format?: MetricFormat }[];
   dimensions: {
     name: string;
     type: "categorical" | "time" | "boolean" | "number" | string;
@@ -739,6 +742,8 @@ export interface Evidence {
     formula: string | null;
     /** The leaf measures the metric reads, with the model and table of each. */
     measures?: { name: string; model: string; table: string; agg: string; expr?: string | null }[];
+    /** How the metric's values are displayed, when it declares a format (DEC-162). */
+    format?: MetricFormat;
   }[];
   rules: {
     name: string;
@@ -776,7 +781,8 @@ export interface Evidence {
 }
 
 export interface QueryResult {
-  columns: { name: string; kind: "dimension" | "metric"; member: string }[];
+  /** A metric column carries the metric's display `format` when it declares one (DEC-162). */
+  columns: { name: string; kind: "dimension" | "metric"; member: string; format?: MetricFormat }[];
   rows: Record<string, unknown>[];
   row_count: number;
   truncated: boolean;

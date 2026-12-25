@@ -9,6 +9,26 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- The MCP tool `data_freshness` and `GET /v1/freshness` (DEC-129), so an agent can tell whether
+  the data behind an answer is current before quoting it. They read the freshness the latest
+  `cosmos check` with a data source recorded and judge it as the console's Fresh badge does
+  (DEC-116): per model that declares `freshness`, `status` (`yes`, `no`, `warn` or `unknown`),
+  the badge's reason code, `checked_at`, `data_through` and `age_days`, with an overall
+  `status` that is `unknown` when no check has run. No data source is queried. The same
+  credentials as every other route are required; a model whose row filters need a user
+  attribute has its day and age withheld, as on the Checks page, and a failed check's error
+  detail is never returned. The MCP server now has twelve tools. See
+  `docs/architecture.md#data-freshness-for-agents`.
+- Display formats on metrics (DEC-162). A metric can declare
+  `format: {type: currency, currency: BRL, decimals: 2}`, with `type` one of `number`,
+  `integer`, `percent` (the value is a fraction) or `currency` (an ISO 4217 `currency`
+  required), and optional `decimals` (0 to 10). Unknown types, codes that are not ISO 4217
+  currencies and inconsistent fields are refused with a clear error. Query result columns, the
+  evidence (`metrics[].format`), `GET /v1/members`, `GET /v1/explain/{name}`, the MCP tools
+  `list_members` and `explain` and the console catalog state it when declared; the console's
+  Explore page renders values with it through `Intl.NumberFormat`. Metadata only: the numbers,
+  the generated SQL and, for metrics without a format, the model hash and the evidence do not
+  change. See `docs/semantic-model.md#display-format`.
 - Verified questions and reconciliation cases for the TPC-H demo (DEC-142). The TPC-H model
   (`examples/tpch/semantic/tpch.yml`, packaged for `cosmos init --demo tpch` and
   `cosmos serve --demo tpch`) declares six verified questions with their expected rows at the
@@ -42,11 +62,19 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- Agent team (DEC-171, DEC-174, amending [ADR 0019](docs/decisions/0019-autonomous-agent-team.md)): a
+  `live` success on a pull request still counts after the branch takes in `main`, as long as the
+  commits added since the tested commit change none of the SQL-generation files, `spec.py`,
+  `ontology.py`, `engine.py`, the Databricks export or the dependency files.
+  `scripts/live_still_valid.py <live-sha> <head-sha>` decides it, and the execute run merges such
+  pull requests first. At most two pull requests wait for a live run at a time, oldest first, and
+  the daily names them.
 - `cosmos serve --allow-anonymous` bound to `127.0.0.1` or `localhost` (and `serve --demo`) answers only requests whose `Host` header is `127.0.0.1` or `localhost`, on any port; others get 400. A web page can no longer reach the anonymous server through DNS rebinding. A server bound to another address, or with credentials required, accepts any `Host` as before.
 
 ### Fixed
 
 - The Azure image builds the console in its own Node stage. Image 0.8.0, the first built by the `image` workflow, had no console: `/console` answered "The console is not built in this installation", because the build output is git-ignored and the earlier, locally built image had picked it up from the build machine. The `.dockerignore` now keeps any local build out, and the workflow's smoke test also checks `/console/`. The 0.8.0 tag was republished with the console.
+- The `image` workflow on a release tag (DEC-168). Its run on the `v0.8.0` tag failed at the push with `denied: permission_denied: write_package`: the GHCR package, first pushed by hand, did not yet give this repository write access; a manual run of the same commit passed once it did. The workflow now builds the image, smoke-tests it and pushes it only if the test passes, so a failed run never replaces the versioned image a Marketplace package pins, and a refused push ends with an error that names the package setting to fix.
 - Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the number of databases reaches the template as its own parameter, `dataSourceCount` (`'1'` to `'5'`), instead of inside `dataSources`. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.
 
 ## [0.8.0] - 2026-12-22
