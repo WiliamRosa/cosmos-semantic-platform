@@ -356,7 +356,8 @@ metrics:
 - **Percent on a 0 to 100 scale.** `cosmos validate` (and the console's draft validation) warns about a metric with `type: percent` whose expression already multiplies by 100, such as a derived metric's `expr: "100.0 * {discounts} / {revenue}"`, or the `expr` of the measure a simple or cumulative metric aggregates or of a ratio's numerator (`discount * 100`), since it would display 100 times too large (DEC-172). It is a warning, not an error: use `type: number`, or remove the `* 100`. Filters and a ratio's denominator are not read.
 - **Where it is stated.** Each metric column of a query result (`POST /v1/query`, the MCP tool `query`) carries `format`, and so does the metric's entry in the evidence (`metrics[].format`), `GET /v1/members` and the MCP tool `list_members`, `GET /v1/explain/{name}` and the MCP tool `explain`, and the console catalog. The console's Explore page renders each value with it (`Intl.NumberFormat`, in the console's language) and the catalog lists it next to the metric type. A metric without `format` has no `format` key anywhere, so existing answers keep their shape.
 - **Hashes.** A metric without `format` serializes as before, so the model hash, the generated SQL and the evidence of existing models do not change. Declaring a format changes the model hash (as any change to the model does) but not the SQL.
-- **Not yet.** Measures take no format; the exports (Cube, dbt, Databricks, Power BI, Ossie) do not write it yet.
+- **Exports.** `cosmos export cube` writes it as Cube's named measure format (DEC-173; see "Display formats" in [exporting Cube](interoperability.md#exporting-cube)).
+- **Not yet.** Measures take no format; the dbt, Databricks and Ossie exports do not write it yet, Cosmos has no Power BI export, and `cosmos import cube` does not read Cube's `format` back.
 
 ### Expressions
 
