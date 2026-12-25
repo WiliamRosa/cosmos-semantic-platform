@@ -1,4 +1,4 @@
-# Thursday 2026-12-24: problem and solution, an AI agent that asks the warehouse too much
+# Monday 2026-12-28: problem and solution, an AI agent that asks the warehouse too much
 
 An agent that retries, loops or fans out can send hundreds of queries to the warehouse in minutes. Cosmos now limits queries per caller, and writes every refusal to the audit log.
 
@@ -40,10 +40,10 @@ Cosmos Semantic is source-available under the Business Source License 1.1.
 - "Ships in the next release": the change is under `[Unreleased]` in `CHANGELOG.md`; no release is announced here.
 - License wording: README "License and contributing" and ADR 0020.
 - Not claimed: any cost saving or incident figure, a limit across several replicas (each keeps its own buckets), and every open pull request.
-- Site news: not added, `site/src/index.html` has no news section on `main`.
+- Site news: not added in this pack. The news section is now in `site/src/semantic/index.html`.
 
 ## Publish
 
-- **Suggested time:** Thursday 2026-12-24, 09:00 São Paulo.
-- **Attach:** `card.png` (1080×1350). If it is missing, render `card.html` with `python marketing/linkedin/render.py marketing/linkedin/posts/2026-12-24-agent-rate-limit`.
+- **Suggested time:** Monday 2026-12-28, 09:00 São Paulo.
+- **Attach:** `card.png` (1080×1350). If it is missing, render `card.html` with `python marketing/linkedin/render.py marketing/linkedin/posts/2026-12-28-agent-rate-limit`.
 - After publishing, change this section to start with **Published:**.
