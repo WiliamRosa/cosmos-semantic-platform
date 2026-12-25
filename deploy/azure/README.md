@@ -24,7 +24,7 @@ docker rm -f cosmos-demo
 
 ## 2. Push to a registry you control
 
-`main.bicep`'s `containerImage` parameter defaults to a versioned public image, `ghcr.io/wiliamrosa/cosmos-semantic-demo:<version>` (0.7.0 today): a published offer should use a public image, since the customer's subscription needs no registry credentials to pull it, and a versioned tag, so a package always deploys the image it was certified with. The `image` workflow (`.github/workflows/image.yml`) builds and pushes `ghcr.io/wiliamrosa/cosmos-semantic-demo:<version>` on every release tag, with the workflow's own token, and smoke-tests it; the release that bumps the version also bumps this default. To push one by hand instead:
+`main.bicep`'s `containerImage` parameter defaults to a versioned public image, `ghcr.io/wiliamrosa/cosmos-semantic-demo:<version>` (0.7.0 today): a published offer should use a public image, since the customer's subscription needs no registry credentials to pull it, and a versioned tag, so a package always deploys the image it was certified with. The `image` workflow (`.github/workflows/image.yml`) builds and pushes `ghcr.io/wiliamrosa/cosmos-semantic-demo:<version>` on every release tag, with the workflow's own token, after a smoke test of the built image passes (the package's settings must give this repository write access, "Manage Actions access"); the release that bumps the version also bumps this default. To push one by hand instead:
 
 ```bash
 docker tag cosmos-semantic-demo:local ghcr.io/wiliamrosa/cosmos-semantic-demo:0.8.0
