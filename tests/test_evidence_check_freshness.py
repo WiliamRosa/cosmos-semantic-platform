@@ -202,3 +202,20 @@ def test_changes_neither_the_sql_nor_the_numbers(declared, duckdb_connector, tmp
     assert rows(with_check) == rows(without)
     for key in ("sql", "model_hash"):
         assert with_check["evidence"][key] == without["evidence"][key]
+
+
+def test_an_unexpected_error_leaves_the_block_out(
+    declared, duckdb_connector, tmp_path, monkeypatch
+):
+    """Metadata never fails an executed query: the answer and its audit record still come."""
+    from cosmos_semantic.console import Console
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(Console, "data_freshness", boom)
+    today = local_today(declared)
+    runs = _write_runs(tmp_path / "runs.jsonl", declared, _orders("ok", today, today))
+    result = _service(declared, duckdb_connector, runs).query(REVENUE, NORTHEAST)
+    assert result["rows"]
+    assert "check_freshness" not in result["evidence"]

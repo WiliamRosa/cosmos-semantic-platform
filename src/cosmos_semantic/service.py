@@ -1034,10 +1034,16 @@ class SemanticService:
         (DEC-178): ``data_freshness`` (DEC-129) restricted to them, so the same judgment,
         reason codes and withholding under row filters that need a user attribute. Reads the
         check runs log only; no data source is queried. None, and the envelope keeps its
-        shape, when no model the answer reads declares ``freshness``."""
+        shape, when no model the answer reads declares ``freshness``. Metadata never fails an
+        executed query (it would leave no audit record): an unexpected error leaves the block
+        out and logs only the error type."""
         from cosmos_semantic.console import Console
 
-        out = Console(self).data_freshness(principal, only=compiled.models)
+        try:
+            out = Console(self).data_freshness(principal, only=compiled.models)
+        except Exception as exc:  # noqa: BLE001 - metadata must not fail the answer
+            log.warning("check freshness unavailable for evidence: %s", type(exc).__name__)
+            return None
         return out if out["models"] else None
 
     def _freshness(self, compiled: CompiledQuery, principal: Principal) -> list[dict[str, Any]]:
