@@ -1005,6 +1005,7 @@ class SemanticService:
             table=table,
             query_id=query_id or new_query_id(),
             freshness=freshness,
+            check_freshness=self._check_freshness(compiled, principal),
         )
         if view_as is not None:
             evidence["view_as"] = view_as
@@ -1025,6 +1026,32 @@ class SemanticService:
             "truncated": truncated,
             "evidence": evidence,
         }
+
+    def _check_freshness(
+        self, compiled: CompiledQuery, principal: Principal
+    ) -> dict[str, Any] | None:
+        """The freshness the latest ``cosmos check`` recorded for the models the answer reads
+        (DEC-178): ``data_freshness`` (DEC-129) restricted to them, so the same judgment,
+        reason codes and withholding under row filters that need a user attribute. Reads the
+        check runs log only; no data source is queried. None, and the envelope keeps its
+        shape, when no model the answer reads declares ``freshness``. Metadata never fails an
+        executed query (it would leave no audit record): an unexpected error leaves the block
+        out and logs only the error type."""
+        from cosmos_semantic.console import Console
+
+        def declares(name: str) -> bool:
+            model = self.engine.graph.models.get(name)
+            dim = model.spec.freshness_dimension() if model is not None else None
+            return dim is not None and dim.freshness is not None
+
+        if not any(declares(name) for name in compiled.models):
+            return None  # nothing to judge: skip reading the runs log
+        try:
+            out = Console(self).data_freshness(principal, only=compiled.models)
+        except Exception as exc:  # noqa: BLE001 - metadata must not fail the answer
+            log.warning("check freshness unavailable for evidence: %s", type(exc).__name__)
+            return None
+        return out if out["models"] else None
 
     def _freshness(self, compiled: CompiledQuery, principal: Principal) -> list[dict[str, Any]]:
         """The latest day with rows of each model the answer reads that declares `freshness`

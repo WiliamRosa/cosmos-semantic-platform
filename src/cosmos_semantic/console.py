@@ -40,6 +40,8 @@ from cosmos_semantic.expressions import USER_RE, describe_filter
 from cosmos_semantic.health import RANK, Health, _latest_cases, _parse_at, latest_freshness
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from cosmos_semantic.auth import AuthSettings
     from cosmos_semantic.planner import Principal, QueryRequest
     from cosmos_semantic.service import SemanticService
@@ -193,7 +195,11 @@ class Console:
         return self._scoped_freshness(rows, principal)
 
     def data_freshness(
-        self, principal: Principal, *, today: dt.date | None = None
+        self,
+        principal: Principal,
+        *,
+        today: dt.date | None = None,
+        only: Collection[str] | None = None,
     ) -> dict[str, Any]:
         """Whether the data of each model is current, for agents (DEC-129): the ``fresh``
         badge's judgment per model that declares ``freshness``, from the latest ``cosmos
@@ -201,7 +207,9 @@ class Console:
         worst model's (``no``, ``warn``, ``unknown``, ``yes``), and ``unknown`` when no model
         declares freshness or no check has measured one. A model's ``data_through`` and
         ``age_days`` are withheld as on the Checks page when its row filters need a user
-        attribute; a failed check's ``detail`` is never shown."""
+        attribute; a failed check's ``detail`` is never shown. ``only`` restricts the answer to
+        those models, as the evidence of an answer does for the models it reads (DEC-178):
+        the overall ``status`` is then the worst of theirs."""
         from cosmos_semantic.trust import _FRESH_RANK, judge_freshness, local_today
 
         day = today or local_today(self.graph)
@@ -217,7 +225,8 @@ class Console:
         models: list[dict[str, Any]] = []
         undeclared: list[str] = []
         withheld: dict[str, bool] = {}
-        for name in sorted(self.graph.models):
+        names = self.graph.models if only is None else set(only) & set(self.graph.models)
+        for name in sorted(names):
             dim = self.graph.models[name].spec.freshness_dimension()
             if dim is None or dim.freshness is None:
                 undeclared.append(name)
