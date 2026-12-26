@@ -142,7 +142,26 @@ class Health:
         return out
 
     def runs(self) -> list[dict[str, Any]]:
+        """The check runs, oldest first. Raises ``OSError`` or ``ValueError`` (including
+        ``checks.RunsLogError``) when the log cannot be read or has a malformed line."""
         return list(read_runs(self.runs_path))
+
+    def unreadable_states(self) -> dict[str, dict[str, Any]]:
+        """The states to show when the runs log cannot be read: every rule, metric, measure
+        and process ``unchecked`` with the reason ``runs_log_unreadable``."""
+        g = self.graph
+        keys = [f"rule:{n}" for n in g.rules] + [f"metric:{n}" for n in g.metrics]
+        keys += [f"measure:{n}" for n in g.measure_owner]
+        keys += [f"process:{p.name}" for p in g.project.processes]
+        return {
+            key: {
+                "state": "unchecked",
+                "reasons": [{"code": "runs_log_unreadable"}],
+                "last_reconciled_at": None,
+                "last_tests_run_at": None,
+            }
+            for key in keys
+        }
 
     def states(self) -> dict[str, dict[str, Any]]:
         """State and reasons per knowledge-graph node id (`metric:x`, `rule:y`, ...)."""

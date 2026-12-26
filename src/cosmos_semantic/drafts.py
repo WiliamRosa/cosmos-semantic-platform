@@ -152,6 +152,7 @@ def validate_text(text: str) -> dict[str, Any]:
     from cosmos_semantic.alerts import alert_issues
     from cosmos_semantic.compiler import compile_project
     from cosmos_semantic.evidence import row_filter_gaps
+    from cosmos_semantic.formats import percent_format_issues
     from cosmos_semantic.readiness import verified_question_issues
     from cosmos_semantic.spec import Project
 
@@ -161,6 +162,7 @@ def validate_text(text: str) -> dict[str, Any]:
         issue = {"severity": "error", "member": "model", "message": str(exc)}
         return {"ok": False, "models": None, "measures": None, "metrics": None, "issues": [issue]}
     graph.issues.extend(row_filter_gaps(graph))
+    graph.issues.extend(percent_format_issues(graph))
     if not any(i.severity == "error" for i in graph.issues):
         graph.issues.extend(verified_question_issues(graph))
         graph.issues.extend(alert_issues(graph))
