@@ -1005,6 +1005,7 @@ class SemanticService:
             table=table,
             query_id=query_id or new_query_id(),
             freshness=freshness,
+            check_freshness=self._check_freshness(compiled, principal),
         )
         if view_as is not None:
             evidence["view_as"] = view_as
@@ -1025,6 +1026,19 @@ class SemanticService:
             "truncated": truncated,
             "evidence": evidence,
         }
+
+    def _check_freshness(
+        self, compiled: CompiledQuery, principal: Principal
+    ) -> dict[str, Any] | None:
+        """The freshness the latest ``cosmos check`` recorded for the models the answer reads
+        (DEC-178): ``data_freshness`` (DEC-129) restricted to them, so the same judgment,
+        reason codes and withholding under row filters that need a user attribute. Reads the
+        check runs log only; no data source is queried. None, and the envelope keeps its
+        shape, when no model the answer reads declares ``freshness``."""
+        from cosmos_semantic.console import Console
+
+        out = Console(self).data_freshness(principal, only=compiled.models)
+        return out if out["models"] else None
 
     def _freshness(self, compiled: CompiledQuery, principal: Principal) -> list[dict[str, Any]]:
         """The latest day with rows of each model the answer reads that declares `freshness`
