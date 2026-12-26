@@ -1039,6 +1039,13 @@ class SemanticService:
         out and logs only the error type."""
         from cosmos_semantic.console import Console
 
+        def declares(name: str) -> bool:
+            model = self.engine.graph.models.get(name)
+            dim = model.spec.freshness_dimension() if model is not None else None
+            return dim is not None and dim.freshness is not None
+
+        if not any(declares(name) for name in compiled.models):
+            return None  # nothing to judge: skip reading the runs log
         try:
             out = Console(self).data_freshness(principal, only=compiled.models)
         except Exception as exc:  # noqa: BLE001 - metadata must not fail the answer
