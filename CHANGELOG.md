@@ -9,6 +9,16 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- Query evidence states the latest check's freshness of the models it reads (DEC-178). The
+  evidence of an answer that reads a model declaring `freshness` carries `check_freshness`:
+  the answer of `data_freshness` (DEC-129) restricted to those models, with `status` (`yes`,
+  `no`, `warn` or `unknown`), `reason`, `checked_at` and per model `data_through` and
+  `age_days`, so an agent sees in the answer itself whether the number comes from current
+  data. A model whose row filters need a user attribute has its day and age withheld
+  (`withheld: row_filters`), as in `data_freshness`; when no check has run, `status` is
+  `unknown` with `reason: freshness_not_checked`. It reads the check runs log only: no extra
+  query, and the SQL and numbers do not change. The per-caller `freshness` entry (DEC-64) is
+  unchanged. See `docs/architecture.md#data-freshness-for-agents`.
 - `cosmos validate` warns about a metric with `format: {type: percent}` whose expression
   already multiplies by 100 (DEC-172), such as `100.0 * {discounts} / {revenue}`: a percent
   format displays a fraction, so the metric would display 100 times too large. It reads a
