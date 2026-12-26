@@ -263,7 +263,9 @@ def test_the_day_of_a_model_whose_row_filters_need_a_user_is_withheld(declared, 
         assert customers["status"] == "yes"
         assert customers["data_through"] is None and customers["age_days"] is None
         assert customers["withheld"] == "row_filters"
-        assert (today - dt.timedelta(days=2)).isoformat() not in response.text
+        # The fixture's run timestamp is fixed and may fall on the withheld day: blank it only.
+        text = response.text.replace("2026-12-24T09:00:00+00:00", "")
+        assert (today - dt.timedelta(days=2)).isoformat() not in text
 
 
 def test_an_unreadable_runs_log_is_unknown(declared, tmp_path):
