@@ -39,6 +39,9 @@ written as a segment of that cube, which ``import_cube`` reads back as the rule;
 each exported rule and says its ``history`` is not carried. Classification and derived rules,
 the other business rules, the glossary and the business context are not exported yet; each one
 present is a warning.
+Seventh slice (DEC-173): a metric's display ``format`` (DEC-162) is Cube's named measure
+format (``number_N``, ``percent_N``, ``currency_N`` with the ISO 4217 ``currency``); metadata
+only, it changes no SQL. ``import_cube`` does not read it back yet.
 """
 
 from __future__ import annotations
@@ -926,6 +929,37 @@ _SPANS_CUBES = (
 )
 
 
+# Cube's named numeric formats (DEC-173) take a precision suffix up to `_6`.
+_CUBE_MAX_DECIMALS = 6
+
+
+def _cube_format(metric) -> tuple[dict[str, Any], str | None]:
+    """A metric's display ``format`` (DEC-162) as Cube measure keys, and a warning when Cube
+    cannot hold it exactly. Cube's named formats render as the console does: ``percent``
+    multiplies the value by 100 (a fraction, 0.25 displays as 25%), ``currency`` takes the ISO
+    4217 code from the measure's ``currency``, and ``_N`` fixes up to N decimals. Without
+    ``decimals``, each type gets the console's default: ``number`` (up to 2), ``percent_1``
+    (up to 1) and ``currency`` (the currency's own); ``integer`` is ``number_0``."""
+    fmt = metric.format
+    if fmt is None:
+        return {}, None
+    base = "number" if fmt.type == "integer" else fmt.type
+    decimals = 0 if fmt.type == "integer" else fmt.decimals
+    if decimals is None and fmt.type == "percent":
+        decimals = 1
+    note = None
+    if decimals is not None and decimals > _CUBE_MAX_DECIMALS:
+        note = (
+            f"metrics.{metric.name}: `format` has {decimals} decimals; Cube's named formats "
+            f"stop at {_CUBE_MAX_DECIMALS}, so it is written as `{base}_{_CUBE_MAX_DECIMALS}`"
+        )
+        decimals = _CUBE_MAX_DECIMALS
+    keys: dict[str, Any] = {"format": base if decimals is None else f"{base}_{decimals}"}
+    if fmt.currency:
+        keys["currency"] = fmt.currency
+    return keys, note
+
+
 def _plural(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
 
@@ -1506,6 +1540,10 @@ class _CubeWriter:
             item["description"] = metric.description
         if metric.owner:
             item["meta"] = {"owner": metric.owner}
+        display, note = _cube_format(metric)
+        item.update(display)
+        if note:
+            self.warnings.append(note)
         self.placed[name] = cube
         self.leaves[name] = leaves
         self.measures[cube].append(item)

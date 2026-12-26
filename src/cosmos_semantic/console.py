@@ -208,8 +208,9 @@ class Console:
         unreadable = False
         try:
             latest = latest_freshness(self._runs())
-        except (OSError, ValueError) as exc:  # unreadable runs log; JSON errors are ValueErrors
-            # The type only, as in `explain`: the message of a parse error may quote the file.
+        except (OSError, ValueError) as exc:  # unreadable runs log; JSON and shape errors
+            # (`checks.RunsLogError`, DEC-175) are ValueErrors. The type only, as in `explain`:
+            # the message of a parse error may quote the file.
             log.warning("cannot read the check runs log: %s", type(exc).__name__)
             latest, unreadable = {}, True
         model_hash = self.service.evidence.model_hash
@@ -268,8 +269,14 @@ class Console:
     # -- health ----------------------------------------------------------------------
 
     def _health(self) -> dict[str, dict[str, Any]]:
-        """State and reasons per knowledge-graph node id (`metric:x`, `rule:y`, ...)."""
-        return self.health.states()
+        """State and reasons per knowledge-graph node id (`metric:x`, `rule:y`, ...); every
+        member ``runs_log_unreadable`` when the runs log cannot be read (DEC-175)."""
+        try:
+            return self.health.states()
+        except (OSError, ValueError) as exc:  # JSON and shape errors are ValueErrors
+            # The type only: the message of a parse error may quote the file.
+            log.warning("cannot read the check runs log: %s", type(exc).__name__)
+            return self.health.unreadable_states()
 
     def _trust(self) -> TrustBadges:
         """Trust badges per metric and measure (DEC-105, see ``cosmos_semantic.trust``)."""
@@ -282,7 +289,13 @@ class Console:
                 declared = [(c.id, list(c.request.metrics)) for c in self.service._cases()]
             except QueryError:
                 unreadable = True
-        runs = self._runs()
+        runs_unreadable = False
+        try:
+            runs = self._runs()
+        except (OSError, ValueError) as exc:  # JSON and shape errors are ValueErrors
+            # The type only, as in `explain`: the message of a parse error may quote the file.
+            log.warning("cannot read the check runs log: %s", type(exc).__name__)
+            runs, runs_unreadable = [], True
         return TrustBadges(
             self.graph,
             self.health.deps,
@@ -290,6 +303,7 @@ class Console:
             declared_cases=declared,
             cases_unreadable=unreadable,
             runs=runs,
+            runs_unreadable=runs_unreadable,
             latest_cases=_latest_cases(runs),
         )
 

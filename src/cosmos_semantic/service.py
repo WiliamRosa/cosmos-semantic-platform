@@ -1609,17 +1609,7 @@ class SemanticService:
         except (OSError, ValueError) as exc:  # unreadable runs log; JSON errors are ValueErrors
             # The type only: the message of a parse error may quote the file.
             log.warning("cannot read the check runs log: %s", type(exc).__name__)
-            g = self.engine.graph
-            unreadable = {
-                "state": "unchecked",
-                "reasons": [{"code": "runs_log_unreadable"}],
-                "last_reconciled_at": None,
-                "last_tests_run_at": None,
-            }
-            keys = [f"rule:{n}" for n in g.rules] + [f"metric:{n}" for n in g.metrics]
-            keys += [f"measure:{n}" for n in g.measure_owner]
-            keys += [f"process:{p.name}" for p in g.project.processes]
-            states = {k: unreadable for k in keys}
+            states = self.health.unreadable_states()
 
         def attach(item: dict[str, Any]) -> None:
             health = states.get(f"{item.get('kind')}:{item.get('name')}")

@@ -17,6 +17,21 @@ format or the API; such changes are listed under **Changed**.
   other dimension, cumulative metrics, offsets and hour, quarter or year grain stay refused. The
   SQL of every request without the other dimension is unchanged on every dialect. Reference
   cases A96 and A97.
+- `cosmos validate` warns about a metric with `format: {type: percent}` whose expression
+  already multiplies by 100 (DEC-172), such as `100.0 * {discounts} / {revenue}`: a percent
+  format displays a fraction, so the metric would display 100 times too large. It reads a
+  derived metric's `expr` and the `expr` of the measure a simple or cumulative metric
+  aggregates or of a ratio's numerator; the console's draft validation warns too. A warning,
+  not an error; the numbers and the SQL do not change. See
+  `docs/semantic-model.md#display-format`.
+- `cosmos export cube` writes a metric's display `format` (DEC-173, first slice of carrying
+  DEC-162's formats in the exports). Each format becomes Cube's named measure format: `number`
+  or `number_N`, `integer` as `number_0`, `percent` as `percent_N` (`percent_1` by default,
+  the console's own; Cube's percent multiplies by 100, as Cosmos's fraction expects) and
+  `currency` or `currency_N` with the measure's ISO 4217 `currency`. More than 6 decimals is
+  written as `_6` with a warning. Metadata only: the measure SQL and numbers do not change.
+  Cosmos has no Power BI export yet, so Power BI `formatString` is left for a later slice. See
+  "Display formats" in `docs/interoperability.md#exporting-cube`.
 - The MCP tool `data_freshness` and `GET /v1/freshness` (DEC-129), so an agent can tell whether
   the data behind an answer is current before quoting it. They read the freshness the latest
   `cosmos check` with a data source recorded and judge it as the console's Fresh badge does
@@ -81,7 +96,9 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- A malformed line in the check runs log (`COSMOS_RUNS_LOG`) no longer fails freshness (DEC-175). When a line is not valid JSON, not an object, or a check record of the wrong shape (for example `freshness` that is not a list of objects), `GET /v1/freshness` and the MCP tool `data_freshness` answer `status: unknown` with `reason: runs_log_unreadable` instead of an error, and the console catalog no longer fails: its Fresh and Reconciled badges (and Verified, when no cases file is set) are `unknown` with the reason `runs_log_unreadable`, and members' health is `unchecked` with the same reason, as `explain` already showed. One bad line makes the whole log unreadable rather than being skipped, so an older check is never presented as the latest. Neither the file's path nor its contents appear in a response or in the server log, which names only the error type.
 - The Azure image builds the console in its own Node stage. Image 0.8.0, the first built by the `image` workflow, had no console: `/console` answered "The console is not built in this installation", because the build output is git-ignored and the earlier, locally built image had picked it up from the build machine. The `.dockerignore` now keeps any local build out, and the workflow's smoke test also checks `/console/`. The 0.8.0 tag was republished with the console.
+- The `image` workflow on a release tag (DEC-168). Its run on the `v0.8.0` tag failed at the push with `denied: permission_denied: write_package`: the GHCR package, first pushed by hand, did not yet give this repository write access; a manual run of the same commit passed once it did. The workflow now builds the image, smoke-tests it and pushes it only if the test passes, so a failed run never replaces the versioned image a Marketplace package pins, and a refused push ends with an error that names the package setting to fix.
 - Azure Marketplace package (1.2.1): every password and connection string box in the deployment wizard asks for confirmation, and the number of databases reaches the template as its own parameter, `dataSourceCount` (`'1'` to `'5'`), instead of inside `dataSources`. Certification of package 1.2.0 failed on the arm-ttk tests "Credential Confirmation Should Not Be Hidden" and "Allowed Values Should Actually Be Allowed"; both now pass locally. The Key Vault, managed identity and Log Analytics API versions are under two years old, as arm-ttk asks.
 
 ## [0.8.0] - 2026-12-22
