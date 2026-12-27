@@ -21,7 +21,9 @@ Everything else (other iterators such as ``COUNTX``; ``SUMX``, ``AVERAGEX``, ``M
 other units or from another anchor, ``DATESBETWEEN``; ``DATEADD`` forward, ``PARALLELPERIOD``
 by quarter or year, period shifts over the fact table's own date column; ``FILTER``, ``ALL``,
 variables, calculated columns and tables, calculation groups) is reported as a warning;
-nothing is dropped silently. No DAX is ever executed.
+nothing is dropped silently. No DAX is ever executed. A measure's ``formatString`` becomes the
+metric's display ``format`` when it is a plain integer, number, percent or currency format
+(DEC-179); any other is a warning.
 
 Row-level security (DEC-89, DEC-118): when the model has a single role, each of its table
 filters of the exact form ``T[c] = USERPRINCIPALNAME()`` (or ``USERNAME()``, or the unqualified
@@ -45,6 +47,7 @@ from typing import Any
 from cosmos_semantic.interchange import ImportResult
 from cosmos_semantic.interchange.cube import _table_from_sql
 from cosmos_semantic.spec import (
+    CURRENCY_CODES,
     OFFSET_GRAINS,
     WINDOW_AGGS,
     Project,
@@ -83,6 +86,14 @@ _SQL_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CLAIM = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:/-]{0,127}$")
 _USER_FUNCTIONS = ("USERPRINCIPALNAME", "USERNAME")
 _READ_PERMISSIONS = (None, "read", "readRefresh")
+# Display formats (DEC-179): currency symbols read as an ISO 4217 code only where the symbol
+# names one currency; the longest symbol is tried first, so `R$` is not read as `$`.
+_CURRENCY_SYMBOLS = {"R$": "BRL", "€": "EUR", "£": "GBP", "$": "USD"}
+# `0`, `#,0`, `#,##0`, with optional fixed decimals (`.00`).
+_FORMAT_NUMBER = re.compile(r"^(?:#{0,3},)?#{0,3}0(?:\.(0+))?$")
+# One piece of a format section: a quoted literal, an escaped character, a Power BI locale
+# tag such as `[$R$-416]`, or anything else.
+_FORMAT_PIECE = re.compile(r'"([^"]*)"|\\(.)|\[\$([^\]-]*)(?:-[0-9A-Fa-f]+)?\]|(.)')
 
 
 def ident(name: str) -> str:
@@ -167,6 +178,15 @@ def _unquote(name: str) -> str:
     if len(name) >= 2 and name[0] == name[-1] == "'":
         return name[1:-1].replace("''", "'")
     return name
+
+
+def _tmdl_text(value: str) -> str:
+    """A TMDL text property, without the double quotes that may enclose it."""
+    value = value.strip()
+    inner = value[1:-1]
+    if len(value) >= 2 and value[0] == value[-1] == '"' and '"' not in inner.replace('""', ""):
+        return inner.replace('""', '"')
+    return value
 
 
 def _parse_tmdl(text: str) -> list[_Node]:
@@ -323,6 +343,8 @@ def _tmdl_table(node: _Node) -> dict[str, Any]:
             measure = {"name": child.name, "expression": child.value or ""}
             if child.description:
                 measure["description"] = child.description
+            if "formatString" in p:
+                measure["formatString"] = _tmdl_text(p["formatString"])
             table["measures"].append(measure)
         elif child.kind == "partition":
             kind = (child.value or "m").strip()
@@ -792,6 +814,7 @@ class _Translator:
         self._measures.append(pbi_name)
         try:
             self._translate(pbi_name, source)
+            self.display_format(pbi_name, source.get("format_string"))
         except (_Unsupported, DaxError) as exc:
             self.failed[pbi_name] = str(exc)
             alternate = f"measure `{pbi_name}`: DIVIDE with an alternate result"
@@ -805,6 +828,30 @@ class _Translator:
         finally:
             self._measures.pop()
             self._in_progress.discard(pbi_name)
+
+    def display_format(self, pbi_name: str, format_string: str | None) -> None:
+        """The measure's ``formatString`` as the imported metric's ``format`` (DEC-179); a
+        warning when it is not recognised, or when the measure became a Cosmos measure, which
+        has no display format."""
+        if not format_string or not format_string.strip():
+            return
+        fmt = _powerbi_format(format_string)
+        if fmt is None:
+            self.warnings.append(
+                f"measure `{pbi_name}`: formatString `{format_string}` is not recognised; "
+                "no display `format` set"
+            )
+            return
+        name = self.done[pbi_name]
+        metric = next((m for m in self.metrics if m["name"] == name), None)
+        if metric is None:
+            self.warnings.append(
+                f"measure `{pbi_name}`: imported as the measure `{name}`, which has no display "
+                f"format; formatString `{format_string}` is not carried (a metric over it can "
+                "declare `format`)"
+            )
+            return
+        metric["format"] = fmt
 
     def _translate(self, pbi_name: str, source: dict[str, Any]) -> None:
         tree = parse_dax(source["expression"])
@@ -891,7 +938,9 @@ class _Translator:
                 base = next((m for m in self.metrics if m["name"] == inner), None)
                 if base is None or base["type"] not in ("simple", "ratio"):
                     raise _Unsupported("CALCULATE over a metric that is not simple or a ratio")
-                spec = {k: v for k, v in base.items() if k not in ("label", "description")}
+                spec = {
+                    k: v for k, v in base.items() if k not in ("label", "description", "format")
+                }
                 spec["name"] = name
                 spec["filter"] = f"({base['filter']}) AND {flt}" if base.get("filter") else flt
             self.metric(pbi_name, {**spec, **meta})
@@ -1248,6 +1297,41 @@ _TRANSLATABLE = (
 )
 
 
+def _powerbi_format(text: str) -> dict[str, Any] | None:
+    """A measure's ``formatString`` as a metric ``format`` (DEC-162, DEC-179), or None when
+    it is not one of the forms read: ``0``, ``#,0`` (integer), ``#,0.00`` (number),
+    ``0.0%`` (percent) and a currency symbol or locale tag before or after a number
+    (``"$"#,0.00``, ``\\$#,0.00``, ``R$ #,0.00``, ``#,0.00 €``, ``[$€-2] #,0.00``). Only the
+    first section (positive values) is read."""
+    plain: list[str] = []
+    percents = 0
+    for quoted, escaped, locale, char in _FORMAT_PIECE.findall(text):
+        if char == ";":
+            break
+        if char == "%":
+            percents += 1
+            continue
+        plain.append(quoted or escaped or locale or char)
+    body = "".join(plain).strip()
+    currency = None
+    for symbol, code in (*_CURRENCY_SYMBOLS.items(), *((c, c) for c in (body[:3], body[-3:]))):
+        if code not in CURRENCY_CODES or not symbol:
+            continue
+        if body.startswith(symbol) or body.endswith(symbol):
+            body = body.removeprefix(symbol) if body.startswith(symbol) else body[: -len(symbol)]
+            body, currency = body.strip(), code
+            break
+    match = _FORMAT_NUMBER.match(body)
+    decimals = len(match.group(1) or "") if match else 0
+    if not match or decimals > 10 or percents > 1 or (percents and currency):
+        return None
+    if percents:
+        return {"type": "percent", "decimals": decimals}
+    if currency:
+        return {"type": "currency", "currency": currency, "decimals": decimals}
+    return {"type": "integer"} if decimals == 0 else {"type": "number", "decimals": decimals}
+
+
 def _is_operand(node: tuple) -> bool:
     """A measure reference or an inline aggregation, which a ratio metric takes as is."""
     return node[0] == "mref" or (node[0] == "call" and (node[1] in _AGGS or node[1] == "COUNTROWS"))
@@ -1358,6 +1442,7 @@ def import_powerbi(
             if isinstance(m["expression"], list)
             else str(m["expression"]),
             "description": m.get("description"),
+            "format_string": m.get("formatString"),
             "table": t["name"],
         }
         for t in model.get("tables", [])
