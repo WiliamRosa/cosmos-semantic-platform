@@ -26,6 +26,14 @@ format or the API; such changes are listed under **Changed**.
   aggregates or of a ratio's numerator; the console's draft validation warns too. A warning,
   not an error; the numbers and the SQL do not change. See
   `docs/semantic-model.md#display-format`.
+- `cosmos import powerbi` reads a measure's `formatString` into the imported metric's display
+  `format` (DEC-179, carrying DEC-162's formats in the imports). Integer (`0`, `#,0`), number
+  (`#,0.00`, `0.0`), percent (`0%`, `0.0%`, `#,0.00%`) and currency formats are recognised;
+  currency symbols map to an ISO 4217 code only where unambiguous (`R$` BRL, `€` EUR, `£` GBP,
+  `$` USD, quoted, escaped or in a `[$R$-416]` locale tag, before or after the number). Any
+  other `formatString` is a warning and sets no `format`; so is one on a Power BI measure
+  imported as a Cosmos measure, which takes no format. Metadata only: the numbers and the SQL
+  do not change. See "Display formats" in `docs/interoperability.md#importing-power-bi`.
 - `cosmos export cube` writes a metric's display `format` (DEC-173, first slice of carrying
   DEC-162's formats in the exports). Each format becomes Cube's named measure format: `number`
   or `number_N`, `integer` as `number_0`, `percent` as `percent_N` (`percent_1` by default,

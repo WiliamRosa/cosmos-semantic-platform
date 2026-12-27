@@ -17,7 +17,7 @@
           { "name": "Net Amount", "type": "calculated", "dataType": "double", "expression": "Orders[amount] - Orders[discount]" }
         ],
         "measures": [
-          { "name": "Revenue", "expression": "SUM(Orders[amount])", "description": "Gross order value" },
+          { "name": "Revenue", "expression": "SUM(Orders[amount])", "description": "Gross order value", "formatString": "#,0.00" },
           { "name": "Discounts", "expression": "SUM ( Orders[discount] )" },
           { "name": "Order Count", "expression": "COUNTROWS(Orders)" },
           { "name": "Buyers", "expression": "DISTINCTCOUNT(Orders[customer_id])" },
