@@ -307,3 +307,99 @@ def test_export_warns_when_the_current_version_starts_after_today(graph):
     ) in note
     current = export_dbt(_project(graph.project), allow_metric_loss=True).warnings
     assert not any("after today" in w for w in current)
+
+
+# A metric's display `format` (DEC-162, DEC-180) has no dbt field: it is written as
+# `config.meta.format`, beside the owner, and `cosmos import dbt` reads it back.
+DBT_FORMATS = {
+    "average_order_value": {"type": "currency", "currency": "BRL", "decimals": 2},
+    "completed_revenue": {"type": "currency", "currency": "USD"},
+    "discount_rate": {"type": "percent", "decimals": 1},
+    "revenue_rolling_7_days": {"type": "integer"},
+    "revenue_mom_growth": {"type": "percent"},
+}
+
+
+def _with_formats(project: Project) -> Project:
+    data = project.model_dump(mode="json")
+    for metric in data["metrics"]:
+        if metric["name"] in DBT_FORMATS:
+            metric["format"] = DBT_FORMATS[metric["name"]]
+    return Project.model_validate(data)
+
+
+def _dbt_metrics(text: str) -> dict[str, dict]:
+    return {m["name"]: m for m in yaml.safe_load(text)["metrics"]}
+
+
+def test_dbt_export_writes_the_format_in_meta(graph):
+    plain = export_dbt(graph.project, allow_metric_loss=True, allow_policy_loss=True)
+    formatted = export_dbt(
+        _with_formats(graph.project), allow_metric_loss=True, allow_policy_loss=True
+    )
+    before, after = _dbt_metrics(plain.text), _dbt_metrics(formatted.text)
+    assert before.keys() == after.keys()
+    assert DBT_FORMATS.keys() <= after.keys()
+    for name, item in after.items():
+        meta = (item.get("config") or {}).get("meta") or {}
+        assert meta.get("format") == DBT_FORMATS.get(name), name
+        # The owner stays beside it; nothing else changes.
+        old_meta = (before[name].get("config") or {}).get("meta") or {}
+        assert {k: v for k, v in meta.items() if k != "format"} == old_meta, name
+        rest = {k: v for k, v in item.items() if k != "config"}
+        assert rest == {k: v for k, v in before[name].items() if k != "config"}, name
+    assert formatted.warnings == plain.warnings
+
+
+def test_dbt_round_trip_keeps_the_format(graph, tmp_path):
+    project = _with_formats(graph.project)
+    exported = export_dbt(project, allow_metric_loss=True, allow_policy_loss=True)
+    path = tmp_path / "dbt" / "semantic_models.yml"
+    path.parent.mkdir()
+    path.write_text(exported.text, encoding="utf-8")
+    back = import_model("dbt", path, schema="public")
+    Project.model_validate(yaml.safe_load(dump_project(back.project)))
+    assert not any("format" in w for w in back.warnings)
+    got = {m.name: m.format.metadata() for m in back.project.metrics if m.format}
+    assert got == DBT_FORMATS
+
+
+def test_dbt_import_skips_an_invalid_format(tmp_path):
+    path = tmp_path / "dbt" / "semantic_models.yml"
+    path.parent.mkdir()
+    doc = {
+        "semantic_models": [
+            {
+                "name": "orders",
+                "model": "ref('orders')",
+                "entities": [{"name": "order", "type": "primary", "expr": "order_id"}],
+                "measures": [{"name": "revenue", "agg": "sum", "expr": "amount"}],
+            }
+        ],
+        "metrics": [
+            {
+                "name": "total_revenue",
+                "label": "Revenue",
+                "type": "simple",
+                "type_params": {"measure": "revenue"},
+                "config": {"meta": {"owner": "finance", "format": {"type": "money"}}},
+            },
+            {
+                "name": "revenue_brl",
+                "label": "Revenue (BRL)",
+                "type": "simple",
+                "type_params": {"measure": "revenue"},
+                "config": {"meta": {"format": {"type": "currency", "currency": "BRL"}}},
+            },
+        ],
+    }
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    back = import_model("dbt", path, schema="public")
+    metrics = {m.name: m for m in back.project.metrics}
+    assert metrics["total_revenue"].format is None
+    assert metrics["total_revenue"].owner == "finance"
+    assert metrics["revenue_brl"].format.metadata() == {"type": "currency", "currency": "BRL"}
+    assert any(
+        w.startswith("metrics.total_revenue: `meta.format` is not a valid display format")
+        for w in back.warnings
+    )
