@@ -4494,3 +4494,86 @@ def test_cube_import_reads_default_data_source_as_none(tmp_path):
     models = {m.name: m for m in import_model("cube", path).project.semantic_models}
     assert models["t"].data_source is None
     assert models["u"].data_source == "warehouse"
+
+
+# A metric's display `format` (DEC-162, DEC-180): a native metric carries it in a
+# COSMOS_SEMANTIC extension, and the root extension keeps it with the rest of the project.
+OSSIE_FORMATS = {
+    "average_order_value": {"type": "currency", "currency": "BRL", "decimals": 2},
+    "discount_rate": {"type": "percent", "decimals": 1},
+    "completed_revenue": {"type": "currency", "currency": "USD"},
+    # Lives only in the root extension (it spans datasets).
+    "items_per_order": {"type": "number", "decimals": 3},
+}
+
+
+def _with_formats(project: Project, formats: dict[str, dict]) -> Project:
+    data = project.model_dump(mode="json")
+    for metric in data["metrics"]:
+        if metric["name"] in formats:
+            metric["format"] = formats[metric["name"]]
+    return Project.model_validate(data)
+
+
+def _native_metrics(doc: dict) -> dict[str, dict]:
+    return {m["name"]: m for ds in doc["datasets"] for m in ds.get("metrics") or []}
+
+
+def test_ossie_export_writes_the_format_on_native_metrics(graph):
+    plain = export_ossie(graph.project)
+    formatted = export_ossie(_with_formats(graph.project, OSSIE_FORMATS))
+    before = _native_metrics(yaml.safe_load(plain.text))
+    after = _native_metrics(yaml.safe_load(formatted.text))
+    assert before.keys() == after.keys()
+    assert "items_per_order" not in after
+    for name, item in after.items():
+        rest = {k: v for k, v in item.items() if k != "custom_extensions"}
+        assert rest == before[name], name
+        if name in OSSIE_FORMATS:
+            assert item["custom_extensions"] == [
+                {"vendor_name": VENDOR, "data": json.dumps({"format": OSSIE_FORMATS[name]})}
+            ], name
+        else:
+            assert "custom_extensions" not in item, name
+    # Metadata only: nothing else changes and nothing new is warned about.
+    assert formatted.warnings == plain.warnings
+
+
+def test_ossie_round_trip_keeps_the_format(graph, tmp_path):
+    project = _with_formats(graph.project, OSSIE_FORMATS)
+    _, back = _round_trip(project, tmp_path)
+    assert back.project.model_dump(mode="json") == project.model_dump(mode="json")
+    got = {m.name: m.format.metadata() for m in back.project.metrics if m.format}
+    assert got == OSSIE_FORMATS
+    assert back.warnings == []
+
+
+def test_ossie_fallback_reads_the_format_of_metrics(graph, tmp_path):
+    """Without the root extension, a compound metric imports as a derived metric with its
+    format; a single aggregation imports as a measure, which has none, with a warning."""
+    doc = _native_doc(_with_formats(graph.project, OSSIE_FORMATS))
+    back = _import_doc(doc, tmp_path)
+    got = {m.name: m.format.metadata() for m in back.project.metrics if m.format}
+    assert got == {
+        "average_order_value": OSSIE_FORMATS["average_order_value"],
+        "discount_rate": OSSIE_FORMATS["discount_rate"],
+    }
+    assert (
+        "metrics.completed_revenue: it imports as a measure, which has no display `format`; "
+        "the format was not imported"
+    ) in back.warnings
+
+
+def test_ossie_fallback_skips_an_invalid_format(graph, tmp_path):
+    doc = _native_doc(graph.project)
+    metric = _native_metrics(doc)["average_order_value"]
+    metric["custom_extensions"] = [
+        {"vendor_name": VENDOR, "data": json.dumps({"format": {"type": "currency"}})}
+    ]
+    back = _import_doc(doc, tmp_path)
+    aov = next(m for m in back.project.metrics if m.name == "average_order_value")
+    assert aov.format is None
+    assert any(
+        w.startswith("metrics.average_order_value: the COSMOS_SEMANTIC `format` is not a valid")
+        for w in back.warnings
+    )

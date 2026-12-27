@@ -34,6 +34,16 @@ format or the API; such changes are listed under **Changed**.
   other `formatString` is a warning and sets no `format`; so is one on a Power BI measure
   imported as a Cosmos measure, which takes no format. Metadata only: the numbers and the SQL
   do not change. See "Display formats" in `docs/interoperability.md#importing-power-bi`.
+- `cosmos export ossie` and `cosmos export dbt` write a metric's display `format` (DEC-180,
+  second slice of carrying DEC-162's formats in the exports), with only the fields set. Ossie
+  has no native field for it, so it goes in a `COSMOS_SEMANTIC` extension on the native metric
+  (and stays in the root extension with the rest of the project); dbt has none either, so it
+  is written as `config.meta.format`, beside the owner. `cosmos import ossie` and
+  `cosmos import dbt` read it back, so a round trip keeps the format; without Ossie's root
+  extension, a metric that comes back as a measure loses it with a warning, and a format that
+  is not valid is skipped with a warning. Metadata only: the expressions, SQL and numbers do
+  not change. See `docs/interoperability.md#exporting-ossie` and
+  `docs/interoperability.md#exporting-dbt`.
 - `cosmos export cube` writes a metric's display `format` (DEC-173, first slice of carrying
   DEC-162's formats in the exports). Each format becomes Cube's named measure format: `number`
   or `number_N`, `integer` as `number_0`, `percent` as `percent_N` (`percent_1` by default,
@@ -102,6 +112,9 @@ format or the API; such changes are listed under **Changed**.
   `scripts/live_still_valid.py <live-sha> <head-sha>` decides it, and the execute run merges such
   pull requests first. At most two pull requests wait for a live run at a time, oldest first, and
   the daily names them.
+- Social media agent (DEC-177): a social pack brings its branch up to date with `main` and retries
+  the merge in its own run, at most three times. An open pack whose date has passed is retargeted
+  to the next free business day or closed with a comment, so no post is lost to a merge race.
 - `cosmos serve --allow-anonymous` bound to `127.0.0.1` or `localhost` (and `serve --demo`) answers only requests whose `Host` header is `127.0.0.1` or `localhost`, on any port; others get 400. A web page can no longer reach the anonymous server through DNS rebinding. A server bound to another address, or with credentials required, accepts any `Host` as before.
 
 ### Fixed

@@ -36,6 +36,9 @@ glossary, business rules and business context):
 - The business time zone is copied into every dataset's extension, so the fallback import
   keeps "today" (CURRENT_DATE, rule versions) even for a model without row filters; copies
   that disagree are refused.
+- A metric's display ``format`` (DEC-162) has no native Ossie field: it is in the root
+  extension and in a ``COSMOS_SEMANTIC`` extension on the native metric (DEC-180), which
+  ``import_ossie`` reads when the root extension is gone, for metrics that import as metrics.
 - User context fields that nothing exported reads are not exported; each one becomes a warning,
   and the extension records how many were omitted, which ``import_ossie`` reports again.
 """
@@ -48,6 +51,7 @@ from typing import Any
 
 import sqlglot
 import yaml
+from pydantic import ValidationError
 from sqlglot import exp
 
 from cosmos_semantic.compiler import SemanticGraph, compile_project
@@ -56,6 +60,7 @@ from cosmos_semantic.expressions import REF_RE, USER_RE
 from cosmos_semantic.interchange import ExportResult, ImportResult, read_yaml_files
 from cosmos_semantic.spec import (
     DerivedMetric,
+    MetricFormat,
     Project,
     RatioMetric,
     SimpleMetric,
@@ -428,7 +433,13 @@ def _metric(metric, models, model_names, field_exprs, metrics, glossary, warning
         models[owner].setdefault("measures", []).append(measure)
         replacements[id(agg)] = measure["name"]
 
+    fmt = _cosmos_data(metric, f"{where}.custom_extensions").get("format")
     if simple:
+        if fmt is not None:
+            warnings.append(
+                f"{where}: it imports as a measure, which has no display `format`; the format "
+                "was not imported"
+            )
         _synonyms(glossary, metric, f"metric:{name}", name)
         return
     derived = tree.transform(
@@ -440,6 +451,15 @@ def _metric(metric, models, model_names, field_exprs, metrics, glossary, warning
     item = {"name": name, "type": "derived", "expr": derived}
     if metric.get("description"):
         item["description"] = metric["description"]
+    if fmt is not None:
+        try:
+            item["format"] = MetricFormat.model_validate(fmt).metadata()
+        except ValidationError as exc:
+            reason = exc.errors()[0]["msg"] if exc.errors() else str(exc)
+            warnings.append(
+                f"{where}: the {VENDOR} `format` is not a valid display format ({reason}); "
+                "it was not imported"
+            )
     metrics.append(item)
     _synonyms(glossary, metric, f"metric:{name}", name)
 
@@ -592,7 +612,7 @@ class _OssieWriter:
             for measure in node.spec.measures:
                 self._place(measure.name, measure.description, None)
         for metric in graph.project.metrics:
-            self._place(metric.name, metric.description, metric.label)
+            self._place(metric.name, metric.description, metric.label, metric.format)
 
     # -- datasets ---------------------------------------------------------------------------
 
@@ -733,7 +753,13 @@ class _OssieWriter:
 
     # -- metrics ----------------------------------------------------------------------------
 
-    def _place(self, name: str, description: str | None, label: str | None) -> None:
+    def _place(
+        self,
+        name: str,
+        description: str | None,
+        label: str | None,
+        fmt: MetricFormat | None = None,
+    ) -> None:
         """Only a metric that aggregates one dataset goes into the native part, on that
         dataset; the others stay in the extension, with a warning stating why."""
         try:
@@ -752,6 +778,9 @@ class _OssieWriter:
         if description:
             item["description"] = description
         item["expression"] = _dialects(tree.sql())
+        if fmt is not None:
+            # No native Ossie field (DEC-180); also in the root extension, the source of truth.
+            item["custom_extensions"] = _extension({"format": fmt.metadata()})
         self.dataset_metrics.setdefault(next(iter(owners)), []).append(item)
 
     def _native(self, name: str, flt: str | None) -> tuple[exp.Expression, set[str]]:
