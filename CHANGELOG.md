@@ -104,6 +104,9 @@ format or the API; such changes are listed under **Changed**.
   `scripts/live_still_valid.py <live-sha> <head-sha>` decides it, and the execute run merges such
   pull requests first. At most two pull requests wait for a live run at a time, oldest first, and
   the daily names them.
+- Social media agent (DEC-177): a social pack brings its branch up to date with `main` and retries
+  the merge in its own run, at most three times. An open pack whose date has passed is retargeted
+  to the next free business day or closed with a comment, so no post is lost to a merge race.
 - `cosmos serve --allow-anonymous` bound to `127.0.0.1` or `localhost` (and `serve --demo`) answers only requests whose `Host` header is `127.0.0.1` or `localhost`, on any port; others get 400. A web page can no longer reach the anonymous server through DNS rebinding. A server bound to another address, or with credentials required, accepts any `Host` as before.
 
 ### Fixed
