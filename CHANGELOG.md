@@ -26,6 +26,16 @@ format or the API; such changes are listed under **Changed**.
   aggregates or of a ratio's numerator; the console's draft validation warns too. A warning,
   not an error; the numbers and the SQL do not change. See
   `docs/semantic-model.md#display-format`.
+- `cosmos export ossie` and `cosmos export dbt` write a metric's display `format` (DEC-180,
+  second slice of carrying DEC-162's formats in the exports), with only the fields set. Ossie
+  has no native field for it, so it goes in a `COSMOS_SEMANTIC` extension on the native metric
+  (and stays in the root extension with the rest of the project); dbt has none either, so it
+  is written as `config.meta.format`, beside the owner. `cosmos import ossie` and
+  `cosmos import dbt` read it back, so a round trip keeps the format; without Ossie's root
+  extension, a metric that comes back as a measure loses it with a warning, and a format that
+  is not valid is skipped with a warning. Metadata only: the expressions, SQL and numbers do
+  not change. See `docs/interoperability.md#exporting-ossie` and
+  `docs/interoperability.md#exporting-dbt`.
 - `cosmos export cube` writes a metric's display `format` (DEC-173, first slice of carrying
   DEC-162's formats in the exports). Each format becomes Cube's named measure format: `number`
   or `number_N`, `integer` as `number_0`, `percent` as `percent_N` (`percent_1` by default,
