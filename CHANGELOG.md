@@ -17,6 +17,16 @@ format or the API; such changes are listed under **Changed**.
   other dimension, cumulative metrics, offsets and hour, quarter or year grain stay refused. The
   SQL of every request without the other dimension is unchanged on every dialect. Reference
   cases A96 and A97.
+- Query evidence states the latest check's freshness of the models it reads (DEC-178). The
+  evidence of an answer that reads a model declaring `freshness` carries `check_freshness`:
+  the answer of `data_freshness` (DEC-129) restricted to those models, with `status` (`yes`,
+  `no`, `warn` or `unknown`), `reason`, `checked_at` and per model `data_through` and
+  `age_days`, so an agent sees in the answer itself whether the number comes from current
+  data. A model whose row filters need a user attribute has its day and age withheld
+  (`withheld: row_filters`), as in `data_freshness`; when no check has run, `status` is
+  `unknown` with `reason: freshness_not_checked`. It reads the check runs log only: no extra
+  query, and the SQL and numbers do not change. The per-caller `freshness` entry (DEC-64) is
+  unchanged. See `docs/architecture.md#data-freshness-for-agents`.
 - `cosmos validate` warns about a metric with `format: {type: percent}` whose expression
   already multiplies by 100 (DEC-172), such as `100.0 * {discounts} / {revenue}`: a percent
   format displays a fraction, so the metric would display 100 times too large. It reads a
@@ -96,6 +106,9 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- `image.yml` passes the version input and the tag name to the shell through `env:` instead of
+  expanding them inline, and runs one image build per version at a time (DEC-176). This closes
+  a script-injection pattern in the workflow that publishes the Marketplace image.
 - A malformed line in the check runs log (`COSMOS_RUNS_LOG`) no longer fails freshness (DEC-175). When a line is not valid JSON, not an object, or a check record of the wrong shape (for example `freshness` that is not a list of objects), `GET /v1/freshness` and the MCP tool `data_freshness` answer `status: unknown` with `reason: runs_log_unreadable` instead of an error, and the console catalog no longer fails: its Fresh and Reconciled badges (and Verified, when no cases file is set) are `unknown` with the reason `runs_log_unreadable`, and members' health is `unchecked` with the same reason, as `explain` already showed. One bad line makes the whole log unreadable rather than being skipped, so an older check is never presented as the latest. Neither the file's path nor its contents appear in a response or in the server log, which names only the error type.
 - The Azure image builds the console in its own Node stage. Image 0.8.0, the first built by the `image` workflow, had no console: `/console` answered "The console is not built in this installation", because the build output is git-ignored and the earlier, locally built image had picked it up from the build machine. The `.dockerignore` now keeps any local build out, and the workflow's smoke test also checks `/console/`. The 0.8.0 tag was republished with the console.
 - The `image` workflow on a release tag (DEC-168). Its run on the `v0.8.0` tag failed at the push with `denied: permission_denied: write_package`: the GHCR package, first pushed by hand, did not yet give this repository write access; a manual run of the same commit passed once it did. The workflow now builds the image, smoke-tests it and pushes it only if the test passes, so a failed run never replaces the versioned image a Marketplace package pins, and a refused push ends with an error that names the package setting to fix.

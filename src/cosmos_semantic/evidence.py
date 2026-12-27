@@ -139,6 +139,7 @@ class EvidenceBuilder:
         table: pa.Table,
         query_id: str | None = None,
         freshness: list[dict[str, Any]] | None = None,
+        check_freshness: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         g = self.graph
         trace = compiled.trace
@@ -351,6 +352,11 @@ class EvidenceBuilder:
                         f"The freshness of `{entry['model']}` could not be checked: "
                         f"{entry['error']}."
                     )
+        if check_freshness:
+            # DEC-178: the latest `cosmos check`'s judgment of the models the answer reads,
+            # as `data_freshness` gives it (DEC-129). Only when one of them declares
+            # `freshness`, so the other envelopes keep their shape.
+            envelope["check_freshness"] = check_freshness
         return envelope
 
     # -- definitions -----------------------------------------------------------

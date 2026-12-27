@@ -30,6 +30,12 @@ permissions:
   contents: read
   packages: write
 
+# One run per version at a time: a tag push and a manual rerun never race to push the same tag
+# (GitHub keeps one pending run per group; a third run replaces the queued one, never the running one).
+concurrency:
+  group: image-${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   image:
     runs-on: ubuntu-latest
@@ -39,9 +45,12 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.ref != '' && inputs.ref || format('v{0}', inputs.version)) || github.ref }}
       - name: Version
         id: version
+        # Inputs and the ref name reach the shell through env, never expanded inline (DEC-176).
+        env:
+          EXPECTED: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: |
           version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          expected="${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}"
+          expected="$EXPECTED"
           test "$version" = "${expected#v}" || { echo "pyproject.toml says $version, not ${expected#v}"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
@@ -62,8 +71,10 @@ jobs:
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.licenses=BUSL-1.1
       - name: Smoke test the image before pushing it
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          image=ghcr.io/wiliamrosa/cosmos-semantic-demo:${{ steps.version.outputs.version }}
+          image="ghcr.io/wiliamrosa/cosmos-semantic-demo:$VERSION"
           docker run -d --pull never --name smoke -p 8080:8080 "$image"
           for i in $(seq 1 30); do curl -fs http://localhost:8080/healthz && break; sleep 2; done
           curl -fs http://localhost:8080/healthz
@@ -86,5 +97,7 @@ jobs:
             org.opencontainers.image.licenses=BUSL-1.1
       - name: Explain a refused push
         if: failure() && steps.push.outcome == 'failure'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          echo "::error title=GHCR push refused::If the log says permission_denied: write_package, give this repository write access in the cosmos-semantic-demo package settings (Manage Actions access), then run this workflow by hand with version=${{ steps.version.outputs.version }}."
+          echo "::error title=GHCR push refused::If the log says permission_denied: write_package, give this repository write access in the cosmos-semantic-demo package settings (Manage Actions access), then run this workflow by hand with version=$VERSION."
