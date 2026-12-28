@@ -105,6 +105,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- Live test sessions can write a short failure summary (DEC-186). With `COSMOS_LIVE_SUMMARY`
+  set to a file path, pytest writes the failure and error counts per backend and the first 10
+  failing or erroring test ids, each with the phase that failed and the first line of its
+  error. Secrets and account identifiers are removed on a best-effort basis (credential-like
+  environment variable values, tokens, keys, passwords, signed URL query strings, URI user
+  information, email addresses, workspace hosts, home directories). The local runner can attach it to its `live`
+  comment, so a failing Databricks or BigQuery run says which tests fail. Tests only; no SQL
+  or number changes. See `CONTRIBUTING.md`.
 - Agent team (DEC-171, DEC-174, amending [ADR 0019](docs/decisions/0019-autonomous-agent-team.md)): a
   `live` success on a pull request still counts after the branch takes in `main`, as long as the
   commits added since the tested commit change none of the SQL-generation files, `spec.py`,
