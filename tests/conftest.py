@@ -10,6 +10,7 @@ from cosmos_semantic import demo_data
 from cosmos_semantic.compiler import compile_project
 from cosmos_semantic.connectors import DataSourceConfig, connect
 from cosmos_semantic.loader import load_project
+from tests import live_summary
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "ecommerce" / "semantic"
@@ -22,6 +23,38 @@ def pytest_configure(config):
     locally and fail on CI. Runs before test modules import Typer."""
     os.environ["_TYPER_FORCE_DISABLE_TERMINAL"] = "1"
     os.environ.setdefault("TERMINAL_WIDTH", "200")
+    config._cosmos_live_summary = _LIVE_SUMMARY[0] = live_summary.from_environment()
+
+
+# The live failure summary of the running session (DEC-186); collect reports carry no config.
+_LIVE_SUMMARY: list[live_summary.LiveSummary | None] = [None]
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Records failing and erroring tests for the live failure summary (DEC-186)."""
+    outcome = yield
+    summary = getattr(item.config, "_cosmos_live_summary", None)
+    report = outcome.get_result()
+    if summary is None or not report.failed:
+        return
+    markers = {mark.name for mark in item.iter_markers()}
+    backend = live_summary.backend_of(item.nodeid, markers, set(item.fixturenames))
+    summary.add(item.nodeid, report.when, backend, live_summary.error_text(report))
+
+
+def pytest_collectreport(report):
+    """A module that fails to import counts as an error in the summary (DEC-186)."""
+    summary = _LIVE_SUMMARY[0]
+    if summary is not None and report.failed:
+        backend = live_summary.backend_of(report.nodeid, set(), set())
+        summary.add(report.nodeid, "collect", backend, live_summary.error_text(report))
+
+
+def pytest_sessionfinish(session, exitstatus):
+    summary = getattr(session.config, "_cosmos_live_summary", None)
+    if summary is not None:
+        summary.write(int(exitstatus))
 
 
 @pytest.fixture(scope="session")
