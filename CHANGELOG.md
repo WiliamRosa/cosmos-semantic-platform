@@ -9,6 +9,13 @@ format or the API; such changes are listed under **Changed**.
 
 ### Added
 
+- The console's Query explorer shows a **Fresh** pill next to an answer that reads a model
+  declaring `freshness` (DEC-181): the latest check's status for those models (yes, no,
+  needs attention or unknown) from the evidence's `check_freshness` (DEC-178), so people get
+  the same "is this current?" signal agents get from `data_freshness`. Hovering it gives each
+  model's reason. A day withheld because a model's row filters need a user attribute stays
+  withheld. Console only: the API, the SQL and the numbers do not change. See
+  `docs/console.md#query-explorer`.
 - Query evidence states the latest check's freshness of the models it reads (DEC-178). The
   evidence of an answer that reads a model declaring `freshness` carries `check_freshness`:
   the answer of `data_freshness` (DEC-129) restricted to those models, with `status` (`yes`,
