@@ -273,6 +273,7 @@ The query explorer (`/console/explore/`) asks a governed metric by dimensions, a
 
 **Run** calls `POST /v1/query`. It shows:
 - the result table, each metric value displayed with the metric's `format` when it declares one (`R$ 1.234,50`, `12.3%`; DEC-162, see [display format](semantic-model.md#display-format)), otherwise with up to two decimals;
+- next to the result, a **Fresh** pill (DEC-181) when a model the answer reads declares `freshness`: yes, no, needs attention or unknown, the latest `cosmos check`'s judgment of those models as the evidence's `check_freshness` carries it (DEC-178), the same one agents get from `data_freshness` (DEC-129). Hovering it gives each model's reason (data through which day, checked when, against which `max_age`). A model whose row filters need a user attribute keeps its day withheld: the pill says so and points to the per-caller freshness in the evidence. The pill reads the response only; no answer without a declared model shows it;
 - the evidence: query id, reference date, formula, the rules applied and their tests, the user context and row filters, the model, SQL and result fingerprints, and the caveats;
 - the generated SQL;
 - a link to the audited answer.

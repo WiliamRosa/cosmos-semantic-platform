@@ -192,6 +192,9 @@ const en = {
   "explore.empty": "Choose a metric and press Run. Show SQL generates the SQL without running it.",
   "explore.noRows": "The query returned no rows.",
   "explore.atLimit": "The result reached the row limit; there may be more rows.",
+  "explore.freshnessHint": "The latest cosmos check's freshness of the models this answer reads",
+  "explore.freshness.withheld":
+    "{model} was judged at the check of {checked_on} (max_age {max_age}); its row filters need a user attribute, so its latest day is not shown here: see the freshness in this answer's evidence",
   "explore.evidence": "Evidence",
   "explore.openAnswer": "Open the audited answer",
   "explore.queryId": "Query id",
@@ -961,6 +964,9 @@ const pt: Record<Key, string> = {
   "explore.empty": "Escolha uma métrica e clique em Executar. Ver SQL gera o SQL sem executá-lo.",
   "explore.noRows": "A consulta não retornou linhas.",
   "explore.atLimit": "O resultado atingiu o limite de linhas; pode haver mais.",
+  "explore.freshnessHint": "A atualidade, no último cosmos check, dos modelos que esta resposta lê",
+  "explore.freshness.withheld":
+    "{model} foi avaliado na verificação de {checked_on} (max_age {max_age}); seus filtros de linha precisam de um atributo do usuário, então seu último dia não aparece aqui: veja a atualidade na evidência desta resposta",
   "explore.evidence": "Evidência",
   "explore.openAnswer": "Abrir a resposta auditada",
   "explore.queryId": "Id da consulta",

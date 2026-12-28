@@ -6,7 +6,7 @@
 import type { TrustBadge, TrustReason, TrustStatus } from "@/lib/api";
 import { type Key, useI18n } from "@/lib/i18n";
 
-const STYLE: Record<TrustStatus, { pill: string; mark: string }> = {
+export const STYLE: Record<TrustStatus, { pill: string; mark: string }> = {
   yes: {
     pill: "bg-emerald-50 text-emerald-800 ring-emerald-200 dark:bg-emerald-950 dark:text-emerald-200 dark:ring-emerald-800",
     mark: "✓",
