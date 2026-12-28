@@ -87,6 +87,8 @@ export interface Overview {
   checks: RunSummary[];
   /** The latest freshness of each model that declares it (DEC-90). */
   freshness: Freshness[];
+  /** The check runs log has a malformed line: no run is shown (DEC-183). */
+  runs_log_unreadable?: boolean;
   usage: {
     available: boolean;
     queries_30d: number;
@@ -196,6 +198,8 @@ export type ReadinessReason =
 
 export interface Readiness {
   approved: boolean;
+  /** The check runs log has a malformed line: no question is shown as verified (DEC-183). */
+  runs_log_unreadable?: boolean;
   reasons: { code: ReadinessReason; count?: number }[];
   checks: ReadinessCheckName[];
   metrics: MetricReadiness[];
@@ -347,6 +351,8 @@ export interface DiffRow {
 export interface ReconciliationDetail {
   case: { id: string; title: string };
   available: boolean;
+  /** The check runs log has a malformed line: no latest result is shown (DEC-183). */
+  runs_log_unreadable?: boolean;
   latest: (Reconciliation & { partial: boolean }) | null;
   stale: boolean;
   max_age: string | null;
@@ -525,6 +531,8 @@ export interface AnswersPage extends Page {
 
 export interface RunsPage extends Page {
   available: boolean;
+  /** The check runs log has a malformed line: no run is shown (DEC-183). */
+  runs_log_unreadable?: boolean;
   runs: Run[];
 }
 
