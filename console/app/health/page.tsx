@@ -48,7 +48,12 @@ export default function HealthPage() {
           </Card>
         }
       >
-        {({ runs, total }) => {
+        {({ runs, total, runs_log_unreadable }) => {
+          if (runs_log_unreadable) {
+            // A malformed line in the runs log (DEC-183): no run is shown rather than an older
+            // one presented as the latest.
+            return <Empty>{t("reason.runs_log_unreadable")}</Empty>;
+          }
           if (total === 0) {
             return (
               <Empty>
