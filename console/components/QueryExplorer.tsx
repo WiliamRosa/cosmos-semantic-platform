@@ -8,12 +8,14 @@
 // The same credential, row filters and audit apply as for any API client. Everything shown is
 // rendered as text. An answer downloads as CSV, and its evidence as JSON (DEC-94), built in
 // the browser from the response alone. "Why this number?" (DEC-106) draws that evidence as a
-// chain and links to the comparison with the previous period.
+// chain and links to the comparison with the previous period. Next to the answer, a pill shows
+// the latest check's freshness of the models it reads (DEC-181), from the evidence only.
 
 import { Download, FileJson, Play, Plus, SquareTerminal, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { WhyThisNumber } from "@/app/explore/WhyThisNumber";
+import { freshnessSummary } from "@/app/explore/freshness";
 import {
   ApiError,
   endpoints,
@@ -27,6 +29,7 @@ import { downloadName, evidenceJson, saveFile, toCsv } from "@/lib/download";
 import { formatMetricValue, type MetricFormat } from "@/lib/format";
 import { type Key, useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
+import { STYLE as TRUST_STYLE } from "./TrustBadges";
 import { Card, Code, Empty, Rich } from "./ui";
 
 type Dimension = Members["dimensions"][number];
@@ -481,6 +484,29 @@ function cell(value: unknown, locale: string, format?: MetricFormat): string {
   return String(value);
 }
 
+/** The latest check's freshness of the models an answer reads (DEC-181), with each model's
+ * reason on hover; nothing when no model it reads declares freshness. */
+function FreshnessPill({ block }: { block: QueryResult["evidence"]["check_freshness"] }) {
+  const { t } = useI18n();
+  const summary = freshnessSummary(block);
+  if (!summary) return null;
+  const name = t("trust.badge.fresh");
+  const status = t(`trust.status.${summary.status}` as Key);
+  const why = summary.lines.map((l) => t(l.key as Key, l.params)).join("\n");
+  const style = TRUST_STYLE[summary.status];
+  return (
+    <span
+      role="status"
+      title={`${t("explore.freshnessHint")}\n${name}: ${status}\n${why}`}
+      aria-label={`${name}: ${status}. ${why}`}
+      className={`inline-flex cursor-help items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${style.pill}`}
+    >
+      <span aria-hidden>{style.mark}</span>
+      {name}: {status}
+    </span>
+  );
+}
+
 export function ResultView({
   result,
   limit,
@@ -519,6 +545,7 @@ export function ResultView({
         title={t("answers.result")}
         action={
           <div className="flex flex-wrap items-center justify-end gap-2">
+            <FreshnessPill block={e.check_freshness} />
             <span className="text-xs text-slate-500">
               {count(result.row_count, "answers.row", "answers.rows")} · {e.data_source.name ?? ""} ({e.data_source.dialect})
             </span>
