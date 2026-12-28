@@ -121,6 +121,18 @@ class Console:
     def _runs(self) -> list[dict[str, Any]]:
         return self.health.runs()
 
+    def _readable_runs(self) -> tuple[list[dict[str, Any]], bool]:
+        """The check runs and whether the log could not be read (DEC-183): a malformed line
+        gives no runs and ``True`` instead of an exception, so a view answers
+        ``runs_log_unreadable`` rather than a 500. One bad line makes the whole log unreadable
+        (DEC-175): skipping it could present an older check as the latest one."""
+        try:
+            return self._runs(), False
+        except (OSError, ValueError) as exc:  # JSON and shape errors are ValueErrors
+            # The type only, as in `explain`: the message of a parse error may quote the file.
+            log.warning("cannot read the check runs log: %s", type(exc).__name__)
+            return [], True
+
     def _freshness_withheld(self, time_dimension: str) -> bool:
         """Whether a model's freshness depends on who asks (DEC-90): its freshness query does
         not compile without a user context, because a row filter needs a user attribute. Any
@@ -298,13 +310,7 @@ class Console:
                 declared = [(c.id, list(c.request.metrics)) for c in self.service._cases()]
             except QueryError:
                 unreadable = True
-        runs_unreadable = False
-        try:
-            runs = self._runs()
-        except (OSError, ValueError) as exc:  # JSON and shape errors are ValueErrors
-            # The type only, as in `explain`: the message of a parse error may quote the file.
-            log.warning("cannot read the check runs log: %s", type(exc).__name__)
-            runs, runs_unreadable = [], True
+        runs, runs_unreadable = self._readable_runs()
         return TrustBadges(
             self.graph,
             self.health.deps,
@@ -325,7 +331,7 @@ class Console:
             v["state"] for k, v in health.items() if k.startswith("metric:") and k[7:] in g.metrics
         )
         rule_tests = self._rule_tests.values()
-        runs = self._runs()
+        runs, unreadable = self._readable_runs()
         # Partial runs (one case through the API or MCP, DEC-45) neither stand for the latest
         # check nor push full runs out of the history.
         full = [r for r in runs if not r.get("partial")]
@@ -371,6 +377,7 @@ class Console:
             "latest_check": _run_summary(latest) if latest else None,
             "checks": [_run_summary(r) for r in full[-30:]],
             "freshness": self.freshness(runs, principal),
+            "runs_log_unreadable": unreadable,
             "usage": {
                 "available": self.service.audit_path is not None,
                 "queries_30d": len(recent),
@@ -406,7 +413,11 @@ class Console:
         """
         g = self.graph
         audit = self._audit() if self.service.audit_path is not None else None
-        runs = [r for r in self._runs() if not r.get("partial")] if self.runs_path else None
+        runs: list[dict[str, Any]] | None = None
+        unreadable = False
+        if self.runs_path:
+            all_runs, unreadable = self._readable_runs()
+            runs = [r for r in all_runs if not r.get("partial")]
         steps = [
             self._step_data_source(audit, runs),
             _step(
@@ -443,6 +454,8 @@ class Console:
             ]
         if runs is None:
             steps.append(_step("checks", "unavailable", "no_runs_log"))
+        elif unreadable:
+            steps.append(_step("checks", "todo", "runs_log_unreadable"))
         else:
             steps.append(
                 _step(
@@ -640,9 +653,9 @@ class Console:
         from cosmos_semantic.readiness import readiness_report
 
         # Only runs of this version of the model prove its verified questions.
-        return readiness_report(
-            self.graph, self._runs(), model_hash=self.service.evidence.model_hash
-        )
+        runs, unreadable = self._readable_runs()
+        report = readiness_report(self.graph, runs, model_hash=self.service.evidence.model_hash)
+        return {**report, "runs_log_unreadable": unreadable}
 
     @cached_property
     def _metrics_by_model(self) -> dict[str, list[str]]:
@@ -769,7 +782,8 @@ class Console:
                 out["impact"] = analyze(self.graph, [key], audit_path=audit)
             except QueryError:
                 out["impact"] = None
-        runs = self._runs()
+        runs, unreadable = self._readable_runs()
+        out["runs_log_unreadable"] = unreadable
         if kind in ("metric", "measure"):
             # The latest result of each case: the run history lives on the checks page.
             latest: dict[str, dict[str, Any]] = {}
@@ -866,7 +880,8 @@ class Console:
     ) -> dict[str, Any]:
         """Check runs, newest first, one page at a time; ``total`` counts every run. Freshness
         entries are scoped for ``principal`` (``_scoped_freshness``)."""
-        runs = list(reversed(self._runs()))
+        all_runs, unreadable = self._readable_runs()
+        runs = list(reversed(all_runs))
         limit, offset = max(limit, 1), max(offset, 0)
         page = [
             {**r, "freshness": self._scoped_freshness(r["freshness"], principal)}
@@ -876,6 +891,7 @@ class Console:
         ]
         return {
             "available": self.runs_path is not None,
+            "runs_log_unreadable": unreadable,
             "runs": page,
             "total": len(runs),
             "offset": offset,
@@ -903,7 +919,8 @@ class Console:
         if case is None:
             raise NotFoundError("no reconciliation case with that id is declared")
         latest = None
-        for run in reversed(self._runs()):
+        runs, unreadable = self._readable_runs()
+        for run in reversed(runs):
             item = next((r for r in run.get("reconciliations") or [] if r["id"] == case.id), None)
             if item is not None:
                 latest = {
@@ -945,6 +962,7 @@ class Console:
         return {
             "case": {"id": case.id, "title": case.title},
             "available": self.runs_path is not None,
+            "runs_log_unreadable": unreadable,
             "latest": latest,
             "stale": stale,
             "max_age": max_age,

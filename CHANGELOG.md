@@ -126,6 +126,15 @@ format or the API; such changes are listed under **Changed**.
 
 ### Fixed
 
+- The console views that read the check runs log no longer fail with a 500 when a line of
+  it is malformed (DEC-183, following DEC-175). `GET /v1/console/overview`,
+  `/v1/console/runs`, `/v1/console/reconciliations/{case}`, `/v1/console/readiness` and
+  `/v1/console/members/{id}` answer with `runs_log_unreadable: true` (`false` otherwise) and
+  show no run, no latest result and no verified question, since the valid runs before the bad
+  line may not be the latest; the onboarding checklist's checks step is `todo` with the code
+  `runs_log_unreadable`, and the Health page says the log cannot be read. The file's path and
+  contents are never shown, and the server log names only the error type. See
+  `docs/console.md`.
 - `image.yml` passes the version input and the tag name to the shell through `env:` instead of
   expanding them inline, and runs one image build per version at a time (DEC-176). This closes
   a script-injection pattern in the workflow that publishes the Marketplace image.

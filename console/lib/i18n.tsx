@@ -554,6 +554,8 @@ const en = {
   "start.code.checks.no_runs": "No `cosmos check` run recorded yet.",
   "start.code.checks.no_runs_log":
     "Check runs are not recorded (`COSMOS_RUNS_LOG` is not set).",
+  "start.code.checks.runs_log_unreadable":
+    "The check runs log has a malformed line, so no check is shown.",
   "start.code.ownership.owned": "All {metrics} metrics have an owner and a description.",
   "start.code.ownership.missing_owners":
     "{complete} of {metrics} metrics have both an owner and a description.",
@@ -586,6 +588,8 @@ const en = {
     "Run `cosmos check --cases reconciliations.yml --log runs.jsonl` in CI or cron.",
   "start.how.checks.no_runs_log":
     "Set `COSMOS_RUNS_LOG=runs.jsonl` and run `cosmos check --log runs.jsonl`.",
+  "start.how.checks.runs_log_unreadable":
+    "Fix or remove the malformed line in the file `COSMOS_RUNS_LOG` points to, then run `cosmos check --log` again.",
   "start.how.ownership.missing_owners":
     "Add `owner` and `description` to each metric in the model; the Catalog shows which ones lack them.",
   "start.connect.title": "Connect an agent",
@@ -1326,6 +1330,8 @@ const pt: Record<Key, string> = {
   "start.code.checks.no_runs": "Nenhuma execução de `cosmos check` registrada ainda.",
   "start.code.checks.no_runs_log":
     "As verificações não são registradas (`COSMOS_RUNS_LOG` não está definida).",
+  "start.code.checks.runs_log_unreadable":
+    "O log de verificações tem uma linha malformada, então nenhuma verificação é mostrada.",
   "start.code.ownership.owned": "Todas as {metrics} métricas têm dono e descrição.",
   "start.code.ownership.missing_owners": "{complete} de {metrics} métricas têm dono e descrição.",
   "start.how.data_source.no_source":
@@ -1357,6 +1363,8 @@ const pt: Record<Key, string> = {
     "Rode `cosmos check --cases reconciliations.yml --log runs.jsonl` no CI ou no cron.",
   "start.how.checks.no_runs_log":
     "Defina `COSMOS_RUNS_LOG=runs.jsonl` e rode `cosmos check --log runs.jsonl`.",
+  "start.how.checks.runs_log_unreadable":
+    "Corrija ou remova a linha malformada no arquivo indicado por `COSMOS_RUNS_LOG` e rode `cosmos check --log` de novo.",
   "start.how.ownership.missing_owners":
     "Adicione `owner` e `description` a cada métrica do modelo; o Catálogo mostra quais não têm.",
   "start.connect.title": "Conectar um agente",
