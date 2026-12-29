@@ -120,6 +120,11 @@ format or the API; such changes are listed under **Changed**.
   information, email addresses, workspace hosts, home directories). The local runner can attach it to its `live`
   comment, so a failing Databricks or BigQuery run says which tests fail. Tests only; no SQL
   or number changes. See `CONTRIBUTING.md`.
+- Tests prove that the evidence signature covers `check_freshness` (DEC-185, following
+  DEC-178 and DEC-101): in `tests/test_evidence_check_freshness.py`, changing its `status`,
+  `reason`, `checked_at` or a model's status, reason, `data_through` or `age_days`, rewriting a
+  stale answer as fresh, removing the block, or adding one to an answer signed without it makes
+  `cosmos verify` report the signature invalid. Tests only; no SQL or number changes.
 - Agent team (DEC-171, DEC-174, amending [ADR 0019](docs/decisions/0019-autonomous-agent-team.md)): a
   `live` success on a pull request still counts after the branch takes in `main`, as long as the
   commits added since the tested commit change none of the SQL-generation files, `spec.py`,
