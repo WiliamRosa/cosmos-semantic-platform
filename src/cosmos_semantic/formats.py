@@ -18,15 +18,45 @@ from cosmos_semantic.spec import CumulativeMetric, DerivedMetric, RatioMetric, S
 if TYPE_CHECKING:
     from cosmos_semantic.compiler import SemanticGraph
 
-# A multiplication by 100 (`* 100`, `100 *`, `100.0 *`, `*100.00`), not by 1000 or 1.5.
-_TIMES_100 = re.compile(r"(?<![\w.])100(?:\.0*)?\s*\*|\*\s*100(?:\.0*)?(?![\w.])")
-# String literals, so a `'* 100'` inside a string is not read as a multiplication.
-_STRING = re.compile(r"'(?:[^']|'')*'")
+# A multiplication by 100 (`100 *`, `100.0 *` / `* 100`, `*100.00`), not by 1000 or 1.5.
+_HUNDRED_TIMES = re.compile(r"(?<![\w.])100(?:\.0*)?\s*\*")
+_TIMES_HUNDRED = re.compile(r"\*\s*100(?:\.0*)?(?![\w.])")
+# String literals, quoted identifiers and comments (DEC-184), matched left to right in one
+# pass, so a `--` inside a string does not start a comment and a `'` inside a comment does
+# not start a string. Strings and identifiers become empty, comments a space.
+_LEXEMES = re.compile(
+    r"(?P<string>'(?:[^']|'')*'?)"
+    r'|(?P<ident>"(?:[^"]|"")*"?)'
+    r"|(?P<comment>--[^\n]*|/\*.*?(?:\*/|\Z))",
+    re.DOTALL,
+)
+
+
+def _code(expr: str) -> str:
+    """The expression without its comments, and with its strings and quoted names emptied."""
+
+    def blank(m: re.Match[str]) -> str:
+        if m.lastgroup == "string":
+            return "''"
+        if m.lastgroup == "ident":
+            return '""'
+        return " "
+
+    return _LEXEMES.sub(blank, expr)
 
 
 def multiplies_by_100(expr: str | None) -> bool:
-    """Whether an expression multiplies by the literal 100 outside its string literals."""
-    return bool(expr) and _TIMES_100.search(_STRING.sub("''", expr)) is not None
+    """Whether an expression multiplies by the literal 100 outside its strings and comments.
+
+    A 100 that is a divisor, as in `{points} / 100 * {base}` or `{points} / 100.0`, converts
+    a percentage back to a fraction and is not flagged (DEC-184).
+    """
+    if not expr:
+        return False
+    code = _code(expr)
+    if _TIMES_HUNDRED.search(code):
+        return True
+    return any(not code[: m.start()].rstrip().endswith("/") for m in _HUNDRED_TIMES.finditer(code))
 
 
 def _measure_expr(graph: SemanticGraph, name: str) -> tuple[str, str] | None:

@@ -59,6 +59,74 @@ def test_other_expressions_are_not_flagged(expr):
     assert not multiplies_by_100(expr)
 
 
+# -- DEC-184: comments, string literals and divisions by 100 -----------------------------------
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "{discounts} / {revenue} -- not * 100: the format multiplies",
+        "{discounts} / {revenue} /* was 100.0 * {discounts} / {revenue} */",
+        "/* 100 * */ {discounts} / {revenue}",
+        "{discounts} -- * 100\n/ {revenue}",
+        "{discounts} /* multi-line\n * 100\n */ / {revenue}",
+        "{points} / 100 * {base}",
+        "{points} / 100.0",
+        "{points}/100.0 * {base}",
+        "{points} /  100.00*{base}",
+        "{points} / 100.0 * {revenue} / {revenue}",
+        "case when label = '--' then {discounts} end / {revenue}",
+        '"rate * 100" / {revenue}',
+    ],
+)
+def test_comments_and_divisions_by_100_are_not_flagged(expr):
+    assert not multiplies_by_100(expr)
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        # A `--` inside a string literal does not start a comment.
+        "case when label = '--' then 100.0 * {discounts} end / {revenue}",
+        "coalesce(note, '-- x') || '' , {discounts} * 100 / {revenue}",
+        # A `/*` inside a string literal does not start a comment either.
+        "case when label = '/*' then 100 * {discounts} end / {revenue}",
+        # Code after a comment is still read.
+        "-- points\n100.0 * {discounts} / {revenue}",
+        "/* points */ {discounts} * 100 / {revenue}",
+        # A division by 100 does not hide a multiplication elsewhere.
+        "{points} / 100 * 100",
+        "100 * {discounts} / 100.0",
+        "{a} / {b} * 100 /* percent points */",
+    ],
+)
+def test_real_multiplications_still_warn_around_comments_and_strings(expr):
+    assert multiplies_by_100(expr)
+
+
+def test_a_commented_out_scaling_in_a_percent_metric_does_not_warn(graph):
+    g = _graph(
+        graph,
+        [
+            {
+                "name": "discount_pct",
+                "type": "derived",
+                "expr": "{discounts} / {revenue} -- not 100.0 * {discounts} / {revenue}",
+                "format": PERCENT,
+            },
+            {
+                "name": "discount_share",
+                "type": "ratio",
+                "numerator": "discounts",
+                "denominator": "revenue",
+                "format": PERCENT,
+            },
+        ],
+        measures={"discounts": "discount /* was discount * 100 */"},
+    )
+    assert percent_format_issues(g) == []
+
+
 def _graph(graph, metrics: list[dict] = (), measures: dict[str, str] | None = None):
     """The example model with extra metrics and measure expressions replaced."""
     data = graph.project.model_dump(mode="json")
