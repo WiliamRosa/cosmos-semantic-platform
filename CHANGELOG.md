@@ -9,6 +9,13 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- The percent-format check of `cosmos validate` (DEC-172) warns less on correct models
+  (DEC-184). It ignores text in SQL comments (`-- ...` to the end of the line and
+  `/* ... */`, where a `--` or `/*` inside a string literal starts no comment), and a 100
+  that is a divisor, as in `{points} / 100 * {base}` or `{points} / 100.0`, which converts a
+  percentage back to a fraction. A multiplication by 100 outside comments and strings still
+  warns. A warning only; the numbers and the SQL do not change. See
+  `docs/semantic-model.md#display-format`.
 - Tests that compare a fixed timestamp with "today" use a frozen today (DEC-189), so `test` no
   longer goes red on some later date, as it did on every pull request on 2026-12-26 (#302).
   The `frozen_today` fixture in `tests/conftest.py` stops the clock the freshness, trust and
