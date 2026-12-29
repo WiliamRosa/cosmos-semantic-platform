@@ -55,6 +55,7 @@ This is merged on main and ships in the next release. Cosmos Semantic is source-
 
 ## Publish
 
+**Published:** 2026-12-29 on the Company Page by the local runner (ADR 0019).
 - **Suggested time:** Tuesday 2026-12-29, 09:00 São Paulo.
 - **Attach:** `card.png` (1080×1350). If it is missing, render `card.html` with `python marketing/linkedin/render.py marketing/linkedin/posts/2026-12-29-display-formats`.
 - After publishing, change this section to start with **Published:**.
