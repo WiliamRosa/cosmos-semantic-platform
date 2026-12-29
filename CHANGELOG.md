@@ -16,6 +16,12 @@ format or the API; such changes are listed under **Changed**.
   percentage back to a fraction. A multiplication by 100 outside comments and strings still
   warns. A warning only; the numbers and the SQL do not change. See
   `docs/semantic-model.md#display-format`.
+- Tests that compare a fixed timestamp with "today" use a frozen today (DEC-189), so `test` no
+  longer goes red on some later date, as it did on every pull request on 2026-12-26 (#302).
+  The `frozen_today` fixture in `tests/conftest.py` stops the clock the freshness, trust and
+  health judgments read at 2026-12-24 12:00 UTC, and `tests/test_frozen_today_guard.py` fails
+  a test that uses a fixed timestamp and reads the clock without it. Tests only; no SQL or
+  number changes. See `CONTRIBUTING.md`.
 - Tests prove that the evidence signature covers `check_freshness` (DEC-185, following
   DEC-178 and DEC-101): in `tests/test_evidence_check_freshness.py`, changing its `status`,
   `reason`, `checked_at` or a model's status, reason, `data_through` or `age_days`, rewriting a
