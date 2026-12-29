@@ -219,3 +219,147 @@ def test_an_unexpected_error_leaves_the_block_out(
     result = _service(declared, duckdb_connector, runs).query(REVENUE, NORTHEAST)
     assert result["rows"]
     assert "check_freshness" not in result["evidence"]
+
+
+# -- signed evidence (DEC-185) -----------------------------------------------------------------
+#
+# `check_freshness` is part of the envelope the signature covers (DEC-101): changing any of its
+# fields, removing it or adding one to an answer signed without it makes `cosmos verify` fail,
+# so the freshness claim of a signed answer cannot be altered unnoticed.
+
+
+@pytest.fixture
+def signing(tmp_path, monkeypatch):
+    """A fresh Ed25519 key in COSMOS_EVIDENCE_SIGNING_KEY and its public key on disk."""
+    pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from cosmos_semantic.evidence import load_public_key
+
+    key = Ed25519PrivateKey.generate()
+    private_pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    public_pem = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    monkeypatch.setenv("COSMOS_EVIDENCE_SIGNING_KEY", private_pem)
+    monkeypatch.delenv("COSMOS_EVIDENCE_KEY_ID", raising=False)
+    public = tmp_path / "key.pub"
+    public.write_bytes(public_pem)
+    return public, load_public_key(public_pem)
+
+
+def _signed_answer(graph, connector, runs):
+    service = _service(graph, connector, runs)
+    assert service.signer is not None
+    # As an exported answer: plain JSON, then read back.
+    return json.loads(json.dumps(service.query(REVENUE, NORTHEAST)))
+
+
+def _cosmos_verify(tmp_path, answer, public):
+    from typer.testing import CliRunner
+
+    from cosmos_semantic.cli import app
+
+    path = tmp_path / "answer.json"
+    path.write_text(json.dumps(answer, ensure_ascii=False, indent=2), encoding="utf-8")
+    return CliRunner().invoke(app, ["verify", str(path), "--public-key", str(public)])
+
+
+def _assert_valid(tmp_path, answer, signing):
+    from cosmos_semantic.evidence import signature_valid
+
+    public, key = signing
+    assert signature_valid(answer["evidence"], key)
+    out = _cosmos_verify(tmp_path, answer, public)
+    assert out.exit_code == 0, out.output
+    assert "signature valid" in out.output
+
+
+def _assert_invalid(tmp_path, answer, signing):
+    from cosmos_semantic.evidence import signature_valid
+
+    public, key = signing
+    assert not signature_valid(answer["evidence"], key)
+    out = _cosmos_verify(tmp_path, answer, public)
+    assert out.exit_code == 1, out.output
+    assert "invalid" in out.output
+    assert "signature valid" not in out.output
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        pytest.param(lambda b: b.update(status="no"), id="status"),
+        pytest.param(lambda b: b.update(reason="freshness_not_checked"), id="add-reason"),
+        pytest.param(lambda b: b.update(checked_at="2030-01-01T00:00:00+00:00"), id="checked_at"),
+        pytest.param(lambda b: b["models"][0].update(status="unknown"), id="model-status"),
+        pytest.param(lambda b: b["models"][0].update(reason="stale_at_check"), id="model-reason"),
+        pytest.param(lambda b: b["models"][0].update(data_through="2001-01-01"), id="through"),
+        pytest.param(lambda b: b["models"][0].update(age_days=0.5), id="age_days"),
+        pytest.param(lambda b: b["models"][0].pop("data_through"), id="drop-through"),
+        pytest.param(lambda b: b["models"].clear(), id="drop-models"),
+    ],
+)
+def test_a_changed_check_freshness_fails_the_signature(
+    declared, duckdb_connector, tmp_path, signing, tamper
+):
+    today = local_today(declared)
+    runs = _write_runs(tmp_path / "runs.jsonl", declared, _orders("ok", today, today))
+    answer = _signed_answer(declared, duckdb_connector, runs)
+    assert answer["evidence"]["check_freshness"]["status"] == "yes"
+    _assert_valid(tmp_path, answer, signing)
+
+    tamper(answer["evidence"]["check_freshness"])
+    _assert_invalid(tmp_path, answer, signing)
+
+
+def test_a_stale_answer_cannot_be_passed_off_as_fresh(
+    declared, duckdb_connector, tmp_path, signing
+):
+    """The tampering that matters: a `no` rewritten as `yes`, with the reason to match."""
+    today = local_today(declared)
+    through = today - dt.timedelta(days=5)
+    runs = _write_runs(tmp_path / "runs.jsonl", declared, _orders("stale", through, today))
+    answer = _signed_answer(declared, duckdb_connector, runs)
+    _assert_valid(tmp_path, answer, signing)
+
+    block = answer["evidence"]["check_freshness"]
+    (orders,) = block["models"]
+    assert (block["status"], orders["reason"]) == ("no", "stale_at_check")
+    block["status"] = "yes"
+    orders.update(status="yes", reason="fresh_through", data_through=today.isoformat(), age_days=0)
+    _assert_invalid(tmp_path, answer, signing)
+
+
+def test_removing_check_freshness_fails_the_signature(
+    declared, duckdb_connector, tmp_path, signing
+):
+    today = local_today(declared)
+    through = today - dt.timedelta(days=5)
+    runs = _write_runs(tmp_path / "runs.jsonl", declared, _orders("stale", through, today))
+    answer = _signed_answer(declared, duckdb_connector, runs)
+    _assert_valid(tmp_path, answer, signing)
+
+    del answer["evidence"]["check_freshness"]
+    _assert_invalid(tmp_path, answer, signing)
+
+
+def test_adding_check_freshness_fails_the_signature(
+    graph, declared, duckdb_connector, tmp_path, signing
+):
+    """An answer signed without the block (no model it reads declares `freshness`) cannot be
+    given one afterwards."""
+    today = local_today(declared)
+    runs = _write_runs(tmp_path / "runs.jsonl", declared, _orders("ok", today, today))
+    answer = _signed_answer(graph, duckdb_connector, runs)
+    assert "check_freshness" not in answer["evidence"]
+    _assert_valid(tmp_path, answer, signing)
+
+    fresh = _signed_answer(declared, duckdb_connector, runs)
+    answer["evidence"]["check_freshness"] = fresh["evidence"]["check_freshness"]
+    _assert_invalid(tmp_path, answer, signing)
