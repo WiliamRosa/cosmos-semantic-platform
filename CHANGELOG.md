@@ -7,6 +7,16 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Changed
+
+- The percent-format check of `cosmos validate` (DEC-172) warns less on correct models
+  (DEC-184). It ignores text in SQL comments (`-- ...` to the end of the line and
+  `/* ... */`, where a `--` or `/*` inside a string literal starts no comment), and a 100
+  that is a divisor, as in `{points} / 100 * {base}` or `{points} / 100.0`, which converts a
+  percentage back to a fraction. A multiplication by 100 outside comments and strings still
+  warns. A warning only; the numbers and the SQL do not change. See
+  `docs/semantic-model.md#display-format`.
+
 ## [0.9.0] - 2026-12-29
 
 This release lets agents and console users tell whether the data behind an answer is current, lets metrics declare how they are displayed (currency, percent, number) and carries that through imports and exports, adds a per-caller query rate limit, and starts a working console with `cosmos serve --demo`. One change can affect existing setups: an anonymous server bound to `127.0.0.1` or `localhost` now answers only requests whose `Host` header is one of those two.
@@ -116,13 +126,6 @@ This release lets agents and console users tell whether the data behind an answe
 
 ### Changed
 
-- The percent-format check of `cosmos validate` (DEC-172) warns less on correct models
-  (DEC-184). It ignores text in SQL comments (`-- ...` to the end of the line and
-  `/* ... */`, where a `--` or `/*` inside a string literal starts no comment), and a 100
-  that is a divisor, as in `{points} / 100 * {base}` or `{points} / 100.0`, which converts a
-  percentage back to a fraction. A multiplication by 100 outside comments and strings still
-  warns. A warning only; the numbers and the SQL do not change. See
-  `docs/semantic-model.md#display-format`.
 - Live test sessions can write a short failure summary (DEC-186). With `COSMOS_LIVE_SUMMARY`
   set to a file path, pytest writes the failure and error counts per backend and the first 10
   failing or erroring test ids, each with the phase that failed and the first line of its
