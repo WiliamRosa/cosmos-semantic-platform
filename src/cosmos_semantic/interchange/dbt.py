@@ -16,7 +16,8 @@ sensitivity, and on metrics it cannot carry (other running totals, filters on a 
 a business rule other than a predicate one, or ``$user``), unless the caller accepts the loss.
 A filter that reads a ``predicate`` rule carries the rule's current version, each input as the
 ``Dimension()`` it is bound to (DEC-93); a warning names each one and says its ``history`` is
-not carried. The other business rules, the glossary and the business context are not exported
+not carried. A metric's display ``format`` (DEC-162) has no dbt field: it is written as
+``config.meta.format``, which ``import_dbt`` reads back (DEC-180). The other business rules, the glossary and the business context are not exported
 yet; each one present is a warning.
 """
 
@@ -28,6 +29,7 @@ from typing import Any
 
 import sqlglot
 import yaml
+from pydantic import ValidationError
 from sqlglot import exp
 
 from cosmos_semantic.compiler import TIME_GRAINS
@@ -48,6 +50,7 @@ from cosmos_semantic.ontology import RULE_DIALECT, bind_rule, rule_logic
 from cosmos_semantic.spec import (
     CumulativeMetric,
     DerivedMetric,
+    MetricFormat,
     Project,
     RatioMetric,
     SimpleMetric,
@@ -218,7 +221,7 @@ class _Builder:
     def legacy_metric(self, metric: dict[str, Any]) -> None:
         name, kind = metric["name"], metric.get("type")
         params = metric.get("type_params") or {}
-        base = _base(metric)
+        base = _base(metric, self.warnings)
         where = f"metrics.{name}"
         if kind == "simple":
             measure = params.get("measure")
@@ -336,7 +339,7 @@ class _Builder:
             return
         if self.skip_non_additive(metric, name, where):
             return
-        base = _base(metric)
+        base = _base(metric, self.warnings)
         if metric.get("filter"):
             measure_name = f"{name}__base"
             if self.measure(
@@ -369,7 +372,7 @@ class _Builder:
 
     def top_metric(self, metric: dict[str, Any]) -> None:
         name, kind = metric["name"], metric.get("type")
-        base = _base(metric)
+        base = _base(metric, self.warnings)
         where = f"metrics.{name}"
         if kind == "ratio":
             item = {
@@ -713,10 +716,21 @@ def _meta(item: dict) -> dict:
     return meta if isinstance(meta, dict) else {}
 
 
-def _base(metric: dict) -> dict[str, Any]:
+def _base(metric: dict, warnings: list[str]) -> dict[str, Any]:
     base = {k: metric[k] for k in ("description", "label") if metric.get(k)}
-    if _meta(metric).get("owner"):
-        base["owner"] = str(_meta(metric)["owner"])
+    meta = _meta(metric)
+    if meta.get("owner"):
+        base["owner"] = str(meta["owner"])
+    if meta.get("format") is not None:
+        # The display format `export_dbt` writes in `meta` (DEC-180).
+        try:
+            base["format"] = MetricFormat.model_validate(meta["format"]).metadata()
+        except ValidationError as exc:
+            reason = exc.errors()[0]["msg"] if exc.errors() else str(exc)
+            warnings.append(
+                f"metrics.{metric['name']}: `meta.format` is not a valid display format "
+                f"({reason}); it was not imported"
+            )
     return base
 
 
@@ -932,8 +946,14 @@ class _DbtWriter:
         if metric.description:
             item["description"] = metric.description
         item.update(body)
+        meta: dict[str, Any] = {}
         if metric.owner:
-            item["config"] = {"meta": {"owner": metric.owner}}
+            meta["owner"] = metric.owner
+        if metric.format:
+            # dbt has no display format; `import_dbt` reads it back (DEC-180).
+            meta["format"] = metric.format.metadata()
+        if meta:
+            item["config"] = {"meta": meta}
         self.done.add(name)
         self.metrics.append(item)
 

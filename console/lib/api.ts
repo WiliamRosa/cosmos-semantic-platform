@@ -87,6 +87,8 @@ export interface Overview {
   checks: RunSummary[];
   /** The latest freshness of each model that declares it (DEC-90). */
   freshness: Freshness[];
+  /** The check runs log has a malformed line: no run is shown (DEC-183). */
+  runs_log_unreadable?: boolean;
   usage: {
     available: boolean;
     queries_30d: number;
@@ -196,6 +198,8 @@ export type ReadinessReason =
 
 export interface Readiness {
   approved: boolean;
+  /** The check runs log has a malformed line: no question is shown as verified (DEC-183). */
+  runs_log_unreadable?: boolean;
   reasons: { code: ReadinessReason; count?: number }[];
   checks: ReadinessCheckName[];
   metrics: MetricReadiness[];
@@ -347,6 +351,8 @@ export interface DiffRow {
 export interface ReconciliationDetail {
   case: { id: string; title: string };
   available: boolean;
+  /** The check runs log has a malformed line: no latest result is shown (DEC-183). */
+  runs_log_unreadable?: boolean;
   latest: (Reconciliation & { partial: boolean }) | null;
   stale: boolean;
   max_age: string | null;
@@ -525,6 +531,8 @@ export interface AnswersPage extends Page {
 
 export interface RunsPage extends Page {
   available: boolean;
+  /** The check runs log has a malformed line: no run is shown (DEC-183). */
+  runs_log_unreadable?: boolean;
   runs: Run[];
 }
 
@@ -722,6 +730,29 @@ export interface SqlPreview {
   data_source: string | null;
 }
 
+/** The latest check's freshness of the models an answer reads (DEC-178), as `data_freshness`
+ * gives it (DEC-129). `data_through` and `age_days` are null and `withheld` is set when the
+ * model's row filters need a user attribute (DEC-90). */
+export interface CheckFreshness {
+  status: TrustStatus;
+  today: string;
+  checked_at: string | null;
+  reason?: string;
+  models: {
+    model: string;
+    time_dimension: string;
+    max_age: string;
+    status: TrustStatus;
+    reason: string;
+    checked_at: string | null;
+    checked_on: string | null;
+    data_through: string | null;
+    age_days: number | null;
+    withheld?: string;
+  }[];
+  undeclared: string[];
+}
+
 /** The evidence envelope (evidence.py); only the parts the explorer shows are typed. */
 export interface Evidence {
   query_id: string;
@@ -773,6 +804,8 @@ export interface Evidence {
     stale: boolean | null;
     error?: string;
   }[];
+  /** Only when a model the answer reads declares `freshness` (DEC-178). */
+  check_freshness?: CheckFreshness;
   result: { row_count: number; columns: string[]; hash: string };
   caveats: string[];
   /** Only for an answer produced under View as (DEC-109). */

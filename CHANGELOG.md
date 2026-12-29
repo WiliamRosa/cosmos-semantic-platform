@@ -17,6 +17,13 @@ format or the API; such changes are listed under **Changed**.
   other dimension, cumulative metrics, offsets and hour, quarter or year grain stay refused. The
   SQL of every request without the other dimension is unchanged on every dialect. Reference
   cases A96 and A97.
+- The console's Query explorer shows a **Fresh** pill next to an answer that reads a model
+  declaring `freshness` (DEC-181): the latest check's status for those models (yes, no,
+  needs attention or unknown) from the evidence's `check_freshness` (DEC-178), so people get
+  the same "is this current?" signal agents get from `data_freshness`. Hovering it gives each
+  model's reason. A day withheld because a model's row filters need a user attribute stays
+  withheld. Console only: the API, the SQL and the numbers do not change. See
+  `docs/console.md#query-explorer`.
 - Query evidence states the latest check's freshness of the models it reads (DEC-178). The
   evidence of an answer that reads a model declaring `freshness` carries `check_freshness`:
   the answer of `data_freshness` (DEC-129) restricted to those models, with `status` (`yes`,
@@ -34,6 +41,24 @@ format or the API; such changes are listed under **Changed**.
   aggregates or of a ratio's numerator; the console's draft validation warns too. A warning,
   not an error; the numbers and the SQL do not change. See
   `docs/semantic-model.md#display-format`.
+- `cosmos import powerbi` reads a measure's `formatString` into the imported metric's display
+  `format` (DEC-179, carrying DEC-162's formats in the imports). Integer (`0`, `#,0`), number
+  (`#,0.00`, `0.0`), percent (`0%`, `0.0%`, `#,0.00%`) and currency formats are recognised;
+  currency symbols map to an ISO 4217 code only where unambiguous (`R$` BRL, `€` EUR, `£` GBP,
+  `$` USD, quoted, escaped or in a `[$R$-416]` locale tag, before or after the number). Any
+  other `formatString` is a warning and sets no `format`; so is one on a Power BI measure
+  imported as a Cosmos measure, which takes no format. Metadata only: the numbers and the SQL
+  do not change. See "Display formats" in `docs/interoperability.md#importing-power-bi`.
+- `cosmos export ossie` and `cosmos export dbt` write a metric's display `format` (DEC-180,
+  second slice of carrying DEC-162's formats in the exports), with only the fields set. Ossie
+  has no native field for it, so it goes in a `COSMOS_SEMANTIC` extension on the native metric
+  (and stays in the root extension with the rest of the project); dbt has none either, so it
+  is written as `config.meta.format`, beside the owner. `cosmos import ossie` and
+  `cosmos import dbt` read it back, so a round trip keeps the format; without Ossie's root
+  extension, a metric that comes back as a measure loses it with a warning, and a format that
+  is not valid is skipped with a warning. Metadata only: the expressions, SQL and numbers do
+  not change. See `docs/interoperability.md#exporting-ossie` and
+  `docs/interoperability.md#exporting-dbt`.
 - `cosmos export cube` writes a metric's display `format` (DEC-173, first slice of carrying
   DEC-162's formats in the exports). Each format becomes Cube's named measure format: `number`
   or `number_N`, `integer` as `number_0`, `percent` as `percent_N` (`percent_1` by default,
@@ -95,6 +120,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- Live test sessions can write a short failure summary (DEC-186). With `COSMOS_LIVE_SUMMARY`
+  set to a file path, pytest writes the failure and error counts per backend and the first 10
+  failing or erroring test ids, each with the phase that failed and the first line of its
+  error. Secrets and account identifiers are removed on a best-effort basis (credential-like
+  environment variable values, tokens, keys, passwords, signed URL query strings, URI user
+  information, email addresses, workspace hosts, home directories). The local runner can attach it to its `live`
+  comment, so a failing Databricks or BigQuery run says which tests fail. Tests only; no SQL
+  or number changes. See `CONTRIBUTING.md`.
 - Agent team (DEC-171, DEC-174, amending [ADR 0019](docs/decisions/0019-autonomous-agent-team.md)): a
   `live` success on a pull request still counts after the branch takes in `main`, as long as the
   commits added since the tested commit change none of the SQL-generation files, `spec.py`,
@@ -102,10 +135,22 @@ format or the API; such changes are listed under **Changed**.
   `scripts/live_still_valid.py <live-sha> <head-sha>` decides it, and the execute run merges such
   pull requests first. At most two pull requests wait for a live run at a time, oldest first, and
   the daily names them.
+- Social media agent (DEC-177): a social pack brings its branch up to date with `main` and retries
+  the merge in its own run, at most three times. An open pack whose date has passed is retargeted
+  to the next free business day or closed with a comment, so no post is lost to a merge race.
 - `cosmos serve --allow-anonymous` bound to `127.0.0.1` or `localhost` (and `serve --demo`) answers only requests whose `Host` header is `127.0.0.1` or `localhost`, on any port; others get 400. A web page can no longer reach the anonymous server through DNS rebinding. A server bound to another address, or with credentials required, accepts any `Host` as before.
 
 ### Fixed
 
+- The console views that read the check runs log no longer fail with a 500 when a line of
+  it is malformed (DEC-183, following DEC-175). `GET /v1/console/overview`,
+  `/v1/console/runs`, `/v1/console/reconciliations/{case}`, `/v1/console/readiness` and
+  `/v1/console/members/{id}` answer with `runs_log_unreadable: true` (`false` otherwise) and
+  show no run, no latest result and no verified question, since the valid runs before the bad
+  line may not be the latest; the onboarding checklist's checks step is `todo` with the code
+  `runs_log_unreadable`, and the Health page says the log cannot be read. The file's path and
+  contents are never shown, and the server log names only the error type. See
+  `docs/console.md`.
 - `image.yml` passes the version input and the tag name to the shell through `env:` instead of
   expanding them inline, and runs one image build per version at a time (DEC-176). This closes
   a script-injection pattern in the workflow that publishes the Marketplace image.

@@ -255,6 +255,118 @@ def test_distinctcount_counts_blank_and_distinctcountnoblank_matches(tmp_path):
     assert "DCNB" not in joined
 
 
+@pytest.mark.parametrize(
+    ("format_string", "expected"),
+    [
+        ("0%", {"type": "percent", "decimals": 0}),
+        ("0.0%", {"type": "percent", "decimals": 1}),
+        ("#,0.00%", {"type": "percent", "decimals": 2}),
+        ('"$"#,0.00', {"type": "currency", "currency": "USD", "decimals": 2}),
+        ("\\$#,0.00;(\\$#,0.00);\\$#,0.00", {"type": "currency", "currency": "USD", "decimals": 2}),
+        ("R$ #,0.00", {"type": "currency", "currency": "BRL", "decimals": 2}),
+        ("€#,0.00", {"type": "currency", "currency": "EUR", "decimals": 2}),
+        ("#,0 £", {"type": "currency", "currency": "GBP", "decimals": 0}),
+        ("[$R$-416] #,##0.00", {"type": "currency", "currency": "BRL", "decimals": 2}),
+        ("0", {"type": "integer"}),
+        ("#,0", {"type": "integer"}),
+        ("#,0.00", {"type": "number", "decimals": 2}),
+        ("0.0", {"type": "number", "decimals": 1}),
+    ],
+)
+def test_format_string_becomes_the_metric_format(tmp_path, format_string, expected):
+    """DEC-179: a measure's formatString is the imported metric's display `format`."""
+    model = {
+        "model": {
+            "tables": [
+                {
+                    "name": "T",
+                    "columns": [{"name": "v", "dataType": "double", "sourceColumn": "v"}],
+                    "partitions": [
+                        {"name": "T", "source": {"type": "query", "query": "SELECT * FROM t"}}
+                    ],
+                    "measures": [
+                        {"name": "Total", "expression": "SUM(T[v])"},
+                        {
+                            "name": "Share",
+                            "expression": "DIVIDE([Total], COUNTROWS(T))",
+                            "formatString": format_string,
+                        },
+                        {"name": "Filtered", "expression": "CALCULATE([Share], T[v] > 1)"},
+                    ],
+                }
+            ]
+        }
+    }
+    (tmp_path / "m.bim").write_text(json.dumps(model), encoding="utf-8")
+    result = import_model("powerbi", tmp_path / "m.bim")
+    metrics = {m.name: m for m in result.project.metrics}
+    assert metrics["share"].format.metadata() == expected
+    # A filtered copy of the metric is another Power BI measure, with its own formatString.
+    assert metrics["filtered"].format is None
+    assert "formatString" not in "\n".join(result.warnings)
+
+
+def test_unrecognised_or_measure_format_strings_are_warnings(tmp_path):
+    measures = [
+        {"name": "Total", "expression": "SUM(T[v])", "formatString": "#,0.00"},
+        {"name": "Ratio", "expression": "DIVIDE([Total], 2)", "formatString": "dd/mm/yyyy"},
+        {"name": "Yen", "expression": "[Total] * 2", "formatString": "¥#,0"},
+        {"name": "Plain", "expression": "[Total] + 1", "formatString": "0.0"},
+    ]
+    model = {
+        "model": {
+            "tables": [
+                {
+                    "name": "T",
+                    "columns": [{"name": "v", "dataType": "double", "sourceColumn": "v"}],
+                    "partitions": [
+                        {"name": "T", "source": {"type": "query", "query": "SELECT * FROM t"}}
+                    ],
+                    "measures": measures,
+                }
+            ]
+        }
+    }
+    (tmp_path / "m.bim").write_text(json.dumps(model), encoding="utf-8")
+    result = import_model("powerbi", tmp_path / "m.bim")
+    metrics = {m.name: m for m in result.project.metrics}
+    assert metrics["ratio"].format is None and metrics["yen"].format is None
+    assert metrics["plain"].format.metadata() == {"type": "number", "decimals": 1}
+    joined = "\n".join(result.warnings)
+    assert "`Ratio`: formatString `dd/mm/yyyy` is not recognised" in joined
+    assert "`Yen`: formatString `¥#,0` is not recognised" in joined
+    # A Cosmos measure has no display format: said, not dropped silently.
+    assert "`Total`: imported as the measure `total`, which has no display format" in joined
+    assert "`Plain`" not in joined
+
+
+def test_tmdl_format_string_may_be_quoted(tmp_path):
+    table = tmp_path / "definition" / "tables"
+    table.mkdir(parents=True)
+    (table / "T.tmdl").write_text(
+        "table T\n"
+        "\tmeasure Total = SUM(T[v])\n"
+        "\tmeasure Share = DIVIDE([Total], 2)\n"
+        '\t\tformatString: "0.0%"\n'
+        "\tmeasure Price = [Total] * 2\n"
+        '\t\tformatString: "R$"#,0.00\n'
+        "\tcolumn v\n"
+        "\t\tdataType: double\n"
+        "\t\tsourceColumn: v\n"
+        "\tpartition T = query\n"
+        "\t\tsource = SELECT * FROM t\n",
+        encoding="utf-8",
+    )
+    result = import_model("powerbi", tmp_path)
+    metrics = {m.name: m for m in result.project.metrics}
+    assert metrics["share"].format.metadata() == {"type": "percent", "decimals": 1}
+    assert metrics["price"].format.metadata() == {
+        "type": "currency",
+        "currency": "BRL",
+        "decimals": 2,
+    }
+
+
 def test_dax_parser_handles_quoting_and_comments():
     tree = parse_dax("CALCULATE( [Net Revenue] /* x */, 'Order Items'[Unit Price] > 10 -- y\n)")
     assert tree == (
