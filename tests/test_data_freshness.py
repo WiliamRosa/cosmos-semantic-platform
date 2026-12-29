@@ -25,6 +25,9 @@ from cosmos_semantic.spec import Freshness
 from cosmos_semantic.trust import local_today
 from tests.conftest import EXAMPLE
 
+# The runs log carries fixed timestamps; "today" is frozen to agree with them (DEC-189).
+pytestmark = pytest.mark.usefixtures("frozen_today")
+
 ANALYST = {"X-API-Key": "analyst"}
 ADMIN = {"X-API-Key": "admin"}
 SETTINGS = AuthSettings(
@@ -263,9 +266,8 @@ def test_the_day_of_a_model_whose_row_filters_need_a_user_is_withheld(declared, 
         assert customers["status"] == "yes"
         assert customers["data_through"] is None and customers["age_days"] is None
         assert customers["withheld"] == "row_filters"
-        # The fixture's run timestamp is fixed and may fall on the withheld day: blank it only.
-        text = response.text.replace("2026-12-24T09:00:00+00:00", "")
-        assert (today - dt.timedelta(days=2)).isoformat() not in text
+        # "Today" is frozen on the run's day, so the withheld day cannot be its timestamp.
+        assert (today - dt.timedelta(days=2)).isoformat() not in response.text
 
 
 def test_an_unreadable_runs_log_is_unknown(declared, tmp_path):
