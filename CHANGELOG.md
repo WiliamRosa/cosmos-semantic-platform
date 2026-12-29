@@ -7,6 +7,10 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+This release lets agents and console users tell whether the data behind an answer is current, lets metrics declare how they are displayed (currency, percent, number) and carries that through imports and exports, adds a per-caller query rate limit, and starts a working console with `cosmos serve --demo`. One change can affect existing setups: an anonymous server bound to `127.0.0.1` or `localhost` now answers only requests whose `Host` header is one of those two.
+
 ### Added
 
 - The console's Query explorer shows a **Fresh** pill next to an answer that reads a model
@@ -1890,7 +1894,8 @@ and on the lowest dependency versions this release allows.
   `GET /v1/glossary`.
 - `cosmos init` creates a starter project with the e-commerce example and a local DuckDB source.
 
-[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.8.0
 [0.7.1]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/WiliamRosa/cosmos-semantic-platform/compare/v0.6.0...v0.7.0
