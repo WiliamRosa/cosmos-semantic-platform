@@ -25,6 +25,9 @@ from cosmos_semantic.auth import Authenticator, AuthSettings, DevKey
 from cosmos_semantic.trust import local_today
 from tests.test_evidence_check_freshness import _entry, _graph, _orders, _service, _write_runs
 
+# The runs log carries a fixed timestamp; "today" is frozen to agree with it (DEC-189).
+pytestmark = pytest.mark.usefixtures("frozen_today")
+
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "console" / "app" / "explore" / "freshness.ts"
 I18N = ROOT / "console" / "lib" / "i18n.tsx"

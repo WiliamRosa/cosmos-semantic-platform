@@ -112,6 +112,12 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- Tests that compare a fixed timestamp with "today" use a frozen today (DEC-189), so `test` no
+  longer goes red on some later date, as it did on every pull request on 2026-12-26 (#302).
+  The `frozen_today` fixture in `tests/conftest.py` stops the clock the freshness, trust and
+  health judgments read at 2026-12-24 12:00 UTC, and `tests/test_frozen_today_guard.py` fails
+  a test that uses a fixed timestamp and reads the clock without it. Tests only; no SQL or
+  number changes. See `CONTRIBUTING.md`.
 - Live test sessions can write a short failure summary (DEC-186). With `COSMOS_LIVE_SUMMARY`
   set to a file path, pytest writes the failure and error counts per backend and the first 10
   failing or erroring test ids, each with the phase that failed and the first line of its

@@ -27,6 +27,9 @@ from tests.test_data_freshness import (
 )
 from tests.test_data_freshness import _graph as _declared_graph
 
+# The runs log carries a fixed timestamp; "today" is frozen to agree with it (DEC-189).
+pytestmark = pytest.mark.usefixtures("frozen_today")
+
 CASE = {
     "id": "R1",
     "title": "Finance revenue report",

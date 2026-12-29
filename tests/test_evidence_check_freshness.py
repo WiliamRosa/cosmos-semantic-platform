@@ -27,6 +27,9 @@ REVENUE = QueryRequest(metrics=["revenue"], dimensions=["orders.status"])
 BY_REGION = QueryRequest(metrics=["revenue"], dimensions=["customers.region"])
 AT = "2026-12-24T09:00:00+00:00"
 
+# The runs log carries the fixed timestamp AT; "today" is frozen to agree with it (DEC-189).
+pytestmark = pytest.mark.usefixtures("frozen_today")
+
 
 def _graph(*, declare=True):
     project = load_project(EXAMPLE)
