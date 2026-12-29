@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import importlib
 import os
+import types
 from pathlib import Path
 
 import pytest
@@ -55,6 +57,84 @@ def pytest_sessionfinish(session, exitstatus):
     summary = getattr(session.config, "_cosmos_live_summary", None)
     if summary is not None:
         summary.write(int(exitstatus))
+
+
+# -- A frozen "today" (DEC-189) ---------------------------------------------------------
+# A test that writes a fixed timestamp (a check run's `at`, a record's `as_of`) and also lets
+# the code read the real clock passes on the day it was written and fails some days later
+# (2026-12-26, #302). Such a test requests `frozen_today`: the clock the trust, freshness and
+# health judgments read stops at FROZEN_NOW, so fixed timestamps and "today" always agree.
+# `tests/test_frozen_today_guard.py` fails a new test that mixes the two without it.
+
+FROZEN_NOW = dt.datetime(2026, 12, 24, 12, 0, tzinfo=dt.UTC)
+FROZEN_TODAY = FROZEN_NOW.date()
+
+# The modules whose clock reads judge recorded timestamps against "now": the Fresh badge and
+# `data_freshness` (trust, console) and member health (health). The planner's relative windows
+# are not frozen: the demo data is generated around the real today.
+CLOCK_MODULES = ("cosmos_semantic.trust", "cosmos_semantic.console", "cosmos_semantic.health")
+
+
+class _RealType(type):
+    """`isinstance` and `issubclass` against a frozen class answer as for the real one."""
+
+    def __instancecheck__(cls, obj):
+        return isinstance(obj, cls._real)
+
+    def __subclasscheck__(cls, sub):
+        return issubclass(sub, cls._real)
+
+
+class _FrozenDate(dt.date, metaclass=_RealType):
+    _real = dt.date
+
+    def __new__(cls, *args, **kwargs):
+        return dt.date(*args, **kwargs)
+
+    @classmethod
+    def today(cls):
+        return FROZEN_TODAY
+
+
+class _FrozenDateTime(dt.datetime, metaclass=_RealType):
+    _real = dt.datetime
+
+    def __new__(cls, *args, **kwargs):
+        return dt.datetime(*args, **kwargs)
+
+    @classmethod
+    def now(cls, tz=None):
+        # Without a zone, the machine's local time is taken to be UTC.
+        return FROZEN_NOW.replace(tzinfo=None) if tz is None else FROZEN_NOW.astimezone(tz)
+
+    @classmethod
+    def today(cls):
+        return cls.now()
+
+    @classmethod
+    def utcnow(cls):
+        return FROZEN_NOW.replace(tzinfo=None)
+
+
+def _frozen_datetime_module() -> types.ModuleType:
+    """A stand-in for the `datetime` module: the same names, with a stopped clock. Constructors
+    and parsers return the real `date` and `datetime` types."""
+    module = types.ModuleType("datetime")
+    module.__dict__.update({k: v for k, v in vars(dt).items() if not k.startswith("__")})
+    module.date = _FrozenDate
+    module.datetime = _FrozenDateTime
+    return module
+
+
+@pytest.fixture
+def frozen_today(monkeypatch) -> dt.date:
+    """Freezes "today" at FROZEN_TODAY (and "now" at FROZEN_NOW) for the code that judges
+    recorded timestamps, and returns it. Use it in every test that compares a fixed timestamp
+    with the clock, e.g. with `pytestmark = pytest.mark.usefixtures("frozen_today")`."""
+    frozen = _frozen_datetime_module()
+    for name in CLOCK_MODULES:
+        monkeypatch.setattr(importlib.import_module(name), "dt", frozen)
+    return FROZEN_TODAY
 
 
 @pytest.fixture(scope="session")

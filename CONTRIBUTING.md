@@ -52,6 +52,7 @@ Trino (and Starburst) is optional and in preview (DEC-43). Start the local serve
 ## What every change needs
 
 - **Same number everywhere.** Any change to the planner, connectors or SQL generation must keep the reference queries (`reference/`), the divergence zoo and the randomized cross-database test passing on DuckDB, Postgres, SQL Server, MySQL, MariaDB and Oracle. A new feature that computes numbers needs a reference case with hand-written SQL.
+- **Tests that outlive today.** A test that writes a fixed timestamp (a check run's `at`, say) and also reads "today" (`local_today`, `date.today()`, `datetime.now()`) requests the `frozen_today` fixture from `tests/conftest.py`, which stops the clock the freshness, trust and health judgments read at 2026-12-24 12:00 UTC (DEC-189). `tests/test_frozen_today_guard.py` fails a test that mixes the two without it. Otherwise, write dates relative to the clock.
 - **Formatting and lint:** `uv run ruff format src tests` and `uv run ruff check src tests`.
 - **Schema:** after changing `src/cosmos_semantic/spec.py`, regenerate `schema/cosmos-semantic.v1.schema.json` with `uv run cosmos schema -o schema/cosmos-semantic.v1.schema.json`.
 - **English** in code, comments, messages, tests and docs. Portuguese stays only where it is data (sample values, `pt` glossary labels).
