@@ -98,6 +98,9 @@ def test_comments_and_divisions_by_100_are_not_flagged(expr):
         "{points} / 100 * 100",
         "100 * {discounts} / 100.0",
         "{a} / {b} * 100 /* percent points */",
+        # A backslash-escaped quote leaves an unclosed quote, which hides nothing.
+        "E'it\\'s' || x, {discounts} * 100 / {revenue}",
+        "'unterminated , {discounts} * 100",
     ],
 )
 def test_real_multiplications_still_warn_around_comments_and_strings(expr):

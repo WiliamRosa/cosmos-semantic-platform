@@ -23,10 +23,11 @@ _HUNDRED_TIMES = re.compile(r"(?<![\w.])100(?:\.0*)?\s*\*")
 _TIMES_HUNDRED = re.compile(r"\*\s*100(?:\.0*)?(?![\w.])")
 # String literals, quoted identifiers and comments (DEC-184), matched left to right in one
 # pass, so a `--` inside a string does not start a comment and a `'` inside a comment does
-# not start a string. Strings and identifiers become empty, comments a space.
+# not start a string. Strings and identifiers become empty, comments a space. An unclosed
+# quote (as left by a backslash escape such as `'it\'s'`) stays code, so it hides nothing.
 _LEXEMES = re.compile(
-    r"(?P<string>'(?:[^']|'')*'?)"
-    r'|(?P<ident>"(?:[^"]|"")*"?)'
+    r"(?P<string>'(?:[^']|'')*')"
+    r'|(?P<ident>"(?:[^"]|"")*")'
     r"|(?P<comment>--[^\n]*|/\*.*?(?:\*/|\Z))",
     re.DOTALL,
 )
