@@ -7,6 +7,14 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Changed
+
+- Tests prove that the evidence signature covers `check_freshness` (DEC-185, following
+  DEC-178 and DEC-101): in `tests/test_evidence_check_freshness.py`, changing its `status`,
+  `reason`, `checked_at` or a model's status, reason, `data_through` or `age_days`, rewriting a
+  stale answer as fresh, removing the block, or adding one to an answer signed without it makes
+  `cosmos verify` report the signature invalid. Tests only; no SQL or number changes.
+
 ## [0.9.0] - 2026-12-29
 
 This release lets agents and console users tell whether the data behind an answer is current, lets metrics declare how they are displayed (currency, percent, number) and carries that through imports and exports, adds a per-caller query rate limit, and starts a working console with `cosmos serve --demo`. One change can affect existing setups: an anonymous server bound to `127.0.0.1` or `localhost` now answers only requests whose `Host` header is one of those two.
