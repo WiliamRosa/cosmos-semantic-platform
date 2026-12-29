@@ -15,6 +15,11 @@ format or the API; such changes are listed under **Changed**.
   health judgments read at 2026-12-24 12:00 UTC, and `tests/test_frozen_today_guard.py` fails
   a test that uses a fixed timestamp and reads the clock without it. Tests only; no SQL or
   number changes. See `CONTRIBUTING.md`.
+- Tests prove that the evidence signature covers `check_freshness` (DEC-185, following
+  DEC-178 and DEC-101): in `tests/test_evidence_check_freshness.py`, changing its `status`,
+  `reason`, `checked_at` or a model's status, reason, `data_through` or `age_days`, rewriting a
+  stale answer as fresh, removing the block, or adding one to an answer signed without it makes
+  `cosmos verify` report the signature invalid. Tests only; no SQL or number changes.
 
 ## [0.9.0] - 2026-12-29
 
