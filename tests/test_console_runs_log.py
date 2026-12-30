@@ -101,6 +101,7 @@ def test_reconciliation_detail(broken, tmp_path, caplog):
     body = _get(broken, "/v1/console/reconciliations/R1", tmp_path, caplog)
     assert body["runs_log_unreadable"] is True
     assert body["latest"] is None
+    assert body["report"] is None
 
 
 def test_readiness(broken, tmp_path, caplog):

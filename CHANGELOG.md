@@ -20,6 +20,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- A reconciliation case's detail panel no longer shows the rows of a kept report when the
+  check runs log cannot be read (DEC-190, following DEC-183). Without the log the console
+  cannot tell whether a newer run superseded the report, so `GET
+  /v1/console/reconciliations/{case}` answers `report: null` with
+  `report_withheld: runs_log_unreadable` (and `runs_log_unreadable: true`), and the panel says
+  the log cannot be read. The report is kept, not discarded: once the log is readable it is
+  shown again, subject to the usual checks. A readable log behaves as before. No SQL or number
+  changes. See `docs/console.md`.
 - The percent-format check of `cosmos validate` (DEC-172) warns less on correct models
   (DEC-184). It ignores text in SQL comments (`-- ...` to the end of the line and
   `/* ... */`, where a `--` or `/*` inside a string literal starts no comment), and a 100

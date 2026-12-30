@@ -155,7 +155,32 @@ def test_a_newer_run_supersedes_the_stored_report(setup, graph, duckdb_connector
     append_run(service.health.runs_path, full)
     body = _detail(client, "R1", ADMIN)
     assert body["latest"]["run_id"] == full["run_id"] and body["latest"]["partial"] is False
+    # A readable log still computes `superseded` (DEC-190 changes only an unreadable one).
+    assert body["runs_log_unreadable"] is False
     assert body["report"] is None and body["report_withheld"] == "superseded"
+
+
+def test_an_unreadable_runs_log_withholds_the_report(setup, caplog):
+    """DEC-190: without the runs log the stored report cannot be checked for ``superseded``,
+    so it is withheld rather than shown when it may be out of date."""
+    client, service = setup
+    client.post("/v1/reconcile/R1", headers=ANALYST)
+    assert _detail(client, "R1", ADMIN)["report"] is not None
+    with service.health.runs_path.open("a", encoding="utf-8") as fh:
+        fh.write('{"event": "check", "secret": "SECRET-MARKER"\n')
+    for headers in (ANALYST, ADMIN):
+        body = _detail(client, "R1", headers)
+        assert body["runs_log_unreadable"] is True
+        assert body["latest"] is None
+        assert body["report"] is None and body["report_withheld"] == "runs_log_unreadable"
+        assert "SECRET-MARKER" not in json.dumps(body)
+    assert "SECRET-MARKER" not in caplog.text
+    # The report is withheld, not discarded: a readable log shows it again.
+    lines = service.health.runs_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    service.health.runs_path.write_text("".join(lines[:-1]), encoding="utf-8")
+    body = _detail(client, "R1", ADMIN)
+    assert body["runs_log_unreadable"] is False
+    assert body["report"] is not None and body["report_withheld"] is None
 
 
 def test_a_changed_case_withholds_the_report(setup):

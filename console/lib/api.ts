@@ -369,7 +369,15 @@ export interface ReconciliationDetail {
     diff_truncated: boolean;
     tolerated: DiffRow[];
   } | null;
-  report_withheld: "not_kept" | "superseded" | "case_changed" | "personal_data" | "row_filters" | "policy" | null;
+  report_withheld:
+    | "not_kept"
+    | "superseded"
+    | "case_changed"
+    | "runs_log_unreadable"
+    | "personal_data"
+    | "row_filters"
+    | "policy"
+    | null;
   max_rows: number;
   /** Admins: the console offers "Run now". */
   can_run: boolean;
