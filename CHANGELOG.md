@@ -39,6 +39,14 @@ format or the API; such changes are listed under **Changed**.
   stale answer as fresh, removing the block, or adding one to an answer signed without it makes
   `cosmos verify` report the signature invalid. Tests only; no SQL or number changes.
 
+### Fixed
+
+- The console's Overview page says when the check runs log cannot be read (DEC-191,
+  following DEC-183). Its Last check card used to say that no check had run yet; when
+  `GET /v1/console/overview` answers `runs_log_unreadable: true`, it now says the log cannot
+  be opened or has a malformed line, and how to fix it, in English and Portuguese. Console
+  only; the API, the SQL and the numbers do not change. See `docs/console.md`.
+
 ## [0.9.0] - 2026-12-29
 
 This release lets agents and console users tell whether the data behind an answer is current, lets metrics declare how they are displayed (currency, percent, number) and carries that through imports and exports, adds a per-caller query rate limit, and starts a working console with `cosmos serve --demo`. One change can affect existing setups: an anonymous server bound to `127.0.0.1` or `localhost` now answers only requests whose `Host` header is one of those two.
