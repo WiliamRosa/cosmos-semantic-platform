@@ -139,7 +139,13 @@ function OverviewBody({ o }: { o: Overview }) {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card title={t("overview.lastCheck")} className="lg:col-span-1">
-          {o.latest_check ? (
+          {o.runs_log_unreadable ? (
+            // An unreadable runs log (DEC-191, following DEC-183): say why no check is
+            // shown rather than presenting an older run as the latest or claiming none ran.
+            <Empty>
+              <Rich text={t("overview.runsLogUnreadable")} />
+            </Empty>
+          ) : o.latest_check ? (
             <div className="space-y-3">
               <div
                 className={`rounded-lg p-3 text-sm font-medium ${
