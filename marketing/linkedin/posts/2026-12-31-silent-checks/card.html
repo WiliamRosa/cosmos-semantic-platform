@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Cosmos Semantic · quiet is not healthy</title>
+<style>
+:root{--bg:#0b1220;--bg2:#0f1a2e;--ink:#f8fafc;--muted:#94a3b8;--sky:#38bdf8;--amber:#fbbf24}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#222;font-family:Inter,system-ui,sans-serif;color:var(--ink)}
+#card{width:1080px;height:1350px;position:relative;overflow:hidden;padding:96px 88px;display:flex;flex-direction:column;
+ background:radial-gradient(900px 600px at 110% -10%,rgba(56,189,248,.18),transparent 60%),linear-gradient(180deg,var(--bg),var(--bg2))}
+.kicker{font-size:22px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--sky)}
+h1{margin-top:20px;font-size:72px;line-height:1.05;font-weight:800;letter-spacing:-.03em}
+h1 b{color:var(--sky)}
+.col{margin-top:56px;display:flex;flex-direction:column;gap:28px}
+.box{border-radius:20px;padding:34px 38px}
+.before{border:1px solid rgba(148,163,184,.35);background:rgba(148,163,184,.07)}
+.after{border:1px solid rgba(56,189,248,.4);background:rgba(56,189,248,.08)}
+.tag{font-size:20px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.after .tag{color:var(--sky)}
+.box h3{margin-top:10px;font-size:40px;font-weight:800}
+.box p{margin-top:10px;font-size:26px;line-height:1.4;color:#cbd5e1}
+code{font:500 24px "JetBrains Mono",monospace;color:var(--amber)}
+.footer{position:absolute;left:88px;right:88px;bottom:56px;display:flex;justify-content:space-between;font-size:22px;color:var(--muted)}
+</style></head><body>
+<div id="card">
+<div class="kicker">Problem → solution</div>
+<h1>A quiet check log is <b>not a healthy one.</b></h1>
+<div class="col">
+<div class="box before"><div class="tag">Before</div><h3>"No check has run yet."</h3><p>The log could not be read, but the page blamed a check that never ran.</p></div>
+<div class="box after"><div class="tag">Now</div><h3>"The log cannot be read."</h3><p>The console says so and how to fix it. Freshness shows unknown, reason <code>runs_log_unreadable</code>, never a made-up green.</p></div>
+</div>
+<div class="footer"><span>An unknown is not a pass</span><span>wiliamrosa.github.io/cosmos-semantic-platform</span></div>
+</div></body></html>
