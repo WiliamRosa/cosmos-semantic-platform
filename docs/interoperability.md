@@ -105,9 +105,9 @@ Reported as warnings, never dropped silently: other iterators (`COUNTX`, `PRODUC
 | `0`, `#,0`, `#,##0` | `{type: integer}` |
 | `0.0`, `#,0.00` | `{type: number, decimals: N}` |
 | `0%`, `0.0%`, `#,0.00%` | `{type: percent, decimals: N}` (Power BI's percent multiplies by 100, as Cosmos's fraction expects) |
-| `"$"#,0.00`, `\$#,0.00`, `R$ #,0.00`, `€#,0.00`, `#,0.00 £`, `[$R$-416] #,##0.00`, `[$USD] #,0.00` | `{type: currency, currency: ..., decimals: N}` |
+| `"$"#,0.00`, `\$#,0.00`, `R$ #,0.00`, `€#,0.00`, `#,0.00 £`, `[$R$-416] #,##0.00`, `[$$-1009] #,0.00`, `[$USD] #,0.00` | `{type: currency, currency: ..., decimals: N}` |
 
-Currency symbols are read as an ISO 4217 code only where they name one currency: `R$` is `BRL`, `€` `EUR`, `£` `GBP` and `$` `USD`; a three-letter ISO 4217 code is read as itself. Any other `formatString` (dates, `General`, `0.##`, scientific notation, `¥` and other symbols shared by several currencies) is reported as a warning and no `format` is set. A Power BI measure imported as a Cosmos measure (a `SUM`, `COUNTROWS` and the like) keeps no format, since Cosmos measures take none; a warning says so, and a metric over it can declare `format`. Metadata only: the numbers and the SQL do not change.
+Currency symbols are read as an ISO 4217 code only where they name one currency: `R$` is `BRL`, `€` `EUR`, `£` `GBP` and `$` `USD`; a three-letter ISO 4217 code is read as itself. In a Power BI locale tag whose symbol is `$`, the locale id after `-` names the dollar (DEC-187): `[$$-409]` is `USD`, `[$$-1009]` and `[$$-C0C]` `CAD`, `[$$-C09]` `AUD`, `[$$-1409]` `NZD`, `[$$-1004]` `SGD`, `[$$-3C09]` and `[$$-C04]` `HKD`, `[$$-404]` `TWD`, `[$$-80A]` `MXN`, `[$$-2C0A]` `ARS`, `[$$-340A]` `CLP`, `[$$-240A]` `COP` and `[$$-416]` `BRL` (the id is hex, in any case); any other locale id, and a `$` outside a tag, stays `USD`. Any other `formatString` (dates, `General`, `0.##`, scientific notation, `¥` and other symbols shared by several currencies) is reported as a warning and no `format` is set. A Power BI measure imported as a Cosmos measure (a `SUM`, `COUNTROWS` and the like) keeps no format, since Cosmos measures take none; a warning says so, and a metric over it can declare `format`. Metadata only: the numbers and the SQL do not change.
 
 ### Row-level security
 

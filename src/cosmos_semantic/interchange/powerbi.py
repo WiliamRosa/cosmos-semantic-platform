@@ -89,11 +89,29 @@ _READ_PERMISSIONS = (None, "read", "readRefresh")
 # Display formats (DEC-179): currency symbols read as an ISO 4217 code only where the symbol
 # names one currency; the longest symbol is tried first, so `R$` is not read as `$`.
 _CURRENCY_SYMBOLS = {"R$": "BRL", "€": "EUR", "£": "GBP", "$": "USD"}
+# DEC-187: the locale id (LCID, hex) of a `[$$-1009]` tag names which dollar `$` is. An LCID
+# not listed here (en-029, the Caribbean, among them) leaves `$` as USD.
+_DOLLAR_LCIDS = {
+    0x0409: "USD",  # en-US
+    0x1009: "CAD",  # en-CA
+    0x0C0C: "CAD",  # fr-CA
+    0x0C09: "AUD",  # en-AU
+    0x1409: "NZD",  # en-NZ
+    0x1004: "SGD",  # zh-SG
+    0x3C09: "HKD",  # en-HK
+    0x0C04: "HKD",  # zh-HK
+    0x0404: "TWD",  # zh-TW
+    0x080A: "MXN",  # es-MX
+    0x2C0A: "ARS",  # es-AR
+    0x340A: "CLP",  # es-CL
+    0x240A: "COP",  # es-CO
+    0x0416: "BRL",  # pt-BR
+}
 # `0`, `#,0`, `#,##0`, with optional fixed decimals (`.00`).
 _FORMAT_NUMBER = re.compile(r"^(?:#{0,3},)?#{0,3}0(?:\.(0+))?$")
 # One piece of a format section: a quoted literal, an escaped character, a Power BI locale
-# tag such as `[$R$-416]`, or anything else.
-_FORMAT_PIECE = re.compile(r'"([^"]*)"|\\(.)|\[\$([^\]-]*)(?:-[0-9A-Fa-f]+)?\]|(.)')
+# tag such as `[$R$-416]` (its symbol and its hex locale id), or anything else.
+_FORMAT_PIECE = re.compile(r'"([^"]*)"|\\(.)|\[\$([^\]-]*)(?:-([0-9A-Fa-f]+))?\]|(.)')
 
 
 def ident(name: str) -> str:
@@ -1301,16 +1319,20 @@ def _powerbi_format(text: str) -> dict[str, Any] | None:
     """A measure's ``formatString`` as a metric ``format`` (DEC-162, DEC-179), or None when
     it is not one of the forms read: ``0``, ``#,0`` (integer), ``#,0.00`` (number),
     ``0.0%`` (percent) and a currency symbol or locale tag before or after a number
-    (``"$"#,0.00``, ``\\$#,0.00``, ``R$ #,0.00``, ``#,0.00 €``, ``[$€-2] #,0.00``). Only the
-    first section (positive values) is read."""
+    (``"$"#,0.00``, ``\\$#,0.00``, ``R$ #,0.00``, ``#,0.00 €``, ``[$€-2] #,0.00``). In a
+    locale tag whose symbol is ``$``, the locale id names the dollar (DEC-187): ``[$$-1009]``
+    is CAD, ``[$$-C09]`` AUD; an unlisted locale id leaves USD. Only the first section
+    (positive values) is read."""
     plain: list[str] = []
     percents = 0
-    for quoted, escaped, locale, char in _FORMAT_PIECE.findall(text):
+    for quoted, escaped, locale, lcid, char in _FORMAT_PIECE.findall(text):
         if char == ";":
             break
         if char == "%":
             percents += 1
             continue
+        if locale == "$" and lcid:
+            locale = _DOLLAR_LCIDS.get(int(lcid, 16), locale)
         plain.append(quoted or escaped or locale or char)
     body = "".join(plain).strip()
     currency = None

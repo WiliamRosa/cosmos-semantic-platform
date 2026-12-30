@@ -255,6 +255,14 @@ def test_distinctcount_counts_blank_and_distinctcountnoblank_matches(tmp_path):
     assert "DCNB" not in joined
 
 
+def test_dollar_locale_ids_name_known_currencies():
+    """DEC-187: every currency a dollar locale id maps to is an ISO 4217 code Cosmos knows."""
+    from cosmos_semantic.interchange.powerbi import _DOLLAR_LCIDS
+    from cosmos_semantic.spec import CURRENCY_CODES
+
+    assert set(_DOLLAR_LCIDS.values()) <= CURRENCY_CODES
+
+
 @pytest.mark.parametrize(
     ("format_string", "expected"),
     [
@@ -267,6 +275,20 @@ def test_distinctcount_counts_blank_and_distinctcountnoblank_matches(tmp_path):
         ("€#,0.00", {"type": "currency", "currency": "EUR", "decimals": 2}),
         ("#,0 £", {"type": "currency", "currency": "GBP", "decimals": 0}),
         ("[$R$-416] #,##0.00", {"type": "currency", "currency": "BRL", "decimals": 2}),
+        # DEC-187: the locale id of a `$` tag names the dollar; an unknown one stays USD.
+        ("[$$-1009] #,0.00", {"type": "currency", "currency": "CAD", "decimals": 2}),
+        ("[$$-C09]#,0.00", {"type": "currency", "currency": "AUD", "decimals": 2}),
+        ("[$$-409]#,0", {"type": "currency", "currency": "USD", "decimals": 0}),
+        ("[$$-c0c] #,0.00", {"type": "currency", "currency": "CAD", "decimals": 2}),
+        ("#,0.00 [$$-1409]", {"type": "currency", "currency": "NZD", "decimals": 2}),
+        ("[$$-FFFF] #,0.00", {"type": "currency", "currency": "USD", "decimals": 2}),
+        ("[$$-2409] #,0.00", {"type": "currency", "currency": "USD", "decimals": 2}),
+        ("[$R$-416]#,0.00", {"type": "currency", "currency": "BRL", "decimals": 2}),
+        ("[$€-2] #,0.00", {"type": "currency", "currency": "EUR", "decimals": 2}),
+        ("[$USD-409] #,0.00", {"type": "currency", "currency": "USD", "decimals": 2}),
+        ("[$CAD] #,0.00", {"type": "currency", "currency": "CAD", "decimals": 2}),
+        # Only the tag's own locale id is read: a `$` outside a tag stays USD.
+        ('"$"#,0.00 [$-1009]', {"type": "currency", "currency": "USD", "decimals": 2}),
         ("0", {"type": "integer"}),
         ("#,0", {"type": "integer"}),
         ("#,0.00", {"type": "number", "decimals": 2}),

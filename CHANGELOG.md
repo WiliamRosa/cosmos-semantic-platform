@@ -7,6 +7,17 @@ format or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+### Added
+
+- `cosmos import powerbi` reads the locale id of a `[$$-1009]`-style tag in a measure's
+  `formatString` (DEC-187), so Canadian, Australian, New Zealand, Singapore, Hong Kong,
+  Taiwan, Mexican, Argentine, Chilean, Colombian and Brazilian dollar formats import as
+  `CAD`, `AUD`, `NZD`, `SGD`, `HKD`, `TWD`, `MXN`, `ARS`, `CLP`, `COP` and `BRL` instead of
+  `USD`. The locale id is hex in any case (`[$$-C09]`, `[$$-c0c]`); an unlisted one, and a
+  `$` outside a tag, stay `USD`, and `[$€-2]`, `[$R$-416]` and `[$CAD]` read as before.
+  Display label only; the numbers and the SQL do not change. See "Display formats" in
+  `docs/interoperability.md#importing-power-bi`.
+
 ### Changed
 
 - The percent-format check of `cosmos validate` (DEC-172) warns less on correct models
