@@ -34,6 +34,14 @@ This release lets agents and console users tell whether the data behind an answe
 
 ### Added
 
+- **Periods with no facts by one more dimension (DEC-120):** a `fill_periods` request may take
+  one other, non-time dimension next to the time dimension ("each region, every month"). Every
+  period between the bounds is returned for each value of that dimension in the answer (NULL
+  included, as a group of its own), with counts 0 and the other inputs NULL in the empty cells.
+  The evidence's `filled_periods` records the dimension as `by`, with a caveat. More than one
+  other dimension, cumulative metrics, offsets and hour, quarter or year grain stay refused. The
+  SQL of every request without the other dimension is unchanged on every dialect. Reference
+  cases A96 and A97.
 - The console's Query explorer shows a **Fresh** pill next to an answer that reads a model
   declaring `freshness` (DEC-181): the latest check's status for those models (yes, no,
   needs attention or unknown) from the evidence's `check_freshness` (DEC-178), so people get
