@@ -79,6 +79,8 @@ const en = {
   "overview.lastCheck": "Last check",
   "overview.noCheck":
     "No check has run yet. Schedule `cosmos check` (CI or cron) to record rule tests and reconciliations.",
+  "overview.runsLogUnreadable":
+    "The check runs log cannot be read (it cannot be opened or has a malformed line), so no check is shown. Make sure the file `COSMOS_RUNS_LOG` points to can be read and fix or remove any malformed line, then run `cosmos check --log` again.",
   "overview.checkOk": "Everything verified passed",
   "overview.checkFail": "Something verified failed",
   "overview.usage": "Questions answered",
@@ -855,6 +857,8 @@ const pt: Record<Key, string> = {
   "overview.lastCheck": "Última verificação",
   "overview.noCheck":
     "Nenhuma verificação rodou ainda. Agende o `cosmos check` (CI ou cron) para registrar testes de regra e reconciliações.",
+  "overview.runsLogUnreadable":
+    "O log de execuções de checagem não pode ser lido (não abre ou tem uma linha malformada), então nenhuma verificação é mostrada. Verifique se o arquivo indicado por `COSMOS_RUNS_LOG` pode ser lido, corrija ou remova as linhas malformadas e rode `cosmos check --log` de novo.",
   "overview.checkOk": "Tudo o que foi verificado passou",
   "overview.checkFail": "Algo verificado falhou",
   "overview.usage": "Perguntas respondidas",
