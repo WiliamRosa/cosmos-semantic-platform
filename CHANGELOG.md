@@ -28,6 +28,22 @@ format or the API; such changes are listed under **Changed**.
   (a failed Databricks login used to show 81 failures and 161 errors). The session still
   fails. With `COSMOS_LIVE_SUMMARY` set, the reasons of the stopped backends come first in the
   summary. Tests only; no SQL or number changes. See `CONTRIBUTING.md`.
+- `cosmos verify` rejects evidence JSON in which any object, at any depth, repeats a key
+  (DEC-193): it exits `1` with `evidence JSON has a duplicate key: "<key>"` before checking
+  the signature. Parsers disagree on which of two repeated keys wins, so a signed answer could
+  otherwise read one way to the verifier and another way to a different parser. This applies
+  to a JSON answer, an envelope and the `--evidence` file of a CSV; the new
+  `evidence.loads_evidence` does the parsing. Files the server, MCP and console write never
+  repeat a key, so they verify as before. See `docs/architecture.md#signed-evidence`.
+- The **Fresh** pill on the console's Query explorer can be read by keyboard and screen reader
+  (DEC-192): it takes focus with Tab, its reasons show in a tooltip on focus as well as on
+  hover, Escape dismisses the tooltip without moving focus, the tooltip is linked with
+  `aria-describedby`, so a screen reader reads it, and a new answer's status is announced
+  politely. Each line gives that model's own status. A model whose measured day is withheld
+  because its row filters need a user attribute gives its own status, and when its check
+  failed (it recorded a day after today) its own reason, instead of the same text for every
+  such model. Console only: the API, the SQL and the numbers do not change. See
+  `docs/console.md#query-explorer`.
 - A reconciliation case's detail panel no longer shows the rows of a kept report when the
   check runs log cannot be read (DEC-190, following DEC-183). Without the log the console
   cannot tell whether a newer run superseded the report, so `GET
