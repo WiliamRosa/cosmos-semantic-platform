@@ -1008,6 +1008,31 @@ class SignatureError(Exception):
     signature in the envelope. Never carries key material."""
 
 
+class DuplicateKeyError(ValueError):
+    """Evidence JSON with an object that repeats a key (DEC-193): parsers disagree on which
+    value wins, so a signed answer could read one way here and another way elsewhere."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"evidence JSON has a duplicate key: {json.dumps(key)}")
+        self.key = key
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise DuplicateKeyError(key)
+        obj[key] = value
+    return obj
+
+
+def loads_evidence(text: str) -> Any:
+    """Evidence JSON text (an answer or an envelope) as Python values, for verification.
+    DuplicateKeyError when any object, at any depth, repeats a key; ValueError when the text
+    is not JSON."""
+    return json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+
+
 def json_ready(value: Any) -> Any:
     """``value`` as plain JSON types, as the API and MCP send it: dates as ISO text, decimals as
     floats, non-finite floats as null, bytes as hex, anything else as text."""
@@ -1150,7 +1175,10 @@ def load_public_key(pem: bytes) -> Any:
 
 def signature_valid(envelope: dict[str, Any], public_key: Any) -> bool:
     """Whether the envelope's `signature` was made with the private key of ``public_key`` over
-    its canonical JSON. SignatureError when the envelope carries no Ed25519 signature."""
+    its canonical JSON. SignatureError when the envelope carries no Ed25519 signature.
+
+    Parse the envelope from text with `loads_evidence`, which rejects duplicate keys
+    (DEC-193): a dict cannot show which of two repeated keys the JSON text held."""
     import base64
     import binascii
 

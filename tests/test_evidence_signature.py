@@ -26,8 +26,10 @@ from cosmos_semantic.connectors import ConnectionsFile, DataSourceConfig  # noqa
 from cosmos_semantic.engine import Engine  # noqa: E402
 from cosmos_semantic.errors import ModelError  # noqa: E402
 from cosmos_semantic.evidence import (  # noqa: E402
+    DuplicateKeyError,
     EvidenceSigner,
     canonical_json,
+    loads_evidence,
     public_key_id,
 )
 from cosmos_semantic.planner import Principal, QueryRequest  # noqa: E402
@@ -233,6 +235,74 @@ def test_unreadable_inputs_exit_2(signed, tmp_path):
     out = runner.invoke(app, ["verify", str(tmp_path / "junk.json"), "--public-key", str(public)])
     assert out.exit_code == 2
     assert _verify(tmp_path, [1, 2], public).exit_code == 2
+
+
+def _with_duplicate(text: str, member: str, value: str) -> str:
+    """``text`` with ``"member": value`` added again right after the first ``"member":`` pair's
+    opening, so the object holds the key twice. The first occurrence keeps its value."""
+    needle = f'"{member}": '
+    at = text.index(needle)
+    return text[:at] + f"{needle}{value}, " + text[at:]
+
+
+@pytest.mark.parametrize(
+    ("member", "value"),
+    [
+        ("evidence", '{"result": {}}'),  # top level of the answer
+        ("as_of", '"2001-01-01"'),  # inside the signed envelope
+        ("hash", '"' + "0" * 64 + '"'),  # nested: in `sql` or `result`
+    ],
+)
+def test_duplicate_keys_are_rejected(signed, tmp_path, member, value):
+    """DEC-193: a parser that keeps the first value would read another answer than one that
+    keeps the last, so a repeated key fails before the signature is checked."""
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    text = json.dumps(answer, ensure_ascii=False, indent=2)
+    path = tmp_path / "answer.json"
+    path.write_text(_with_duplicate(text, member, value), encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    assert out.exit_code == 1, out.output
+    assert f'evidence JSON has a duplicate key: "{member}"' in out.output
+    assert "signature valid" not in out.output
+
+    path.write_text(text, encoding="utf-8")  # the same answer without the repeat verifies
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    assert out.exit_code == 0, out.output
+
+
+def test_duplicate_keys_in_the_csv_evidence_are_rejected(signed, tmp_path):
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    evidence = tmp_path / "answer-evidence.json"
+    text = json.dumps(answer["evidence"], indent=2)
+    evidence.write_text(_with_duplicate(text, "query_id", '"other"'), encoding="utf-8")
+    csv = tmp_path / "answer.csv"
+    csv.write_text("x\n1\n", encoding="utf-8")
+    out = runner.invoke(
+        app,
+        ["verify", str(csv), "--evidence", str(evidence), "--public-key", str(public)],
+    )
+    assert out.exit_code == 1, out.output
+    assert 'evidence JSON has a duplicate key: "query_id"' in out.output
+
+
+def test_loads_evidence_rejects_duplicates_at_any_depth():
+    assert loads_evidence('{"a": [{"b": 1, "c": 2}], "d": {"e": null}}') == {
+        "a": [{"b": 1, "c": 2}],
+        "d": {"e": None},
+    }
+    for text, key in [
+        ('{"a": 1, "a": 1}', "a"),
+        ('{"a": {"b": 1, "b": 2}}', "b"),
+        ('{"rows": [{"x": 1}, {"y": 2, "y": 3}]}', "y"),
+    ]:
+        with pytest.raises(DuplicateKeyError) as caught:
+            loads_evidence(text)
+        assert caught.value.key == key
+        assert f'duplicate key: "{key}"' in str(caught.value)
+    with pytest.raises(ValueError):
+        loads_evidence("{")
 
 
 def test_evidence_download_verifies_without_rows(signed, tmp_path):

@@ -20,6 +20,13 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- `cosmos verify` rejects evidence JSON in which any object, at any depth, repeats a key
+  (DEC-193): it exits `1` with `evidence JSON has a duplicate key: "<key>"` before checking
+  the signature. Parsers disagree on which of two repeated keys wins, so a signed answer could
+  otherwise read one way to the verifier and another way to a different parser. This applies
+  to a JSON answer, an envelope and the `--evidence` file of a CSV; the new
+  `evidence.loads_evidence` does the parsing. Files the server, MCP and console write never
+  repeat a key, so they verify as before. See `docs/architecture.md#signed-evidence`.
 - The **Fresh** pill on the console's Query explorer can be read by keyboard and screen reader
   (DEC-192): it takes focus with Tab, its reasons show in a tooltip on focus as well as on
   hover, Escape dismisses the tooltip without moving focus, the tooltip is linked with
