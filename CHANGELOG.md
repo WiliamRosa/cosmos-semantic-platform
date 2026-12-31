@@ -20,6 +20,14 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- A live backend that cannot log in now stops with one error (DEC-199). When a connector
+  fixture (Databricks, BigQuery, Snowflake, and the containerized databases) cannot be set up,
+  the first test that needs it errors with one redacted line such as
+  `databricks: authentication failed: <reason>` (or `setup failed: <reason>`), and the other
+  tests of that backend are skipped with the same reason instead of each repeating the error
+  (a failed Databricks login used to show 81 failures and 161 errors). The session still
+  fails. With `COSMOS_LIVE_SUMMARY` set, the reasons of the stopped backends come first in the
+  summary. Tests only; no SQL or number changes. See `CONTRIBUTING.md`.
 - A reconciliation case's detail panel no longer shows the rows of a kept report when the
   check runs log cannot be read (DEC-190, following DEC-183). Without the log the console
   cannot tell whether a newer run superseded the report, so `GET

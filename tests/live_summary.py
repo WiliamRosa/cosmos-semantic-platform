@@ -9,6 +9,12 @@ error. Secrets are removed from every line before it is written: the values of c
 environment variables, tokens, keys, passwords and the user information in URIs.
 
 Without the variable nothing is collected and nothing is written.
+
+A live backend whose connector cannot be set up (DEC-199), most often because authentication
+fails, is stopped once: the first test that needs it errors with one line such as
+``databricks: authentication failed: <reason>``, and every later test of that backend is skipped
+with the same reason instead of repeating the error. The session still fails. With the summary
+on, the reasons of the stopped backends come first.
 """
 
 from __future__ import annotations
@@ -19,6 +25,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+
+import pytest
 
 ENV_VAR = "COSMOS_LIVE_SUMMARY"
 LIMIT = 10
@@ -67,7 +75,7 @@ _PATTERNS = (
             r"((?:token|secret|password|passwd|pwd|passphrase|api[_\-]?key|"
             r"private[_\-]?key|credentials?|auth|sig|signature)[\w\-]{0,64}[\"']?\s*"
             r"(?:=|:(?!:))\s*)"
-            r"(\"[^\"]*\"|'[^']*'|[^\s\"',;&)}\]]+)",
+            r"(?!\[REDACTED\])(\"[^\"]*\"|'[^']*'|[^\s\"',;&)}\]]+)",
             re.I,
         ),
         r"\1" + _R,
@@ -131,6 +139,40 @@ def first_line(text: str) -> str:
     return ""
 
 
+# Messages of the drivers (Databricks SQL and SDK, google-auth, Snowflake, ODBC, DB-API) when the
+# credentials are missing, wrong or expired.
+_AUTH_ERROR = re.compile(
+    r"\b40[13]\b|unauthori[sz]ed|unauthenticated|authenticat|credential|forbidden|"
+    r"permission[_ ]denied|access[_ ]denied|invalid[_ ]grant|invalid[_ ]token|token.{0,20}expired|"
+    r"expired.{0,20}token|login failed|invalid (?:access token|username or password)|"
+    r"refresherror|not authorized",
+    re.I,
+)
+
+
+class LiveBackendStopped(pytest.fail.Exception):
+    """A live backend that could not be set up (DEC-199). Raised once, by the connector fixture;
+    the session-scoped fixture then hands the same exception to every later test of the backend,
+    and ``tests/conftest.py`` turns those repeats into skips."""
+
+    def __init__(self, backend: str, reason: str) -> None:
+        self.backend = backend
+        self.reason = reason
+        super().__init__(f"{backend}: {reason}", pytrace=False)
+
+
+def stop_reason(exc: BaseException, environ: dict[str, str] | None = None) -> str:
+    """The redacted one-line reason a backend could not be set up: ``authentication failed: ...``
+    when the error reads as a credential problem, ``setup failed: ...`` otherwise."""
+    texts = [f"{type(exc).__name__}: {exc}"]
+    cause = exc.__cause__ or exc.__context__
+    if cause is not None:
+        texts.append(f"{type(cause).__name__}: {cause}")
+    kind = "authentication failed" if any(_AUTH_ERROR.search(t) for t in texts) else "setup failed"
+    detail = first_line(redact(texts[0], environ)) or type(exc).__name__
+    return f"{kind}: {detail}"
+
+
 def backend_of(nodeid: str, markers: set[str], fixtures: set[str]) -> str:
     """The live backend a test ran against, from its markers, fixtures or id."""
     lowered = nodeid.lower()
@@ -161,6 +203,11 @@ class LiveSummary:
 
     path: Path
     failures: list[Failure] = field(default_factory=list)
+    stopped: dict[str, str] = field(default_factory=dict)
+
+    def stop(self, backend: str, reason: str) -> None:
+        """Records a backend stopped at setup (DEC-199); its reason leads the summary."""
+        self.stopped.setdefault(backend, first_line(redact(reason)))
 
     def add(self, nodeid: str, phase: str, backend: str, error: str) -> None:
         self.failures.append(Failure(nodeid, phase, backend, first_line(redact(error))))
@@ -174,6 +221,11 @@ class LiveSummary:
 
     def render(self, exitstatus: int) -> str:
         lines = [f"Live test failures (exit status {exitstatus})", ""]
+        if self.stopped:
+            lines += ["Stopped at setup (the remaining tests of the backend were skipped):", ""]
+            lines += ["```text"]
+            lines += [_plain(f"{b}: {r}") for b, r in sorted(self.stopped.items())]
+            lines += ["```", ""]
         if not self.failures:
             if exitstatus == 0:
                 lines.append("No failures or errors.")
