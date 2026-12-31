@@ -22,12 +22,13 @@ format or the API; such changes are listed under **Changed**.
 
 - The **Fresh** pill on the console's Query explorer can be read by keyboard and screen reader
   (DEC-192): it takes focus with Tab, its reasons show in a tooltip on focus as well as on
-  hover (Escape hides it), and the tooltip is linked with `aria-describedby`, so a screen
-  reader reads it. Each line gives that model's own status, and a model whose day is withheld
-  because its row filters need a user attribute gives its own status and, when its reason
-  names no day (for example "its row filters need a user attribute"), its own reason, instead
-  of the same text for every such model. Console only: the API, the SQL and the numbers do not
-  change. See `docs/console.md#query-explorer`.
+  hover, Escape dismisses the tooltip without moving focus, the tooltip is linked with
+  `aria-describedby`, so a screen reader reads it, and a new answer's status is announced
+  politely. Each line gives that model's own status. A model whose measured day is withheld
+  because its row filters need a user attribute gives its own status, and when its check
+  failed (it recorded a day after today) its own reason, instead of the same text for every
+  such model. Console only: the API, the SQL and the numbers do not change. See
+  `docs/console.md#query-explorer`.
 - A reconciliation case's detail panel no longer shows the rows of a kept report when the
   check runs log cannot be read (DEC-190, following DEC-183). Without the log the console
   cannot tell whether a newer run superseded the report, so `GET

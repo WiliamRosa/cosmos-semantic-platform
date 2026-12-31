@@ -171,13 +171,13 @@ def test_a_withheld_day_stays_withheld(summary):
 
 def test_a_withheld_model_gives_its_own_status_and_reason(summary):
     """DEC-192: a withheld model's line carries that model's own status, not the block's, and a
-    reason whose wording names no day is that model's own reason."""
-    needs_user = _model(
+    reason whose wording names no day is that model's own reason. The server withholds only a
+    measured day, so the dayless reason it can send withheld is `freshness_check_failed`: a
+    check that recorded a day after today (the `age < 0` branch of `judge_freshness`)."""
+    failed = _model(
         model="customers",
-        status="unknown",
-        reason="freshness_needs_user",
-        checked_at=None,
-        checked_on=None,
+        status="warn",
+        reason="freshness_check_failed",
         data_through=None,
         age_days=None,
         withheld="row_filters",
@@ -190,10 +190,11 @@ def test_a_withheld_model_gives_its_own_status_and_reason(summary):
         age_days=None,
         withheld="row_filters",
     )
-    got = summary(_block(_model(), needs_user, stale, status="no"))
+    got = summary(_block(_model(), failed, stale, status="no"))
     lines = {line["params"]["model"]: line for line in got["lines"]}
-    assert lines["customers"]["key"] == "trust.reason.freshness_needs_user"
-    assert lines["customers"]["status"] == "unknown"
+    assert lines["customers"]["key"] == "trust.reason.freshness_check_failed"
+    assert lines["customers"]["status"] == "warn"
+    assert lines["customers"]["params"]["data_through"] == "—"
     assert lines["regions"]["key"] == "explore.freshness.withheld"
     assert lines["regions"]["status"] == "no"
     assert lines["regions"]["params"]["data_through"] == "—"

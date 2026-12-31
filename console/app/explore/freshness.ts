@@ -4,7 +4,8 @@
 // (DEC-178): the latest `cosmos check`'s judgment from `data_freshness` (DEC-129), restricted to
 // the models read. Nothing is fetched and nothing is computed. A model's day and age that the
 // server withheld (its row filters need a user attribute, DEC-90) stay withheld: the pill then
-// gives that model's own status and, when its reason names no day, its own reason (DEC-192)
+// gives that model's own status and, when its reason names no day (a failed check), its own
+// reason (DEC-192)
 // instead of naming a day. It imports types only, so
 // `tests/test_console_explore_freshness.py` runs this file with Node.
 
@@ -25,7 +26,9 @@ export interface FreshnessSummary {
 
 const STATUSES: TrustStatus[] = ["yes", "warn", "no", "unknown"];
 // Reasons whose wording needs no `data_through` or `age_days`: a withheld model with one of
-// these keeps its own reason, since nothing in it is withheld.
+// these keeps its own reason, since nothing in it is withheld. The server withholds only a
+// measured day, so today the one it can send is `freshness_check_failed` (a check that recorded
+// a day after today); the others are listed so the rule holds whatever the server sends.
 const DAYLESS = ["freshness_not_checked", "freshness_needs_user", "freshness_record_old", "freshness_check_failed"];
 
 function text(value: unknown): string {
