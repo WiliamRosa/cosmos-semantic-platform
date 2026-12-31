@@ -20,6 +20,13 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- `cosmos verify` rejects evidence JSON in which any object, at any depth, repeats a key
+  (DEC-193): it exits `1` with `evidence JSON has a duplicate key: "<key>"` before checking
+  the signature. Parsers disagree on which of two repeated keys wins, so a signed answer could
+  otherwise read one way to the verifier and another way to a different parser. This applies
+  to a JSON answer, an envelope and the `--evidence` file of a CSV; the new
+  `evidence.loads_evidence` does the parsing. Files the server, MCP and console write never
+  repeat a key, so they verify as before. See `docs/architecture.md#signed-evidence`.
 - A reconciliation case's detail panel no longer shows the rows of a kept report when the
   check runs log cannot be read (DEC-190, following DEC-183). Without the log the console
   cannot tell whether a newer run superseded the report, so `GET
