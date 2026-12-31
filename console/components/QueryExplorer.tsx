@@ -13,7 +13,7 @@
 
 import { Download, FileJson, Play, Plus, SquareTerminal, X } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { WhyThisNumber } from "@/app/explore/WhyThisNumber";
 import { freshnessSummary } from "@/app/explore/freshness";
 import {
@@ -485,24 +485,47 @@ function cell(value: unknown, locale: string, format?: MetricFormat): string {
 }
 
 /** The latest check's freshness of the models an answer reads (DEC-181), with each model's
- * reason on hover; nothing when no model it reads declares freshness. */
+ * own status and reason in a tooltip shown on hover and on keyboard focus, and read by screen
+ * readers through `aria-describedby` (DEC-192); nothing when no model it reads declares
+ * freshness. Escape hides the tooltip until the pill is focused again. */
 function FreshnessPill({ block }: { block: QueryResult["evidence"]["check_freshness"] }) {
   const { t } = useI18n();
+  const tipId = useId();
   const summary = freshnessSummary(block);
   if (!summary) return null;
   const name = t("trust.badge.fresh");
   const status = t(`trust.status.${summary.status}` as Key);
-  const why = summary.lines.map((l) => t(l.key as Key, l.params)).join("\n");
   const style = TRUST_STYLE[summary.status];
   return (
-    <span
-      role="status"
-      title={`${t("explore.freshnessHint")}\n${name}: ${status}\n${why}`}
-      aria-label={`${name}: ${status}. ${why}`}
-      className={`inline-flex cursor-help items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${style.pill}`}
-    >
-      <span aria-hidden>{style.mark}</span>
-      {name}: {status}
+    <span className="group relative inline-flex">
+      <span
+        tabIndex={0}
+        aria-describedby={tipId}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") event.currentTarget.blur();
+        }}
+        className={`inline-flex cursor-help items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${style.pill}`}
+      >
+        <span aria-hidden>{style.mark}</span>
+        {name}: {status}
+      </span>
+      <span
+        id={tipId}
+        role="tooltip"
+        className="absolute right-0 top-full z-20 mt-1 hidden w-80 rounded-lg bg-white p-2 text-left text-xs font-normal text-slate-700 shadow-lg ring-1 ring-slate-200 group-hover:block group-focus-within:block dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700"
+      >
+        <span className="block text-slate-500">{t("explore.freshnessHint")}</span>
+        <span className="mt-1 block space-y-1">
+          {summary.lines.map((l, i) => (
+            <span key={i} className="flex gap-1.5">
+              {l.status ? <span aria-hidden>{TRUST_STYLE[l.status].mark}</span> : null}
+              <span>
+                {t(l.key as Key, l.status ? { ...l.params, status: t(`trust.status.${l.status}` as Key) } : l.params)}
+              </span>
+            </span>
+          ))}
+        </span>
+      </span>
     </span>
   );
 }
