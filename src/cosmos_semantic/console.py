@@ -907,7 +907,8 @@ class Console:
         The report is the one the service kept from the case's latest run through the API or
         MCP. It holds data, so it is shown only when this viewer could run the case: the
         governed request compiles under the viewer's policies without row filters, the case's
-        SQL reads no table a row filter guards, and the case is unchanged since that run. Rows
+        SQL reads no table a row filter guards, the case is unchanged since that run, and the runs
+        log can be read, so the report is known not to be superseded (DEC-190). Rows
         keyed by personal or sensitive dimensions are shown to admins only. Otherwise
         ``report`` is null and ``report_withheld`` says why. ``can_run`` tells whether the
         console offers "Run now" (admins); the run itself is ``POST /v1/reconcile/{case}``."""
@@ -942,6 +943,10 @@ class Console:
         withheld: str | None = None
         if stored is None:
             withheld = "not_kept"
+        elif unreadable:
+            # Without the runs log the report cannot be checked for `superseded` (DEC-190):
+            # the console never shows a reconciliation that may be out of date.
+            withheld = "runs_log_unreadable"
         elif latest is not None and stored["run_id"] != latest["run_id"]:
             withheld = "superseded"
         elif stored["cases_hash"] != cases_hash:
