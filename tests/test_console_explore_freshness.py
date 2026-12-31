@@ -128,6 +128,7 @@ def test_a_fresh_model_names_its_day(summary):
                 "data_through": "2026-12-24",
                 "age_days": "0",
             },
+            "status": "yes",
         }
     ]
 
@@ -165,6 +166,45 @@ def test_a_withheld_day_stays_withheld(summary):
     (line,) = got["lines"]
     assert line["key"] == "explore.freshness.withheld"
     assert line["params"]["data_through"] == "—"
+    assert line["status"] == "yes"
+
+
+def test_a_withheld_model_gives_its_own_status_and_reason(summary):
+    """DEC-192: a withheld model's line carries that model's own status, not the block's, and a
+    reason whose wording names no day is that model's own reason. The server withholds only a
+    measured day, so the dayless reason it can send withheld is `freshness_check_failed`: a
+    check that recorded a day after today (the `age < 0` branch of `judge_freshness`)."""
+    failed = _model(
+        model="customers",
+        status="warn",
+        reason="freshness_check_failed",
+        data_through=None,
+        age_days=None,
+        withheld="row_filters",
+    )
+    stale = _model(
+        model="regions",
+        status="no",
+        reason="stale_at_check",
+        data_through=None,
+        age_days=None,
+        withheld="row_filters",
+    )
+    got = summary(_block(_model(), failed, stale, status="no"))
+    lines = {line["params"]["model"]: line for line in got["lines"]}
+    assert lines["customers"]["key"] == "trust.reason.freshness_check_failed"
+    assert lines["customers"]["status"] == "warn"
+    assert lines["customers"]["params"]["data_through"] == "—"
+    assert lines["regions"]["key"] == "explore.freshness.withheld"
+    assert lines["regions"]["status"] == "no"
+    assert lines["regions"]["params"]["data_through"] == "—"
+
+
+def test_the_withheld_line_words_the_models_status():
+    source = I18N.read_text(encoding="utf-8")
+    found = re.findall(r'"explore\.freshness\.withheld":\s*"([^"]*)"', source)
+    assert len(found) == 2
+    assert all("{status}" in text for text in found)
 
 
 def test_an_unknown_status_reads_as_unknown(summary):
