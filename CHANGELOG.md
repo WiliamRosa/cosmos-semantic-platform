@@ -20,6 +20,21 @@ format or the API; such changes are listed under **Changed**.
 
 ### Changed
 
+- A live backend that cannot log in now stops with one error (DEC-199). When a connector
+  fixture (Databricks, BigQuery, Snowflake, and the containerized databases) cannot be set up,
+  the first test that needs it errors with one redacted line such as
+  `databricks: authentication failed: <reason>` (or `setup failed: <reason>`), and the other
+  tests of that backend are skipped with the same reason instead of each repeating the error
+  (a failed Databricks login used to show 81 failures and 161 errors). The session still
+  fails. With `COSMOS_LIVE_SUMMARY` set, the reasons of the stopped backends come first in the
+  summary. Tests only; no SQL or number changes. See `CONTRIBUTING.md`.
+- `cosmos verify` rejects evidence JSON in which any object, at any depth, repeats a key
+  (DEC-193): it exits `1` with `evidence JSON has a duplicate key: "<key>"` before checking
+  the signature. Parsers disagree on which of two repeated keys wins, so a signed answer could
+  otherwise read one way to the verifier and another way to a different parser. This applies
+  to a JSON answer, an envelope and the `--evidence` file of a CSV; the new
+  `evidence.loads_evidence` does the parsing. Files the server, MCP and console write never
+  repeat a key, so they verify as before. See `docs/architecture.md#signed-evidence`.
 - The **Fresh** pill on the console's Query explorer can be read by keyboard and screen reader
   (DEC-192): it takes focus with Tab, its reasons show in a tooltip on focus as well as on
   hover, Escape dismisses the tooltip without moving focus, the tooltip is linked with

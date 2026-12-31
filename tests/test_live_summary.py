@@ -119,6 +119,11 @@ def test_redact_is_fast_on_hostile_input_and_keeps_test_ids():
     assert redact(nodeid, environ={}) == nodeid
 
 
+def test_redact_is_idempotent():
+    once = redact(f"HTTP 401 Unauthorized: invalid token {TOKEN} password=abc12345", environ={})
+    assert redact(once, environ={}) == once
+
+
 def test_redact_keeps_ordinary_errors():
     text = "AssertionError: assert 10 == 12 (revenue, 2026-01)"
     assert redact(text, environ={}) == text
@@ -234,3 +239,103 @@ def test_session_writes_summary_only_when_asked(pytester, monkeypatch, tmp_path)
     pytester.runpytest_inprocess("-p", "no:cacheprovider")
     text = target.read_text(encoding="utf-8")
     assert "ERROR at collect test_broken.py" in text
+
+
+# -- A backend that cannot authenticate stops at once (DEC-199) -------------------------
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("HTTP 401 Unauthorized"),
+        RuntimeError("Error during request to server: Invalid access token"),
+        PermissionError("403 Forbidden: PERMISSION_DENIED on project"),
+        RuntimeError("google.auth.exceptions.RefreshError: invalid_grant"),
+        RuntimeError("DefaultCredentialsError: Your default credentials were not found"),
+        RuntimeError("Login failed for user 'sa'"),
+    ],
+)
+def test_stop_reason_recognises_authentication_failures(error):
+    assert live_summary.stop_reason(error, environ={}).startswith("authentication failed: ")
+
+
+def test_stop_reason_other_failures_redaction_and_cause():
+    reason = live_summary.stop_reason(ConnectionError("cannot reach host\nmore"), environ={})
+    assert reason == "setup failed: ConnectionError: cannot reach host"
+    secret = live_summary.stop_reason(
+        RuntimeError(f"bad token {TOKEN} for opaque-env-77"),
+        environ={"DATABRICKS_TOKEN": "opaque-env-77"},
+    )
+    assert TOKEN not in secret and "opaque-env-77" not in secret
+    try:
+        try:
+            raise RuntimeError("401 Unauthorized")
+        except RuntimeError as inner:
+            raise ValueError("connector failed") from inner
+    except ValueError as outer:
+        assert live_summary.stop_reason(outer, environ={}).startswith("authentication failed:")
+
+
+def test_render_puts_stopped_backends_first(tmp_path):
+    summary = LiveSummary(tmp_path / "s.md")
+    summary.add("tests/t.py::test_a[databricks]", "setup", "databricks", "databricks: boom")
+    summary.stop("databricks", f"authentication failed: token {TOKEN} expired `x`")
+    text = summary.render(1)
+    stopped = text.index("databricks: authentication failed")
+    assert stopped < text.index("- databricks: 0 failed, 1 errors")
+    assert TOKEN not in text and "`x`" not in text
+
+
+def test_auth_failure_is_one_error_and_the_session_fails(pytester, monkeypatch, tmp_path):
+    """The real `databricks_connector` fixture with a login that fails: the first test errors
+    with one line naming the backend and reason, every other test of the backend (fixture
+    argument or `getfixturevalue` in the body) is skipped, the session fails, and the summary
+    leads with the reason. No secret reaches the output or the file."""
+    from tests import conftest
+
+    def refuse(config):
+        raise RuntimeError(f"HTTP 401 Unauthorized: invalid token {TOKEN} env-secret-value-42")
+
+    monkeypatch.setattr(conftest, "connect", refuse)
+    # The inner session resets the session state; the outer live session keeps its own.
+    monkeypatch.setattr(conftest, "_LIVE_SUMMARY", list(conftest._LIVE_SUMMARY))
+    monkeypatch.setattr(conftest, "_REPORTED_STOPS", set(conftest._REPORTED_STOPS))
+    monkeypatch.setenv("DATABRICKS_HTTP_PATH", "/sql/1.0/warehouses/abc")
+    monkeypatch.setenv("DATABRICKS_TOKEN", "env-secret-value-42")
+    target = tmp_path / "summary.md"
+    monkeypatch.setenv(live_summary.ENV_VAR, str(target))
+    pytester.makeconftest(
+        "from tests.conftest import pytest_configure, pytest_runtest_makereport, "
+        "pytest_collectreport, pytest_sessionfinish, databricks_connector\n"
+        "import pytest\n"
+        "@pytest.fixture(scope='session')\n"
+        "def tables():\n"
+        "    return {}\n"
+    )
+    pytester.makepyfile(
+        test_live="""
+        import pytest
+
+        def test_ok():
+            pass
+
+        @pytest.mark.parametrize("n", range(5))
+        def test_reach(databricks_connector, n):
+            pass
+
+        def test_in_body(request):
+            request.getfixturevalue("databricks_connector")
+        """
+    )
+    pytester.syspathinsert(str(live_summary.Path(__file__).resolve().parents[1]))
+    result = pytester.runpytest_inprocess("-p", "no:cacheprovider", "-rs")
+    result.assert_outcomes(passed=1, skipped=5, errors=1)
+    assert result.ret != 0
+    out = result.stdout.str()
+    assert "databricks: authentication failed: RuntimeError: HTTP 401 Unauthorized" in out
+    assert TOKEN not in out and "env-secret-value-42" not in out
+    text = target.read_text(encoding="utf-8")
+    first = text.index("databricks: authentication failed")
+    assert first < text.index("- databricks: 0 failed, 1 errors")
+    assert TOKEN not in text and "env-secret-value-42" not in text
+    assert "LiveBackendStopped" not in text and "[REDACTED]]" not in text

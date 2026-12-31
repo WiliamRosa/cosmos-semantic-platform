@@ -962,8 +962,8 @@ def verify(
     command does not compare it with the envelope's `key_id`, which is only a label.
 
     Exit codes: 0 the signature is valid and the rows match the signed `result.hash`;
-    1 the evidence is unsigned, the signature is invalid or the rows do not match (a CSV
-    whose header, a row or a value was changed); 2 a file or the key cannot be read; 3 the
+    1 the evidence is unsigned, the signature is invalid, the evidence JSON repeats a key in
+    an object, or the rows do not match (a CSV whose header, a row or a value was changed); 2 a file or the key cannot be read; 3 the
     signature is valid but the rows are NOT verified (the file has no rows, or not all of
     them, such as a CSV cut at the row limit, or they do not match while holding values the
     file cannot carry exactly: nulls that may be a NaN or infinity the server hashed, which
@@ -975,9 +975,11 @@ def verify(
         cosmos verify answer.csv --evidence answer-evidence.json --public-key key.pub
     """
     from cosmos_semantic.evidence import (
+        DuplicateKeyError,
         SignatureError,
         csv_rows_match_result_hash,
         load_public_key,
+        loads_evidence,
         read_csv_answer,
         rows_match_result_hash,
         signature_valid,
@@ -990,7 +992,9 @@ def verify(
     def load(path: Path) -> tuple[dict, object, dict]:
         """The envelope, the rows (None when absent) and the whole JSON document."""
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = loads_evidence(path.read_text(encoding="utf-8"))
+        except DuplicateKeyError as exc:  # DEC-193: one reading for every parser
+            stop(f'invalid: {path}: evidence JSON has a duplicate key: "{_printable(exc.key)}"', 1)
         except (OSError, UnicodeDecodeError, ValueError):
             stop(f"error: cannot read {path} as JSON", 2)
         if isinstance(data, dict) and isinstance(data.get("evidence"), dict):

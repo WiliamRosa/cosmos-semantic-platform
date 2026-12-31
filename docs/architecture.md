@@ -181,10 +181,12 @@ The key is read from the environment only. It is never logged, returned or quote
 
 `cosmos verify answer.json --public-key key.pub` (`openssl pkey -in key.pem -pubout -out key.pub` gives the public key) needs no data source. It accepts an answer (the JSON of `POST /v1/query`, of the MCP tool `query` or of `cosmos query --json`) or the envelope alone (the console's **Download evidence** file). With `--evidence`, it reads a CSV answer instead ([below](#verifying-a-csv)). It checks the signature, then recomputes `result_hash` from the rows the same way the server does, reading ISO dates and timestamps in the rows as timestamps. Each row must have exactly the signed `result.columns`: a row with an extra or a missing field does not match. Values read from the file, such as `key_id` and `query_id`, are printed with control characters replaced by `?`.
 
+**Duplicate keys.** `cosmos verify` refuses a JSON file in which any object, at any depth, repeats a key (DEC-193), and exits `1` with `evidence JSON has a duplicate key: "<key>"` before it checks the signature. JSON parsers disagree on which of two repeated keys wins (Python and JavaScript keep the last, others the first or fail), so such a file could read one way to `verify` and another way to whoever reads it next. This applies to the answer, the envelope alone and the `--evidence` file of a CSV. The server, MCP and the console never write a repeated key.
+
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The signature is valid and the rows match the signed `result_hash` |
-| `1` | The evidence is unsigned, the signature does not match (the envelope was changed, or another key signed it), or the rows do not match |
+| `1` | The evidence is unsigned, the signature does not match (the envelope was changed, or another key signed it), the evidence JSON repeats a key in an object, or the rows do not match |
 | `2` | The file or the public key cannot be read, or `cryptography` is not installed |
 | `3` | The signature is valid but the rows are NOT verified: the file has no rows (the envelope alone, such as the console's evidence download) or not all of them (an MCP answer cut at 200 rows, `truncated`, or a CSV with fewer rows than the signed `row_count`); or they do not match while the file may have lost what the server hashed (below), so such a mismatch cannot be told from a change |
 
