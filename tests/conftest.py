@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import importlib
 import os
@@ -26,23 +27,64 @@ def pytest_configure(config):
     os.environ["_TYPER_FORCE_DISABLE_TERMINAL"] = "1"
     os.environ.setdefault("TERMINAL_WIDTH", "200")
     config._cosmos_live_summary = _LIVE_SUMMARY[0] = live_summary.from_environment()
+    _REPORTED_STOPS.clear()
 
 
 # The live failure summary of the running session (DEC-186); collect reports carry no config.
 _LIVE_SUMMARY: list[live_summary.LiveSummary | None] = [None]
+# Backends whose setup error has been reported once in this session (DEC-199).
+_REPORTED_STOPS: set[str] = set()
 
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     """Records failing and erroring tests for the live failure summary (DEC-186)."""
     outcome = yield
-    summary = getattr(item.config, "_cosmos_live_summary", None)
     report = outcome.get_result()
+    _skip_stopped_backend(report, call)
+    summary = getattr(item.config, "_cosmos_live_summary", None)
     if summary is None or not report.failed:
         return
     markers = {mark.name for mark in item.iter_markers()}
     backend = live_summary.backend_of(item.nodeid, markers, set(item.fixturenames))
-    summary.add(item.nodeid, report.when, backend, live_summary.error_text(report))
+    exc = call.excinfo.value if call.excinfo is not None else None
+    if isinstance(exc, live_summary.LiveBackendStopped):
+        backend, error = exc.backend, str(exc)
+    else:
+        error = live_summary.error_text(report)
+    summary.add(item.nodeid, report.when, backend, error)
+
+
+def _skip_stopped_backend(report, call) -> None:
+    """A backend whose connector could not be set up errors once, in the first test that needs
+    it; the same cached exception in every later test becomes a skip with the same reason, so a
+    failed login reads as one error instead of hundreds (DEC-199). The session still fails."""
+    exc = call.excinfo.value if call.excinfo is not None else None
+    if not report.failed or not isinstance(exc, live_summary.LiveBackendStopped):
+        return
+    if exc.backend not in _REPORTED_STOPS:
+        _REPORTED_STOPS.add(exc.backend)
+        return
+    report.outcome = "skipped"
+    report.longrepr = (
+        str(report.location[0]),
+        report.location[1] or 0,
+        f"Skipped: {exc.backend} stopped at setup: {exc.reason}",
+    )
+
+
+@contextlib.contextmanager
+def _live_setup(backend: str):
+    """Stops ``backend`` with one clear error when its connector cannot be set up (DEC-199):
+    ``<backend>: authentication failed: <reason>`` (or ``setup failed``), redacted, recorded
+    first in the live summary."""
+    try:
+        yield
+    except Exception as exc:
+        reason = live_summary.stop_reason(exc)
+        if _LIVE_SUMMARY[0] is not None:
+            _LIVE_SUMMARY[0].stop(backend, reason)
+        raise live_summary.LiveBackendStopped(backend, reason) from None
 
 
 def pytest_collectreport(report):
@@ -160,8 +202,9 @@ def postgres_connector(tables):
     uri = os.environ.get("COSMOS_PG_URI")
     if not uri:
         pytest.skip("set COSMOS_PG_URI to run against Postgres")
-    connector = connect(DataSourceConfig(type="postgres", uri=uri))
-    demo_data.load(connector, tables)
+    with _live_setup("postgres"):
+        connector = connect(DataSourceConfig(type="postgres", uri=uri))
+        demo_data.load(connector, tables)
     yield connector
     connector.close()
 
@@ -171,10 +214,11 @@ def sqlserver_connector(tables):
     uri = os.environ.get("COSMOS_MSSQL_URI")
     if not uri:
         pytest.skip("set COSMOS_MSSQL_URI to run against SQL Server")
-    connector = connect(
-        DataSourceConfig(type="sqlserver", uri=uri, schema_map={"public": "cosmos"})
-    )
-    demo_data.load(connector, tables)
+    with _live_setup("sqlserver"):
+        connector = connect(
+            DataSourceConfig(type="sqlserver", uri=uri, schema_map={"public": "cosmos"})
+        )
+        demo_data.load(connector, tables)
     yield connector
     connector.close()
 
@@ -183,8 +227,9 @@ def _uri_connector(kind: str, variable: str, tables, **config):
     uri = os.environ.get(variable)
     if not uri:
         pytest.skip(f"set {variable} to run against {kind}")
-    connector = connect(DataSourceConfig(type=kind, uri=uri, **config))
-    demo_data.load(connector, tables)
+    with _live_setup(kind):
+        connector = connect(DataSourceConfig(type=kind, uri=uri, **config))
+        demo_data.load(connector, tables)
     return connector
 
 
@@ -208,19 +253,20 @@ def oracle_connector(tables):
     if not env("COSMOS_ORACLE_DSN"):
         pytest.skip("set COSMOS_ORACLE_DSN (with COSMOS_ORACLE_USER and COSMOS_ORACLE_PASSWORD)")
     user = env("COSMOS_ORACLE_USER", "cosmos")
-    connector = connect(
-        DataSourceConfig(
-            type="oracle",
-            options={
-                "dsn": env("COSMOS_ORACLE_DSN"),
-                "user": user,
-                "password": env("COSMOS_ORACLE_PASSWORD"),
-            },
-            # `public` is a reserved word in Oracle; the demo tables live in the user's schema.
-            schema_map={"public": user},
+    with _live_setup("oracle"):
+        connector = connect(
+            DataSourceConfig(
+                type="oracle",
+                options={
+                    "dsn": env("COSMOS_ORACLE_DSN"),
+                    "user": user,
+                    "password": env("COSMOS_ORACLE_PASSWORD"),
+                },
+                # `public` is a reserved word in Oracle; the demo tables live in the user's schema.
+                schema_map={"public": user},
+            )
         )
-    )
-    demo_data.load(connector, tables)
+        demo_data.load(connector, tables)
     yield connector
     connector.close()
 
@@ -235,19 +281,20 @@ def databricks_connector(tables):
             "set DATABRICKS_HTTP_PATH and DATABRICKS_TOKEN (with DATABRICKS_SERVER_HOSTNAME) "
             "or DATABRICKS_CONFIG_PROFILE"
         )
-    connector = connect(
-        DataSourceConfig(
-            type="databricks",
-            options={
-                "server_hostname": env("DATABRICKS_SERVER_HOSTNAME"),
-                "http_path": env("DATABRICKS_HTTP_PATH"),
-                "access_token": env("DATABRICKS_TOKEN"),
-                "profile": env("DATABRICKS_CONFIG_PROFILE"),
-                "catalog": env("DATABRICKS_CATALOG", "cosmos_demo"),
-            },
+    with _live_setup("databricks"):
+        connector = connect(
+            DataSourceConfig(
+                type="databricks",
+                options={
+                    "server_hostname": env("DATABRICKS_SERVER_HOSTNAME"),
+                    "http_path": env("DATABRICKS_HTTP_PATH"),
+                    "access_token": env("DATABRICKS_TOKEN"),
+                    "profile": env("DATABRICKS_CONFIG_PROFILE"),
+                    "catalog": env("DATABRICKS_CATALOG", "cosmos_demo"),
+                },
+            )
         )
-    )
-    demo_data.load(connector, tables)
+        demo_data.load(connector, tables)
     yield connector
     connector.close()
 
@@ -262,21 +309,22 @@ def snowflake_connector(tables):
             "set SNOWFLAKE_ACCOUNT and SNOWFLAKE_USER (with SNOWFLAKE_PRIVATE_KEY_FILE), "
             "or SNOWFLAKE_CONNECTION_NAME"
         )
-    connector = connect(
-        DataSourceConfig(
-            type="snowflake",
-            options={
-                "connection_name": env("SNOWFLAKE_CONNECTION_NAME"),
-                "account": env("SNOWFLAKE_ACCOUNT"),
-                "user": env("SNOWFLAKE_USER"),
-                "private_key_file": env("SNOWFLAKE_PRIVATE_KEY_FILE"),
-                "role": env("SNOWFLAKE_ROLE"),
-                "warehouse": env("SNOWFLAKE_WAREHOUSE"),
-                "database": env("SNOWFLAKE_DATABASE", "COSMOS_DEMO"),
-            },
+    with _live_setup("snowflake"):
+        connector = connect(
+            DataSourceConfig(
+                type="snowflake",
+                options={
+                    "connection_name": env("SNOWFLAKE_CONNECTION_NAME"),
+                    "account": env("SNOWFLAKE_ACCOUNT"),
+                    "user": env("SNOWFLAKE_USER"),
+                    "private_key_file": env("SNOWFLAKE_PRIVATE_KEY_FILE"),
+                    "role": env("SNOWFLAKE_ROLE"),
+                    "warehouse": env("SNOWFLAKE_WAREHOUSE"),
+                    "database": env("SNOWFLAKE_DATABASE", "COSMOS_DEMO"),
+                },
+            )
         )
-    )
-    demo_data.load(connector, tables)
+        demo_data.load(connector, tables)
     yield connector
     connector.close()
 
@@ -291,20 +339,21 @@ def bigquery_connector(tables):
             "set COSMOS_BIGQUERY_PROJECT (with COSMOS_BIGQUERY_ENDPOINT for the emulator, or "
             "Application Default Credentials / COSMOS_BIGQUERY_CREDENTIALS_FILE)"
         )
-    connector = connect(
-        DataSourceConfig(
-            type="bigquery",
-            options={
-                "project": env("COSMOS_BIGQUERY_PROJECT"),
-                "location": env("COSMOS_BIGQUERY_LOCATION"),
-                "credentials_file": env("COSMOS_BIGQUERY_CREDENTIALS_FILE"),
-                "api_endpoint": env("COSMOS_BIGQUERY_ENDPOINT"),
-            },
-            schema_map={"public": env("COSMOS_BIGQUERY_DATASET", "cosmos_demo")},
-            timeout_seconds=20 if env("COSMOS_BIGQUERY_ENDPOINT") else 120,
+    with _live_setup("bigquery"):
+        connector = connect(
+            DataSourceConfig(
+                type="bigquery",
+                options={
+                    "project": env("COSMOS_BIGQUERY_PROJECT"),
+                    "location": env("COSMOS_BIGQUERY_LOCATION"),
+                    "credentials_file": env("COSMOS_BIGQUERY_CREDENTIALS_FILE"),
+                    "api_endpoint": env("COSMOS_BIGQUERY_ENDPOINT"),
+                },
+                schema_map={"public": env("COSMOS_BIGQUERY_DATASET", "cosmos_demo")},
+                timeout_seconds=20 if env("COSMOS_BIGQUERY_ENDPOINT") else 120,
+            )
         )
-    )
-    demo_data.load(connector, tables)
+        demo_data.load(connector, tables)
     yield connector
     connector.close()
 
