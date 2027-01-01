@@ -183,6 +183,50 @@ def test_an_unreadable_runs_log_withholds_the_report(setup, caplog):
     assert body["report"] is not None and body["report_withheld"] is None
 
 
+def test_a_missing_runs_log_withholds_a_kept_report(setup):
+    """DEC-198: a kept report's run was appended to the runs log; when the log is gone since
+    (deleted or rotated), the report cannot be checked for ``superseded`` either, so it is
+    withheld. A missing log is not an unreadable one: ``runs_log_unreadable`` stays false,
+    as on the Overview (DEC-191)."""
+    client, service = setup
+    client.post("/v1/reconcile/R1", headers=ANALYST)
+    assert _detail(client, "R1", ADMIN)["report"] is not None
+    service.health.runs_path.unlink()
+    for headers in (ANALYST, ADMIN):
+        body = _detail(client, "R1", headers)
+        assert body["runs_log_unreadable"] is False
+        assert body["available"] is True and body["latest"] is None
+        assert body["report"] is None and body["report_withheld"] == "runs_log_missing"
+    # Reading records nothing: the log is not recreated by the console.
+    assert not service.health.runs_path.exists()
+    # Running the case again writes a new log and keeps a report it can vouch for.
+    client.post("/v1/reconcile/R1", headers=ANALYST)
+    body = _detail(client, "R1", ADMIN)
+    assert body["latest"]["run_id"] == body["report"]["run_id"]
+    assert body["report_withheld"] is None
+
+
+def test_a_missing_runs_log_without_a_kept_report_is_a_first_run(setup):
+    """DEC-198 changes nothing before the first run: no log and no kept report is
+    ``not_kept``, not ``runs_log_missing``."""
+    client, service = setup
+    assert not service.health.runs_path.exists()
+    body = _detail(client, "R1", ADMIN)
+    assert body["runs_log_unreadable"] is False
+    assert body["report"] is None and body["report_withheld"] == "not_kept"
+
+
+def test_without_a_configured_runs_log_a_kept_report_is_shown(setup):
+    """No ``COSMOS_RUNS_LOG`` at all is not a missing log: every run through the API replaces
+    the kept report, so it is shown as before DEC-198."""
+    client, service = setup
+    service.health.runs_path = None
+    client.post("/v1/reconcile/R1", headers=ANALYST)
+    body = _detail(client, "R1", ADMIN)
+    assert body["latest"] is None
+    assert body["report"] is not None and body["report_withheld"] is None
+
+
 def test_a_changed_case_withholds_the_report(setup):
     client, service = setup
     client.post("/v1/reconcile/R1", headers=ANALYST)
@@ -197,6 +241,8 @@ def test_personal_data_and_row_filters_withhold_the_report(setup):
     filters withholds it from everyone, as `POST /v1/reconcile` refuses the case."""
     client, service = setup
     _, cases_hash = service._load_cases()
+    # A kept report comes with a runs log; without one it is `runs_log_missing` (DEC-198).
+    service.health.runs_path.touch()
     service.reconcile_reports["EMAIL"] = {
         "run_id": "run_x",
         "at": "2026-01-01T00:00:00+00:00",

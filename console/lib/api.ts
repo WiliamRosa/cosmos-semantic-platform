@@ -374,6 +374,7 @@ export interface ReconciliationDetail {
     | "superseded"
     | "case_changed"
     | "runs_log_unreadable"
+    | "runs_log_missing"
     | "personal_data"
     | "row_filters"
     | "policy"
