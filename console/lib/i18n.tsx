@@ -352,6 +352,8 @@ const en = {
   "health.detail.withheld.case_changed": "The case changed since its last run. Run it again to see the rows.",
   "health.detail.withheld.runs_log_unreadable":
     "The check runs log cannot be read, so the rows may be out of date. Fix the log to see them.",
+  "health.detail.withheld.runs_log_missing":
+    "The check runs log is missing (deleted or rotated), so the rows may be out of date. Run the case again to see them.",
   "health.detail.withheld.personal_data": "The rows are keyed by personal data; only console admins see them.",
   "health.detail.withheld.row_filters":
     "Row filters apply to this case; its rows are not shown in the console (run `cosmos check` as an operator).",
@@ -1132,6 +1134,8 @@ const pt: Record<Key, string> = {
   "health.detail.withheld.case_changed": "O caso mudou desde a última execução. Execute de novo para ver as linhas.",
   "health.detail.withheld.runs_log_unreadable":
     "O log de execuções das verificações não pode ser lido, então as linhas podem estar desatualizadas. Corrija o log para vê-las.",
+  "health.detail.withheld.runs_log_missing":
+    "O log de execuções das verificações não existe mais (apagado ou rotacionado), então as linhas podem estar desatualizadas. Execute o caso de novo para vê-las.",
   "health.detail.withheld.personal_data": "As linhas são identificadas por dados pessoais; só administradores do console as veem.",
   "health.detail.withheld.row_filters":
     "Filtros de linha se aplicam a este caso; as linhas não aparecem no console (execute `cosmos check` como operador).",
