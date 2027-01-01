@@ -163,6 +163,14 @@ class ChangeRequest(BaseModel):
 
 
 def jsonable(value: Any) -> Any:
+    """A result value as the API, MCP and `cosmos query --json` send it: decimals as floats, NaN
+    and infinity as null, dates as ISO text, bytes as hex. Lists (a list-valued dimension),
+    tuples and dicts (a struct) are converted item by item, so a non-finite number inside one
+    is null too (DEC-201)."""
+    if isinstance(value, dict):
+        return {k: jsonable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [jsonable(v) for v in value]
     if isinstance(value, decimal.Decimal):
         return float(value)
     if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):

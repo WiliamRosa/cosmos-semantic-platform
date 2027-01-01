@@ -8,6 +8,7 @@ import csv
 import datetime as dt
 import io
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Annotated, Literal, NoReturn
@@ -539,7 +540,7 @@ def query(
     except errors.CosmosError as exc:
         _fail(exc)
     if as_json:
-        typer.echo(json.dumps(result, default=str, ensure_ascii=False, indent=2))
+        typer.echo(_json_text(result))
         return
     if as_csv:
         sys.stdout.write(_csv_text(result))
@@ -840,7 +841,7 @@ def explain_change(
         typer.secho(text, fg=typer.colors.BRIGHT_BLACK, err=True)
 
     if as_json:
-        typer.echo(json.dumps(result, default=str, ensure_ascii=False, indent=2))
+        typer.echo(_json_text(result))
         return
     if as_csv:
         sys.stdout.write(_change_csv(result))
@@ -1090,7 +1091,7 @@ def verify(
             3,
         )
     if not rows_match_result_hash(envelope, rows):
-        if any(isinstance(row, dict) and None in row.values() for row in rows):
+        if any(isinstance(row, dict) and _has_null(row) for row in rows):
             # The server hashes NaN and infinity as they are, while JSON carries null for them,
             # so a mismatch with nulls in the rows cannot be told from a change.
             stop(
@@ -1106,6 +1107,35 @@ def verify(
             1,
         )
     typer.secho(f"result_hash matches the {len(rows)} rows", fg=typer.colors.GREEN)
+
+
+def _finite(value: object) -> object:
+    """``value`` with every NaN and infinity, at any depth, as None, as the API writes them;
+    nothing else changes."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_finite(v) for v in value]
+    return value
+
+
+def _json_text(result: object) -> str:
+    """An answer as `--json` writes it: strict JSON (DEC-201), since NaN and Infinity are not
+    JSON and `cosmos verify` refuses them; they are written as null."""
+    return json.dumps(_finite(result), default=str, ensure_ascii=False, indent=2, allow_nan=False)
+
+
+def _has_null(value: object) -> bool:
+    """Whether ``value`` holds a null at any depth, such as in a list-valued dimension."""
+    if value is None:
+        return True
+    if isinstance(value, dict):
+        return any(_has_null(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_null(v) for v in value)
+    return False
 
 
 def _printable(value: object, limit: int = 200) -> str:

@@ -602,3 +602,84 @@ def test_the_key_never_reaches_answers_logs_or_audit(signed, tmp_path, keys, cap
     for haystack in (text, audit, caplog.text, repr(service.signer), repr(vars(service))):
         assert body not in haystack
         assert "PRIVATE KEY" not in haystack
+
+
+def test_jsonable_converts_non_finite_numbers_at_any_depth():
+    from cosmos_semantic.service import jsonable
+
+    value = [float("-inf"), (float("nan"), 1.5), {"x": float("inf"), "y": [2.0]}]
+    assert jsonable(value) == [None, [None, 1.5], {"x": None, "y": [2.0]}]
+    assert jsonable(float("nan")) is None and jsonable(1.5) == 1.5
+
+
+def test_list_dimension_with_non_finite_values_is_not_rejected(tables, tmp_path, monkeypatch, keys):
+    """DEC-201: a list-valued dimension holding -inf or NaN is written with null for them, as a
+    top-level value is, so the `--json` answer is strict JSON that `verify` reads: it reports
+    the rows as not verified (exit 3, nulls may stand for non-finite values), never `invalid:`.
+    The signed `result.hash` is computed from the database's values, not the written ones."""
+    import shutil
+
+    from cosmos_semantic import demo_data
+    from cosmos_semantic.cli import _json_text
+    from cosmos_semantic.compiler import compile_project
+    from cosmos_semantic.connectors import connect
+    from cosmos_semantic.loader import load_project
+
+    from .conftest import EXAMPLE
+
+    model = tmp_path / "semantic"
+    shutil.copytree(EXAMPLE, model)
+    sales = model / "sales.yml"
+    text = sales.read_text(encoding="utf-8")
+    status = "      - name: status\n        type: categorical\n"
+    assert status in text
+    sales.write_text(
+        text.replace(
+            status,
+            status
+            + '      - name: amount_list\n        type: categorical\n        expr: "[amount]"\n',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    graph = compile_project(load_project(model))
+    connector = connect(DataSourceConfig(type="duckdb"))
+    try:
+        demo_data.load(connector, tables)
+        raw = connector._con
+        raw.execute("alter table public.orders alter amount type double")
+        query = "select order_id from public.orders order by 1 limit 2"
+        ids = [r[0] for r in raw.execute(query).fetchall()]
+        raw.execute(f"update public.orders set amount = '-inf'::double where order_id = {ids[0]}")
+        raw.execute(f"update public.orders set amount = 'nan'::double where order_id = {ids[1]}")
+
+        private_pem, public_pem, _ = keys
+        monkeypatch.setenv("COSMOS_EVIDENCE_SIGNING_KEY", private_pem)
+        monkeypatch.delenv("COSMOS_EVIDENCE_KEY_ID", raising=False)
+        service = _service(graph, connector, tmp_path)
+        request = QueryRequest(metrics=["order_count"], dimensions=["orders.amount_list"])
+        answer = service.query(request, Principal(channel="cli"))
+    finally:
+        connector.close()
+    values = [row["orders__amount_list"] for row in answer["rows"]]
+    assert values.count([None]) == 2  # -inf and NaN
+    assert all(isinstance(v, list) and len(v) == 1 for v in values)
+
+    text = _json_text(answer)  # as `cosmos query --json` writes it
+    assert "Infinity" not in text and "NaN" not in text
+    loads_evidence(text)
+    public = tmp_path / "key.pub"
+    public.write_bytes(public_pem)
+    path = tmp_path / "answer.json"
+    path.write_text(text, encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    assert out.exit_code == 3, out.output
+    assert "signature valid" in out.output and "contain nulls" in out.output
+    assert "invalid:" not in out.output
+
+
+def test_json_output_writes_non_finite_numbers_as_null():
+    from cosmos_semantic.cli import _json_text
+
+    text = _json_text({"a": float("inf"), "b": [float("nan"), 1.5], "c": {"d": float("-inf")}})
+    assert json.loads(text) == {"a": None, "b": [None, 1.5], "c": {"d": None}}

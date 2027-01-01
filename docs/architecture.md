@@ -192,7 +192,7 @@ The key is read from the environment only. It is never logged, returned or quote
 | `2` | The file or the public key cannot be read, or `cryptography` is not installed |
 | `3` | The signature is valid but the rows are NOT verified: the file has no rows (the envelope alone, such as the console's evidence download) or not all of them (an MCP answer cut at 200 rows, `truncated`, or a CSV with fewer rows than the signed `row_count`); or they do not match while the file may have lost what the server hashed (below), so such a mismatch cannot be told from a change |
 
-**NaN and infinity.** The server hashes a NaN or an infinity as it is (NaN as `"NaN"`), but JSON cannot carry them: the API, MCP and `cosmos query --json` write them as `null`, and the console's CSV as an empty cell. The rows of such an answer never match `result_hash`, so `cosmos verify` exits `3` (not verified) rather than `1` whenever rows that do not match contain nulls (empty cells in a numeric column of a CSV): a null may be one of those values, and the hash cannot tell.
+**NaN and infinity.** The server hashes a NaN or an infinity as it is (NaN as `"NaN"`), but JSON cannot carry them: the API, MCP and `cosmos query --json` write them as `null`, at any depth (inside a list-valued dimension too), and the console's CSV as an empty cell. The rows of such an answer never match `result_hash`, so `cosmos verify` exits `3` (not verified) rather than `1` whenever rows that do not match contain nulls (at any depth) (empty cells in a numeric column of a CSV): a null may be one of those values, and the hash cannot tell.
 
 #### Verifying a CSV
 

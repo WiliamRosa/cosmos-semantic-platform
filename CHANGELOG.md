@@ -41,7 +41,12 @@ format or the API; such changes are listed under **Changed**.
   levels deep. Large finite numbers such as `1e308` still read as before. This applies to a
   JSON answer, an envelope and the `--evidence` file of a CSV, through
   `evidence.loads_evidence`. The server, MCP and console write a NaN or an infinity as `null`,
-  so their files verify as before. See `docs/architecture.md#signed-evidence`.
+  so their files verify as before; this now holds inside a list or struct value too (a
+  list-valued dimension holding `-inf` used to be written as `-Infinity` by
+  `cosmos query --json`), and `cosmos query --json` and `cosmos explain-change --json` write
+  strict JSON. Such an answer's rows are reported as not verified (exit `3`, they contain
+  nulls), as for a top-level NaN; the signed `result_hash` does not change. See
+  `docs/architecture.md#signed-evidence`.
 - `cosmos verify` rejects evidence JSON in which any object, at any depth, repeats a key
   (DEC-193): it exits `1` with `evidence JSON has a duplicate key: "<key>"` before checking
   the signature. Parsers disagree on which of two repeated keys wins, so a signed answer could
