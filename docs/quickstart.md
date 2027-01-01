@@ -82,6 +82,53 @@ was edited, and a symbolic link at `cosmos-demo`, `cosmos-demo/data` or the data
 model files of a reused demo as you like; to point it at other data, use `cosmos init` and
 `cosmos serve` instead. `--demo tpch` downloads DuckDB's `tpch` extension the first time.
 
+### Query your own CSV or Parquet files
+
+No database needed (DEC-161): a `duckdb` source can list files, each named as the table the
+model reads.
+
+```yaml
+data_sources:
+  local:
+    type: duckdb
+    files:
+      public.orders: data/orders.parquet
+      public.customers: data/customers.csv
+```
+
+When Cosmos connects, it creates a view per file in an in-memory database (without `path`), so
+queries, evidence and row filters work as on any other source. The rules:
+
+- A path is relative to the folder of `connections.yml`, and must stay inside it once `..` and
+  symlinks are resolved; an absolute path is accepted only inside that folder.
+- Local files only: a URL (`https://`, `s3://`, any `scheme://`) and a glob character (`*`,
+  `?`, `[`, `]`, `{`, `}`, in the path as written or anywhere in the resolved path) are
+  refused. Only `.csv`, `.csv.gz` and `.parquet` files are read.
+- The connection reads the listed files and nothing else: DuckDB's external access is turned
+  off, with those files as the only allowed paths, the setting is locked, and no extension is
+  installed or loaded automatically. DuckDB spills to a private temporary folder, removed when
+  the connection closes.
+- A file that cannot be read, or a value that does not convert to its column's type, is
+  reported by table name only (`could not read the file behind table customers`), never with
+  the file's rows or path. Errors in `connections.yml` name `files.<table>`; `cosmos validate`
+  shows the path as written in the file, never the value of an environment variable.
+- CSV column types are detected from every row of the file, so each CSV is read in full when
+  Cosmos connects. Numbers with a decimal point
+  are `DOUBLE` (floating point: `0.1 + 0.2 + 0.3` is `0.6000000000000001`), and a date such as
+  `01/02/2026` is read day-first (1 February). Write dates as ISO (`2026-02-01`), and use
+  Parquet, which keeps its `DECIMAL` and `DATE` types, for exact amounts.
+- A view reads its file again on every query, so an answer, its evidence and a replay reflect
+  the file as it is at that moment: a changed file gives a different number for the same SQL.
+  A file whose columns changed is reported as not matching the columns of its table: reconnect
+  (restart the server) after changing a file's columns.
+- Whoever can write to the folder of `connections.yml` is trusted: the paths are checked when
+  Cosmos connects, and DuckDB reads the files when a query runs, so a file or folder replaced
+  in between (by a symlink, say) is read as it is then.
+- With a `path` (a DuckDB database file) the views are temporary, so nothing is written to
+  the file, and each table name must be one without a schema (`orders`).
+- `cosmos validate --connections connections.yml` reports a missing file, a path outside the
+  folder, a URL or a glob without opening anything.
+
 ## 2. Ask for a metric
 
 ```bash
