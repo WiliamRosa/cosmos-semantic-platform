@@ -908,7 +908,9 @@ class Console:
         MCP. It holds data, so it is shown only when this viewer could run the case: the
         governed request compiles under the viewer's policies without row filters, the case's
         SQL reads no table a row filter guards, the case is unchanged since that run, and the runs
-        log can be read, so the report is known not to be superseded (DEC-190). Rows
+        log can be read (DEC-190) and still exists (DEC-198), so the report is known not to be
+        superseded. Without a configured runs log the service replaces the kept report on
+        every run, so nothing else is needed. Rows
         keyed by personal or sensitive dimensions are shown to admins only. Otherwise
         ``report`` is null and ``report_withheld`` says why. ``can_run`` tells whether the
         console offers "Run now" (admins); the run itself is ``POST /v1/reconcile/{case}``."""
@@ -947,6 +949,11 @@ class Console:
             # Without the runs log the report cannot be checked for `superseded` (DEC-190):
             # the console never shows a reconciliation that may be out of date.
             withheld = "runs_log_unreadable"
+        elif self.health.runs_path is not None and not self.health.runs_path.exists():
+            # A kept report means its run was appended to the runs log; a log that is gone
+            # since (deleted or rotated) cannot say whether a newer run superseded it either
+            # (DEC-198). Without a kept report nothing changes: `not_kept`, as on a first run.
+            withheld = "runs_log_missing"
         elif latest is not None and stored["run_id"] != latest["run_id"]:
             withheld = "superseded"
         elif stored["cases_hash"] != cases_hash:

@@ -45,6 +45,16 @@ format or the API; such changes are listed under **Changed**.
   such model. Console only: the API, the SQL and the numbers do not change. See
   `docs/console.md#query-explorer`.
 - A reconciliation case's detail panel no longer shows the rows of a kept report when the
+  check runs log is missing, for example deleted or rotated since the run (DEC-198, following
+  DEC-190). A kept report's run was written to the log, so without it the console cannot tell
+  whether a newer run superseded the report either: `GET /v1/console/reconciliations/{case}`
+  answers `report: null` with `report_withheld: runs_log_missing`, and the panel says the log
+  is missing and to run the case again. A missing log is not an unreadable one, so
+  `runs_log_unreadable` stays `false`, as on the Overview (DEC-191). Before the first run, with
+  no log and no kept report, the answer is `not_kept` as before, and a server without
+  `COSMOS_RUNS_LOG` shows kept reports as before. No SQL or number changes. See
+  `docs/console.md`.
+- A reconciliation case's detail panel no longer shows the rows of a kept report when the
   check runs log cannot be read (DEC-190, following DEC-183). Without the log the console
   cannot tell whether a newer run superseded the report, so `GET
   /v1/console/reconciliations/{case}` answers `report: null` with
