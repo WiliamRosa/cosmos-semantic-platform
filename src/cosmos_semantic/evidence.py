@@ -1027,9 +1027,11 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 class NonFiniteNumberError(ValueError):
-    """Evidence JSON with the literal `NaN`, `Infinity` or `-Infinity` (DEC-201): they are not
-    JSON, so other parsers fail on them or read them differently, and the server never writes
-    them (it writes a non-finite number as null)."""
+    """Evidence JSON with the literal `NaN`, `Infinity` or `-Infinity`, or a number too large
+    for a float such as `1e400` (DEC-201). The literals are not JSON, so other parsers fail on
+    them or read them differently; an overflowing number reads as infinity, which the canonical
+    JSON writes as null, so it would verify against a signature made over null. The server never
+    writes either (it writes a non-finite number as null)."""
 
     def __init__(self, literal: str) -> None:
         super().__init__(f"evidence JSON has a non-finite number: {literal}")
@@ -1054,6 +1056,13 @@ def _reject_non_finite(literal: str) -> Any:
     raise NonFiniteNumberError(literal)
 
 
+def _finite_float(literal: str) -> float:
+    value = float(literal)
+    if math.isinf(value):  # an overflowing number such as 1e400; NaN cannot be written
+        raise NonFiniteNumberError(literal)
+    return value
+
+
 def _check_depth(value: Any) -> None:
     """NestingTooDeepError when ``value`` nests lists or dicts deeper than
     `MAX_EVIDENCE_DEPTH`. Iterative, so it cannot itself run out of stack."""
@@ -1074,12 +1083,15 @@ def _check_depth(value: Any) -> None:
 def loads_evidence(text: str) -> Any:
     """Evidence JSON text (an answer or an envelope) as Python values, for verification.
     DuplicateKeyError when any object, at any depth, repeats a key; NonFiniteNumberError on the
-    literals `NaN`, `Infinity` and `-Infinity`; NestingTooDeepError when arrays or objects are
+    literals `NaN`, `Infinity` and `-Infinity` and on numbers that overflow a float (`1e400`); NestingTooDeepError when arrays or objects are
     nested deeper than `MAX_EVIDENCE_DEPTH` (or than the parser can follow); ValueError when
     the text is not JSON."""
     try:
         data = json.loads(
-            text, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_non_finite
+            text,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_non_finite,
+            parse_float=_finite_float,
         )
     except RecursionError:
         raise NestingTooDeepError() from None

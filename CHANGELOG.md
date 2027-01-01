@@ -29,15 +29,19 @@ format or the API; such changes are listed under **Changed**.
   fails. With `COSMOS_LIVE_SUMMARY` set, the reasons of the stopped backends come first in the
   summary. Tests only; no SQL or number changes. See `CONTRIBUTING.md`.
 - `cosmos verify` rejects evidence JSON that holds the literal `NaN`, `Infinity` or
-  `-Infinity`, or that is nested too deeply (DEC-201): it exits `1` with
-  `evidence JSON has a non-finite number: <literal>` or `evidence JSON is nested too deeply`
-  before checking the signature, on one line and without a traceback. The three literals are
-  not JSON, so other parsers fail on them or read them another way; a file nested past the
+  `-Infinity`, a number too large for a float (such as `1e400` or `-1e400`), or that is nested
+  too deeply (DEC-201): it exits `1` with `evidence JSON has a non-finite number: <literal>`
+  or `evidence JSON is nested too deeply` before checking the signature, on one line and
+  without a traceback. This closes a signature bypass: an overflowing number read as infinity,
+  which the canonical JSON writes as `null`, so an envelope signed with a `null` (such as
+  `"as_of": null`) still verified after the `null` was replaced by `1e400`. The three literals
+  are not JSON, so other parsers fail on them or read them another way; a file nested past the
   parser's limit (such as 100,000 `[`) used to end in a `RecursionError` traceback. Arrays and
   objects may nest 200 levels deep (`evidence.MAX_EVIDENCE_DEPTH`); real evidence is a few
-  levels deep. This applies to a JSON answer, an envelope and the `--evidence` file of a CSV,
-  through `evidence.loads_evidence`. The server, MCP and console write a NaN or an infinity as
-  `null`, so their files verify as before. See `docs/architecture.md#signed-evidence`.
+  levels deep. Large finite numbers such as `1e308` still read as before. This applies to a
+  JSON answer, an envelope and the `--evidence` file of a CSV, through
+  `evidence.loads_evidence`. The server, MCP and console write a NaN or an infinity as `null`,
+  so their files verify as before. See `docs/architecture.md#signed-evidence`.
 - `cosmos verify` rejects evidence JSON in which any object, at any depth, repeats a key
   (DEC-193): it exits `1` with `evidence JSON has a duplicate key: "<key>"` before checking
   the signature. Parsers disagree on which of two repeated keys wins, so a signed answer could

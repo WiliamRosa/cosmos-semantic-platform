@@ -963,9 +963,9 @@ def verify(
 
     Exit codes: 0 the signature is valid and the rows match the signed `result.hash`;
     1 the evidence is unsigned, the signature is invalid, the evidence JSON repeats a key in
-    an object, holds NaN, Infinity or -Infinity or is nested too deeply, or the rows do not
-    match (a CSV whose header, a row or a value was changed); 2 a file or the key cannot be
-    read; 3 the
+    an object, holds NaN, Infinity, -Infinity or an overflowing number such as 1e400, or is
+    nested too deeply, or the rows do not match (a CSV whose header, a row or a value was
+    changed); 2 a file or the key cannot be read; 3 the
     signature is valid but the rows are NOT verified (the file has no rows, or not all of
     them, such as a CSV cut at the row limit, or they do not match while holding values the
     file cannot carry exactly: nulls that may be a NaN or infinity the server hashed, which

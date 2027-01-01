@@ -323,6 +323,24 @@ def test_loads_evidence_rejects_non_finite_literals(literal):
     }
 
 
+@pytest.mark.parametrize("literal", ["1e400", "-1e400", "1.5E+309", "-2e999"])
+def test_loads_evidence_rejects_overflowing_numbers(literal):
+    """DEC-201: a number too large for a float reads as infinity, which the canonical JSON
+    writes as null, so it must not parse."""
+    for text in [literal, f'{{"a": {literal}}}', f'{{"rows": [{{"x": [1.5, {literal}]}}]}}']:
+        with pytest.raises(NonFiniteNumberError) as caught:
+            loads_evidence(text)
+        assert caught.value.literal == literal
+        assert str(caught.value) == f"evidence JSON has a non-finite number: {literal}"
+    assert loads_evidence("[1e308, -1e308, 1.7976931348623157e308, 1e-400, 0.5]") == [
+        1e308,
+        -1e308,
+        1.7976931348623157e308,
+        0.0,
+        0.5,
+    ]
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -386,6 +404,40 @@ def test_verify_rejects_non_finite_literals(signed, tmp_path, literal):
         app, ["verify", str(csv), "--evidence", str(evidence), "--public-key", str(public)]
     )
     _assert_one_invalid_line(out, f"evidence JSON has a non-finite number: {literal}")
+
+
+@pytest.mark.parametrize("literal", ["1e400", "-1e400"])
+def test_verify_rejects_overflowing_numbers(signed, tmp_path, literal):
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    path = tmp_path / "answer.json"
+    path.write_text(_with_member(json.dumps(answer, indent=2), "extra", literal), encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    _assert_one_invalid_line(out, f"evidence JSON has a non-finite number: {literal}")
+
+
+@pytest.mark.parametrize("literal", ["1e400", "-1e400"])
+def test_overflowing_number_does_not_pass_for_a_signed_null(signed, tmp_path, keys, literal):
+    """Regression (security review of DEC-201): an envelope signed with `"as_of": null` kept a
+    valid signature when the null was replaced by 1e400, because the number read as infinity
+    and the canonical JSON writes infinity as null."""
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    evidence = answer["evidence"]
+    del evidence["signature"]
+    evidence["as_of"] = None
+    answer["evidence"] = EvidenceSigner(keys[2]).sign(evidence)
+    text = json.dumps(answer, indent=2)
+    assert text.count('"as_of": null') == 1
+    path = tmp_path / "answer.json"
+    path.write_text(text, encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    assert out.exit_code == 0, out.output  # the signed null verifies
+
+    path.write_text(text.replace('"as_of": null', f'"as_of": {literal}'), encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    _assert_one_invalid_line(out, f"evidence JSON has a non-finite number: {literal}")
+    assert "signature valid" not in out.output
 
 
 @pytest.mark.parametrize(
