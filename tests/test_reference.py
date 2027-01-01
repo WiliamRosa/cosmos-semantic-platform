@@ -1015,3 +1015,151 @@ def test_avg_windows_differ_from_the_average_of_daily_averages(avg_window_graph,
     # The facts each window reads pass the same row filters as the daily aggregate.
     applied = {f["applied_in"] for f in compiled.trace.row_filters}
     assert {"order_items_agg", "avg_quantity_facts_lookback_30_days"} <= applied
+
+
+# -- A rolling window by a joined model's dimension (#72) ----------------------------------
+# A96 runs on every database over the demo data, whose orders all have a customer and a day.
+# Here it runs on a copy with orders that have no customer (an unknown id and a null id) and
+# orders without a day (one for a customer with a segment, one for a customer without), and
+# each test shows the case fails against engine SQL broken in the way it guards against.
+ORPHAN_IDS = (900_001, 900_002)
+NO_DAY_IDS = (900_003, 900_004)
+
+
+@pytest.fixture(scope="module")
+def orphan_connector(tables):
+    from cosmos_semantic import demo_data
+    from cosmos_semantic.connectors import DataSourceConfig, connect
+
+    connector = connect(DataSourceConfig(type="duckdb"))
+    demo_data.load(connector, tables)
+    south = "SELECT MIN(customer_id) AS k FROM public.customers WHERE region = 'South' AND "
+    with_segment = connector.execute(south + "segment IS NOT NULL").to_pylist()[0]["k"]
+    without_segment = connector.execute(south + "segment IS NULL").to_pylist()[0]["k"]
+    assert with_segment is not None and without_segment is not None
+    day = "CAST(CURRENT_DATE AS TIMESTAMP) - INTERVAL 3 DAY + INTERVAL 10 HOUR"
+    connector.connection.execute(
+        "INSERT INTO public.orders (order_id, customer_id, ordered_at, status, amount, discount)"
+        f" VALUES ({ORPHAN_IDS[0]}, 987654, {day}, 'completed', 111.0, 0),"
+        f" ({ORPHAN_IDS[1]}, NULL, {day} - INTERVAL 40 DAY, 'completed', 222.0, 0),"
+        f" ({NO_DAY_IDS[0]}, {with_segment}, NULL, 'completed', 333.0, 0),"
+        f" ({NO_DAY_IDS[1]}, {without_segment}, NULL, 'completed', 444.0, 0)"
+    )
+    yield connector
+    connector.close()
+
+
+@pytest.fixture(scope="module")
+def no_row_filter_graph():
+    """The example without the customers' row filter, so orders without a customer stay in."""
+    data = load_project(EXAMPLE).model_dump(mode="json")
+    for model in data["semantic_models"]:
+        if model["name"] == "customers":
+            model["row_filters"] = []
+    return compile_project(Project.model_validate(data))
+
+
+def _a96_without_row_filter() -> ReferenceCase:
+    case = next(c for c in ADVANCED if c.id == "A96")
+    where = "  WHERE c.region = 'South'\n"
+    assert where in case.sql and all(where in s for s in case.sql_by_dialect.values())
+    return case.model_copy(
+        update={
+            "id": "A96-NO-ROW-FILTER",
+            "user": None,
+            "sql": case.sql.replace(where, ""),
+            "sql_by_dialect": {d: s.replace(where, "") for d, s in case.sql_by_dialect.items()},
+        }
+    )
+
+
+def _broken(monkeypatch, before: str, after: str) -> None:
+    """Makes the planner used by `run_case` return its SQL with ``before`` replaced."""
+    plan = Planner.plan
+
+    def broken_plan(self, *args, **kwargs):
+        compiled = plan(self, *args, **kwargs)
+        assert before in compiled.sql, compiled.sql
+        compiled.sql = compiled.sql.replace(before, after)
+        return compiled
+
+    monkeypatch.setattr(Planner, "plan", broken_plan)
+
+
+def test_rolling_window_by_a_joined_dimension_keeps_null_days_null(graph, orphan_connector):
+    """A96 passes on data with orders without a day, and each such order is a row of its own
+    whose value is null (#68), in its segment and in the null segment."""
+    case = next(c for c in ADVANCED if c.id == "A96")
+    assert run_case(case, graph, orphan_connector).status == "pass"
+    sql = Planner(graph, "duckdb").plan(case.request, Principal(user=case.user)).sql
+    rows = orphan_connector.execute(sql).to_pylist()
+    no_day = [r for r in rows if r["orders__ordered_at__day"] is None]
+    assert len(no_day) == 2
+    assert any(r["customers__segment"] is None for r in no_day)
+    assert all(r["revenue_rolling_7_days"] is None for r in no_day)
+    assert any(r["customers__segment"] is None and r["revenue_rolling_7_days"] for r in rows)
+
+
+def test_rolling_window_by_a_joined_dimension_keeps_orders_without_a_customer(
+    no_row_filter_graph, orphan_connector
+):
+    """Without the row filter, the orders without a customer are in the null segment's
+    windows, on the day of each and the six after it."""
+    case = _a96_without_row_filter()
+    result = run_case(case, no_row_filter_graph, orphan_connector)
+    assert result.status == "pass", result.detail
+    sql = Planner(no_row_filter_graph, "duckdb").plan(case.request).sql
+    rows = orphan_connector.execute(sql).to_pylist()
+    orphan_days = orphan_connector.execute(
+        "SELECT DATE_TRUNC('day', ordered_at) AS d FROM public.orders "
+        f"WHERE order_id IN {ORPHAN_IDS}"
+    ).to_pylist()
+    null_segment_days = {
+        r["orders__ordered_at__day"] for r in rows if r["customers__segment"] is None
+    }
+    assert {r["d"] for r in orphan_days} <= null_segment_days
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # An inner join drops the rows of the days without orders (the null day).
+        ("LEFT JOIN orders_agg AS prev", "JOIN orders_agg AS prev"),
+        # `=` never matches a null segment to itself: its windows come out null.
+        ("IS NOT DISTINCT FROM", "="),
+    ],
+    ids=["inner-join-window", "equals"],
+)
+def test_a96_fails_against_broken_window_sql(before, after, graph, orphan_connector, monkeypatch):
+    case = next(c for c in ADVANCED if c.id == "A96")
+    _broken(monkeypatch, before, after)
+    assert run_case(case, graph, orphan_connector).status == "fail"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # An inner join to the customers drops the orders without a customer.
+        (
+            "LEFT JOIN public.customers AS customers",
+            "INNER JOIN public.customers AS customers",
+        ),
+        ("LEFT JOIN orders_agg AS prev", "JOIN orders_agg AS prev"),
+        ("IS NOT DISTINCT FROM", "="),
+    ],
+    ids=["inner-join-customers", "inner-join-window", "equals"],
+)
+def test_a96_without_row_filter_fails_against_broken_sql(
+    before, after, no_row_filter_graph, orphan_connector, monkeypatch
+):
+    case = _a96_without_row_filter()
+    _broken(monkeypatch, before, after)
+    assert run_case(case, no_row_filter_graph, orphan_connector).status == "fail"
+
+
+def test_a96_equals_is_caught_on_the_demo_data(graph, duckdb_connector, monkeypatch):
+    """The demo data alone has customers without a segment, so every database's run of A96
+    catches `=` in place of the null-safe match."""
+    case = next(c for c in ADVANCED if c.id == "A96")
+    _broken(monkeypatch, "IS NOT DISTINCT FROM", "=")
+    assert run_case(case, graph, duckdb_connector).status == "fail"

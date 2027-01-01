@@ -17,6 +17,15 @@ format or the API; such changes are listed under **Changed**.
   `$` outside a tag, stay `USD`, and `[$€-2]`, `[$R$-416]` and `[$CAD]` read as before.
   Display label only; the numbers and the SQL do not change. See "Display formats" in
   `docs/interoperability.md#importing-power-bi`.
+- Reference case A96 (#72, DEC-197): a rolling 7-day revenue by the customer's segment, a
+  dimension of a joined model, with hand-written SQL (and a SQL Server version). Orders whose
+  customer has no segment form the null segment, matched null-safely inside the window, and an
+  order without a day is a row whose value is null, as A33 pins. A test runs it on a copy of
+  the demo data with orders that have no customer (an unknown id and a null id) and orders
+  without a day, with and without the customers' row filter, and shows that the case fails
+  when the engine's SQL joins the customers or the window with an inner join, or matches the
+  segment with `=` instead of `IS NOT DISTINCT FROM`. The Ossie, Cube and dbt round trips now
+  pass 101, 83 and 83 reference cases. Tests only; no SQL or number changes.
 
 ### Changed
 

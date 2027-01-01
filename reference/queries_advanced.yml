@@ -2634,3 +2634,49 @@ cases:
       dimensions: [orders.status]
       metric_filters: ["{revenue_share} > 0.1"]
     expect_error: QueryError
+
+  # -- A rolling window by a joined model's dimension (#72) -------------------
+  # The window of orders by the segment of their customer: an order whose customer has no
+  # segment, or that has no customer at all, falls into the null segment, a group of its own
+  # inside the window (groups are matched null-safely). An order without a day is a row whose
+  # value is null: no day is within 7 days of an unknown day (the contract A33 pins).
+  # Under the row filter an order without a customer has no region and is left out; a test in
+  # tests/test_reference.py runs this SQL without it, on data with orders that have no
+  # customer and no day, and shows that an inner join or `=` in the engine's SQL gives other rows.
+  - id: A96
+    category: tempo
+    phase: 3
+    title: Rolling 7-day revenue by the customer's segment (a joined model) with null segments
+    request:
+      metrics: [revenue_rolling_7_days]
+      dimensions: [customers.segment, orders.ordered_at__day]
+    user: { region: South }
+    sql: |
+      WITH f AS (
+        SELECT c.segment, o.ordered_at, o.amount
+        FROM public.orders o LEFT JOIN public.customers c ON c.customer_id = o.customer_id
+        WHERE c.region = 'South'
+      )
+      SELECT d.segment AS customers__segment, d.dd AS orders__ordered_at__day,
+             SUM(f.amount) AS revenue_rolling_7_days
+      FROM (SELECT DISTINCT segment, DATE_TRUNC('day', ordered_at) AS dd FROM f) d
+      LEFT JOIN f
+        ON (f.segment = d.segment OR (f.segment IS NULL AND d.segment IS NULL))
+        AND f.ordered_at >= d.dd - INTERVAL '6' DAY
+        AND f.ordered_at < d.dd + INTERVAL '1' DAY
+      GROUP BY d.segment, d.dd
+    sql_by_dialect:
+      tsql: |
+        WITH f AS (
+          SELECT c.segment, o.ordered_at, o.amount
+          FROM public.orders o LEFT JOIN public.customers c ON c.customer_id = o.customer_id
+          WHERE c.region = 'South'
+        )
+        SELECT d.segment AS customers__segment, d.dd AS orders__ordered_at__day,
+               SUM(f.amount) AS revenue_rolling_7_days
+        FROM (SELECT DISTINCT segment, DATETRUNC(day, ordered_at) AS dd FROM f) d
+        LEFT JOIN f
+          ON (f.segment = d.segment OR (f.segment IS NULL AND d.segment IS NULL))
+          AND f.ordered_at >= DATEADD(day, -6, d.dd)
+          AND f.ordered_at < DATEADD(day, 1, d.dd)
+        GROUP BY d.segment, d.dd
