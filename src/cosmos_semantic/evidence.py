@@ -1026,11 +1026,83 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
+# The most characters of a rejected number an error message quotes.
+MAX_LITERAL_SHOWN = 40
+
+
+class NonFiniteNumberError(ValueError):
+    """Evidence JSON with the literal `NaN`, `Infinity` or `-Infinity`, or a number too large
+    for a float such as `1e400` (DEC-201). The literals are not JSON, so other parsers fail on
+    them or read them differently; an overflowing number reads as infinity, which the canonical
+    JSON writes as null, so it would verify against a signature made over null. The server never
+    writes either (it writes a non-finite number as null)."""
+
+    def __init__(self, literal: str) -> None:
+        # The literal comes from the file: an overflowing number can be any length.
+        shown = literal if len(literal) <= MAX_LITERAL_SHOWN else literal[:MAX_LITERAL_SHOWN] + "…"
+        super().__init__(f"evidence JSON has a non-finite number: {shown}")
+        self.literal = literal
+
+
+# Arrays and objects nested deeper than this are refused (DEC-201). Evidence is a few levels
+# deep; past about a thousand, Python's json fails with RecursionError, and well before that
+# the recursive steps after parsing (the canonical JSON, the row hash) would.
+MAX_EVIDENCE_DEPTH = 200
+
+
+class NestingTooDeepError(ValueError):
+    """Evidence JSON whose arrays or objects are nested deeper than `MAX_EVIDENCE_DEPTH`, or
+    than the parser can follow (DEC-201)."""
+
+    def __init__(self) -> None:
+        super().__init__("evidence JSON is nested too deeply")
+
+
+def _reject_non_finite(literal: str) -> Any:
+    raise NonFiniteNumberError(literal)
+
+
+def _finite_float(literal: str) -> float:
+    value = float(literal)
+    if math.isinf(value):  # an overflowing number such as 1e400; NaN cannot be written
+        raise NonFiniteNumberError(literal)
+    return value
+
+
+def _check_depth(value: Any) -> None:
+    """NestingTooDeepError when ``value`` nests lists or dicts deeper than
+    `MAX_EVIDENCE_DEPTH`. Iterative, so it cannot itself run out of stack."""
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, dict):
+            children = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        if depth >= MAX_EVIDENCE_DEPTH:
+            raise NestingTooDeepError()
+        stack.extend((child, depth + 1) for child in children)
+
+
 def loads_evidence(text: str) -> Any:
     """Evidence JSON text (an answer or an envelope) as Python values, for verification.
-    DuplicateKeyError when any object, at any depth, repeats a key; ValueError when the text
-    is not JSON."""
-    return json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+    DuplicateKeyError when any object, at any depth, repeats a key; NonFiniteNumberError on the
+    literals `NaN`, `Infinity` and `-Infinity` and on numbers that overflow a float (`1e400`); NestingTooDeepError when arrays or objects are
+    nested deeper than `MAX_EVIDENCE_DEPTH` (or than the parser can follow); ValueError when
+    the text is not JSON."""
+    try:
+        data = json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_non_finite,
+            parse_float=_finite_float,
+        )
+    except RecursionError:
+        raise NestingTooDeepError() from None
+    _check_depth(data)
+    return data
 
 
 def json_ready(value: Any) -> Any:

@@ -162,7 +162,31 @@ class ChangeRequest(BaseModel):
     rules_as_of: dt.date | None = None
 
 
+def _finite_key(key: Any) -> Any:
+    if isinstance(key, float) and not math.isfinite(key):
+        return json.dumps(key)  # "NaN", "Infinity", "-Infinity"
+    return key
+
+
+def finite(value: Any) -> Any:
+    """``value`` with every NaN and infinity, at any depth, as None; nothing else changes. A
+    non-finite dict key becomes the text JSON would have written for it (`"NaN"`)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {_finite_key(k): finite(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [finite(v) for v in value]
+    return value
+
+
 def jsonable(value: Any) -> Any:
+    """A result value as the API, MCP and `cosmos query --json` send it: decimals as floats, NaN
+    and infinity as null, dates as ISO text, bytes as hex. In a list (a list-valued dimension),
+    tuple or dict (a struct), only NaN and infinity change, to null (DEC-201): the other values
+    are left as they are, since `result_hash` hashes a nested value as its `str()` text."""
+    if isinstance(value, dict | list | tuple):
+        return finite(value)
     if isinstance(value, decimal.Decimal):
         return float(value)
     if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):

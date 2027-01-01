@@ -26,8 +26,11 @@ from cosmos_semantic.connectors import ConnectionsFile, DataSourceConfig  # noqa
 from cosmos_semantic.engine import Engine  # noqa: E402
 from cosmos_semantic.errors import ModelError  # noqa: E402
 from cosmos_semantic.evidence import (  # noqa: E402
+    MAX_EVIDENCE_DEPTH,
     DuplicateKeyError,
     EvidenceSigner,
+    NestingTooDeepError,
+    NonFiniteNumberError,
     canonical_json,
     loads_evidence,
     public_key_id,
@@ -305,6 +308,173 @@ def test_loads_evidence_rejects_duplicates_at_any_depth():
         loads_evidence("{")
 
 
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_loads_evidence_rejects_non_finite_literals(literal):
+    """DEC-201: Python's json reads these by default, but they are not JSON."""
+    for text in [literal, f'{{"a": {literal}}}', f'{{"rows": [{{"x": [1, {literal}]}}]}}']:
+        with pytest.raises(NonFiniteNumberError) as caught:
+            loads_evidence(text)
+        assert caught.value.literal == literal
+        assert str(caught.value) == f"evidence JSON has a non-finite number: {literal}"
+    # Text that merely holds the words, and large finite numbers, still parse.
+    assert loads_evidence(f'{{"{literal}": "{literal}", "n": 1e308}}') == {
+        literal: literal,
+        "n": 1e308,
+    }
+
+
+@pytest.mark.parametrize("literal", ["1e400", "-1e400", "1.5E+309", "-2e999"])
+def test_loads_evidence_rejects_overflowing_numbers(literal):
+    """DEC-201: a number too large for a float reads as infinity, which the canonical JSON
+    writes as null, so it must not parse."""
+    for text in [literal, f'{{"a": {literal}}}', f'{{"rows": [{{"x": [1.5, {literal}]}}]}}']:
+        with pytest.raises(NonFiniteNumberError) as caught:
+            loads_evidence(text)
+        assert caught.value.literal == literal
+        assert str(caught.value) == f"evidence JSON has a non-finite number: {literal}"
+    assert loads_evidence("[1e308, -1e308, 1.7976931348623157e308, 1e-400, 0.5]") == [
+        1e308,
+        -1e308,
+        1.7976931348623157e308,
+        0.0,
+        0.5,
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[" * 100000 + "]" * 100000,
+        '{"a": ' * 100000 + "1" + "}" * 100000,
+        "[" * (MAX_EVIDENCE_DEPTH + 1) + "]" * (MAX_EVIDENCE_DEPTH + 1),  # parses, too deep
+        '{"rows": ' + "[" * MAX_EVIDENCE_DEPTH + "]" * MAX_EVIDENCE_DEPTH + "}",
+    ],
+    ids=["arrays", "objects", "past-limit", "past-limit-nested"],
+)
+def test_loads_evidence_rejects_deep_nesting(text):
+    with pytest.raises(NestingTooDeepError) as caught:
+        loads_evidence(text)
+    assert str(caught.value) == "evidence JSON is nested too deeply"
+
+
+def test_loads_evidence_rejects_deep_unclosed_input_cleanly():
+    """Deep and unclosed: Python 3.13 and earlier hit the recursion limit first (nested too
+    deeply), Python 3.14 reports the missing end (a JSON decode error). Either way it is a
+    ValueError the CLI turns into one line, never a RecursionError."""
+    with pytest.raises(ValueError) as caught:
+        loads_evidence("[" * 100000)
+    assert isinstance(caught.value, (NestingTooDeepError, json.JSONDecodeError))
+
+
+def test_loads_evidence_accepts_nesting_up_to_the_limit():
+    depth = MAX_EVIDENCE_DEPTH
+    assert loads_evidence("[" * depth + "]" * depth) is not None
+    assert loads_evidence('{"a": ' * depth + "1" + "}" * depth) is not None
+
+
+def _with_member(text: str, member: str, value: str) -> str:
+    """``text`` (an answer or an envelope) with ``"member": value`` added as the first member of
+    its top-level object."""
+    at = text.index("{") + 1
+    return text[:at] + f'"{member}": {value}, ' + text[at:]
+
+
+def _assert_one_invalid_line(out, message: str) -> None:
+    assert out.exit_code == 1, out.output
+    assert out.exception is None or isinstance(out.exception, SystemExit), out.exception
+    assert "Traceback" not in out.output
+    assert out.output.strip().splitlines() == [out.output.strip()]
+    assert out.output.startswith("invalid: ") and out.output.rstrip().endswith(message)
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_verify_rejects_non_finite_literals(signed, tmp_path, literal):
+    """DEC-201: a literal that is not JSON fails as invalid evidence, before the signature."""
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    text = json.dumps(answer, ensure_ascii=False, indent=2)
+    path = tmp_path / "answer.json"
+    for changed in [
+        _with_member(text, "extra", literal),  # top level of the answer
+        text.replace('"as_of": ', f'"as_of": {literal}, "was_as_of": ', 1),  # in the envelope
+    ]:
+        path.write_text(changed, encoding="utf-8")
+        out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+        _assert_one_invalid_line(out, f"evidence JSON has a non-finite number: {literal}")
+
+    evidence = tmp_path / "answer-evidence.json"
+    evidence.write_text(
+        _with_member(json.dumps(answer["evidence"], indent=2), "extra", literal), encoding="utf-8"
+    )
+    csv = tmp_path / "answer.csv"
+    csv.write_text("x\n1\n", encoding="utf-8")
+    out = runner.invoke(
+        app, ["verify", str(csv), "--evidence", str(evidence), "--public-key", str(public)]
+    )
+    _assert_one_invalid_line(out, f"evidence JSON has a non-finite number: {literal}")
+
+
+@pytest.mark.parametrize("literal", ["1e400", "-1e400"])
+def test_verify_rejects_overflowing_numbers(signed, tmp_path, literal):
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    path = tmp_path / "answer.json"
+    path.write_text(_with_member(json.dumps(answer, indent=2), "extra", literal), encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    _assert_one_invalid_line(out, f"evidence JSON has a non-finite number: {literal}")
+
+
+@pytest.mark.parametrize("literal", ["1e400", "-1e400"])
+def test_overflowing_number_does_not_pass_for_a_signed_null(signed, tmp_path, keys, literal):
+    """Regression (security review of DEC-201): an envelope signed with `"as_of": null` kept a
+    valid signature when the null was replaced by 1e400, because the number read as infinity
+    and the canonical JSON writes infinity as null."""
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    evidence = answer["evidence"]
+    del evidence["signature"]
+    evidence["as_of"] = None
+    answer["evidence"] = EvidenceSigner(keys[2]).sign(evidence)
+    text = json.dumps(answer, indent=2)
+    assert text.count('"as_of": null') == 1
+    path = tmp_path / "answer.json"
+    path.write_text(text, encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    assert out.exit_code == 0, out.output  # the signed null verifies
+
+    path.write_text(text.replace('"as_of": null', f'"as_of": {literal}'), encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    _assert_one_invalid_line(out, f"evidence JSON has a non-finite number: {literal}")
+    assert "signature valid" not in out.output
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"a": ' * 100000 + "1" + "}" * 100000,
+        '{"evidence": {"result": {}}, "rows": '
+        + "[" * MAX_EVIDENCE_DEPTH
+        + "]" * MAX_EVIDENCE_DEPTH
+        + "}",
+    ],
+    ids=["objects", "past-limit"],
+)
+def test_verify_rejects_deep_nesting(signed, tmp_path, text):
+    _, public = signed
+    path = tmp_path / "deep.json"
+    path.write_text(text, encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    _assert_one_invalid_line(out, "evidence JSON is nested too deeply")
+    evidence = tmp_path / "deep-evidence.json"
+    evidence.write_text(text, encoding="utf-8")
+    csv = tmp_path / "answer.csv"
+    csv.write_text("x\n1\n", encoding="utf-8")
+    out = runner.invoke(
+        app, ["verify", str(csv), "--evidence", str(evidence), "--public-key", str(public)]
+    )
+    _assert_one_invalid_line(out, "evidence JSON is nested too deeply")
+
+
 def test_evidence_download_verifies_without_rows(signed, tmp_path):
     """The console's "Download evidence" file (DEC-94) is the envelope alone, written by
     JavaScript (`JSON.stringify`), which writes 1.0 as 1."""
@@ -439,3 +609,173 @@ def test_the_key_never_reaches_answers_logs_or_audit(signed, tmp_path, keys, cap
     for haystack in (text, audit, caplog.text, repr(service.signer), repr(vars(service))):
         assert body not in haystack
         assert "PRIVATE KEY" not in haystack
+
+
+def test_jsonable_converts_only_non_finite_numbers_inside_containers():
+    """DEC-201: inside a list or struct only NaN and infinity change (to null); a nested
+    decimal or timestamp is left as it is, since `result_hash` hashes it as its `str()` text."""
+    import datetime as dt
+    import decimal
+
+    from cosmos_semantic.service import jsonable
+
+    value = [float("-inf"), (float("nan"), 1.5), {"x": float("inf"), "y": [2.0]}]
+    assert jsonable(value) == [None, [None, 1.5], {"x": None, "y": [2.0]}]
+    nested = [
+        decimal.Decimal("23.66"),
+        dt.datetime(2024, 12, 8, 15, 18),
+        b"ab",
+        {"d": dt.date(2024, 1, 2), "b": b"\x00"},
+    ]
+    converted = jsonable(nested)
+    assert converted == nested
+    assert type(converted[0]) is decimal.Decimal and type(converted[2]) is bytes
+    assert jsonable({float("nan"): 1}) == {"NaN": 1}
+    # Top-level values convert as before.
+    assert jsonable(float("nan")) is None and jsonable(1.5) == 1.5
+    assert jsonable(decimal.Decimal("23.66")) == 23.66
+    assert jsonable(dt.datetime(2024, 12, 8, 15, 18)) == "2024-12-08T15:18:00"
+
+
+def _answer_with_dimension(tables, tmp_path, monkeypatch, keys, expr, metric, setup=()):
+    """A signed answer by `metric` and a dimension ``extra`` with SQL ``expr`` added to a copy of
+    the example model, on its own DuckDB after running the ``setup`` statements; and the path of
+    the public key."""
+    import shutil
+
+    from cosmos_semantic import demo_data
+    from cosmos_semantic.compiler import compile_project
+    from cosmos_semantic.connectors import connect
+    from cosmos_semantic.loader import load_project
+
+    from .conftest import EXAMPLE
+
+    model = tmp_path / "semantic"
+    shutil.copytree(EXAMPLE, model)
+    sales = model / "sales.yml"
+    text = sales.read_text(encoding="utf-8")
+    status = "      - name: status\n        type: categorical\n"
+    assert status in text
+    added = f"      - name: extra\n        type: categorical\n        expr: {json.dumps(expr)}\n"
+    sales.write_text(text.replace(status, status + added, 1), encoding="utf-8")
+    graph = compile_project(load_project(model))
+    connector = connect(DataSourceConfig(type="duckdb"))
+    private_pem, public_pem, _ = keys
+    monkeypatch.setenv("COSMOS_EVIDENCE_SIGNING_KEY", private_pem)
+    monkeypatch.delenv("COSMOS_EVIDENCE_KEY_ID", raising=False)
+    try:
+        demo_data.load(connector, tables)
+        for statement in setup:
+            connector._con.execute(statement)
+        service = _service(graph, connector, tmp_path)
+        request = QueryRequest(metrics=[metric], dimensions=["orders.extra"])
+        answer = service.query(request, Principal(channel="cli"))
+    finally:
+        connector.close()
+    public = tmp_path / "key.pub"
+    public.write_bytes(public_pem)
+    return answer, public
+
+
+def _verify_json_output(tmp_path, answer, public):
+    """`verify` on ``answer`` written as `cosmos query --json` writes it."""
+    from cosmos_semantic.cli import _json_text
+
+    text = _json_text(answer)
+    assert "Infinity" not in text and "NaN" not in text
+    loads_evidence(text)
+    path = tmp_path / "answer.json"
+    path.write_text(text, encoding="utf-8")
+    return runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+
+
+def test_list_dimension_with_non_finite_values_is_not_rejected(tables, tmp_path, monkeypatch, keys):
+    """DEC-201: a list-valued dimension holding -inf or NaN is written with null for them, as a
+    top-level value is, so the `--json` answer is strict JSON that `verify` reads: it reports
+    the rows as not verified (exit 3, nulls may stand for non-finite values), never `invalid:`.
+    The signed `result.hash` is computed from the database's values, not the written ones."""
+    low = "(select min(order_id) from public.orders)"
+    setup = [
+        "alter table public.orders alter amount type double",
+        f"update public.orders set amount = '-inf'::double where order_id = {low}",
+        f"update public.orders set amount = 'nan'::double where order_id = {low} + 1",
+    ]
+    answer, public = _answer_with_dimension(
+        tables, tmp_path, monkeypatch, keys, "[amount]", "order_count", setup
+    )
+    values = [row["orders__extra"] for row in answer["rows"]]
+    assert values.count([None]) == 2  # -inf and NaN
+    assert all(isinstance(v, list) and len(v) == 1 for v in values)
+    out = _verify_json_output(tmp_path, answer, public)
+    assert out.exit_code == 3, out.output
+    assert "signature valid" in out.output and "contain nulls" in out.output
+    assert "invalid:" not in out.output
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "[CAST(amount AS DECIMAL(10,2))]",
+        "[ordered_at]",
+        "{'a': CAST(amount AS DECIMAL(10,2)), 'd': CAST(ordered_at AS DATE)}",
+    ],
+    ids=["decimal-list", "timestamp-list", "decimal-date-struct"],
+)
+def test_nested_decimals_and_dates_still_verify(tables, tmp_path, monkeypatch, keys, expr):
+    """Regression (DEC-201 review): a list or struct value holding a decimal, a timestamp or a
+    date is written as before, so an untouched `--json` answer still verifies (exit 0)."""
+    answer, public = _answer_with_dimension(tables, tmp_path, monkeypatch, keys, expr, "revenue")
+    out = _verify_json_output(tmp_path, answer, public)
+    assert out.exit_code == 0, out.output
+    assert "result_hash matches" in out.output
+
+
+def test_json_output_writes_non_finite_numbers_as_null():
+    import datetime as dt
+    import decimal
+
+    from cosmos_semantic.cli import _json_text
+
+    text = _json_text({"a": float("inf"), "b": [float("nan"), 1.5], "c": {"d": float("-inf")}})
+    assert json.loads(text) == {"a": None, "b": [None, 1.5], "c": {"d": None}}
+    # Anything else is written as before (`default=str`).
+    nested = {"x": [decimal.Decimal("23.66"), dt.datetime(2024, 12, 8, 15, 18)]}
+    assert json.loads(_json_text(nested)) == {"x": ["23.66", "2024-12-08 15:18:00"]}
+    # A non-finite dict key is written as its text, as before, rather than failing.
+    assert json.loads(_json_text({"k": {float("nan"): 1, float("-inf"): 2}})) == {
+        "k": {"NaN": 1, "-Infinity": 2}
+    }
+
+
+def test_a_long_overflowing_number_is_quoted_in_part(signed, tmp_path):
+    """The rejected number comes from the file: the message quotes at most 40 characters."""
+    _, public = signed
+    literal = "1" + "0" * 100_000 + ".0"
+    with pytest.raises(NonFiniteNumberError) as caught:
+        loads_evidence(f'{{"a": {literal}}}')
+    assert caught.value.literal == literal
+    assert str(caught.value) == f"evidence JSON has a non-finite number: {literal[:40]}…"
+    path = tmp_path / "long.json"
+    path.write_text(f'{{"a": {literal}}}', encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    assert out.exit_code == 1, out.output
+    assert len(out.output) < 300 + len(str(path))
+    assert out.output.rstrip().endswith(f"{literal[:40]}…")
+
+
+def test_verify_answers_deep_unclosed_input_in_one_line(signed, tmp_path):
+    """Deep and unclosed input is refused with one line and no traceback on every Python: as
+    nested too deeply (exit 1) where json hits the recursion limit first, or as unreadable JSON
+    (exit 2) where json reports the missing end first (Python 3.14)."""
+    _, public = signed
+    path = tmp_path / "deep.json"
+    path.write_text("[" * 100000, encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    assert out.exception is None or isinstance(out.exception, SystemExit), out.exception
+    assert "Traceback" not in out.output
+    assert out.output.strip().splitlines() == [out.output.strip()]
+    if out.exit_code == 1:
+        assert out.output.rstrip().endswith("evidence JSON is nested too deeply")
+    else:
+        assert out.exit_code == 2, out.output
+        assert "as JSON" in out.output

@@ -539,7 +539,7 @@ def query(
     except errors.CosmosError as exc:
         _fail(exc)
     if as_json:
-        typer.echo(json.dumps(result, default=str, ensure_ascii=False, indent=2))
+        typer.echo(_json_text(result))
         return
     if as_csv:
         sys.stdout.write(_csv_text(result))
@@ -840,7 +840,7 @@ def explain_change(
         typer.secho(text, fg=typer.colors.BRIGHT_BLACK, err=True)
 
     if as_json:
-        typer.echo(json.dumps(result, default=str, ensure_ascii=False, indent=2))
+        typer.echo(_json_text(result))
         return
     if as_csv:
         sys.stdout.write(_change_csv(result))
@@ -963,7 +963,9 @@ def verify(
 
     Exit codes: 0 the signature is valid and the rows match the signed `result.hash`;
     1 the evidence is unsigned, the signature is invalid, the evidence JSON repeats a key in
-    an object, or the rows do not match (a CSV whose header, a row or a value was changed); 2 a file or the key cannot be read; 3 the
+    an object, holds NaN, Infinity, -Infinity or an overflowing number such as 1e400, or is
+    nested too deeply, or the rows do not match (a CSV whose header, a row or a value was
+    changed); 2 a file or the key cannot be read; 3 the
     signature is valid but the rows are NOT verified (the file has no rows, or not all of
     them, such as a CSV cut at the row limit, or they do not match while holding values the
     file cannot carry exactly: nulls that may be a NaN or infinity the server hashed, which
@@ -976,6 +978,8 @@ def verify(
     """
     from cosmos_semantic.evidence import (
         DuplicateKeyError,
+        NestingTooDeepError,
+        NonFiniteNumberError,
         SignatureError,
         csv_rows_match_result_hash,
         load_public_key,
@@ -995,6 +999,8 @@ def verify(
             data = loads_evidence(path.read_text(encoding="utf-8"))
         except DuplicateKeyError as exc:  # DEC-193: one reading for every parser
             stop(f'invalid: {path}: evidence JSON has a duplicate key: "{_printable(exc.key)}"', 1)
+        except (NonFiniteNumberError, NestingTooDeepError) as exc:  # DEC-201: not JSON
+            stop(f"invalid: {path}: {exc}", 1)
         except (OSError, UnicodeDecodeError, ValueError):
             stop(f"error: cannot read {path} as JSON", 2)
         if isinstance(data, dict) and isinstance(data.get("evidence"), dict):
@@ -1084,7 +1090,7 @@ def verify(
             3,
         )
     if not rows_match_result_hash(envelope, rows):
-        if any(isinstance(row, dict) and None in row.values() for row in rows):
+        if any(isinstance(row, dict) and _has_null(row) for row in rows):
             # The server hashes NaN and infinity as they are, while JSON carries null for them,
             # so a mismatch with nulls in the rows cannot be told from a change.
             stop(
@@ -1100,6 +1106,26 @@ def verify(
             1,
         )
     typer.secho(f"result_hash matches the {len(rows)} rows", fg=typer.colors.GREEN)
+
+
+def _json_text(result: object) -> str:
+    """An answer as `--json` writes it: strict JSON (DEC-201), since NaN and Infinity are not
+    JSON and `cosmos verify` refuses them; they are written as null. Other values are written
+    as before: a nested decimal or timestamp as its `str()` text, as `result_hash` hashes it."""
+    from cosmos_semantic.service import finite
+
+    return json.dumps(finite(result), default=str, ensure_ascii=False, indent=2, allow_nan=False)
+
+
+def _has_null(value: object) -> bool:
+    """Whether ``value`` holds a null at any depth, such as in a list-valued dimension."""
+    if value is None:
+        return True
+    if isinstance(value, dict):
+        return any(_has_null(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_null(v) for v in value)
+    return False
 
 
 def _printable(value: object, limit: int = 200) -> str:
