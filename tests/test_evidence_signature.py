@@ -604,23 +604,39 @@ def test_the_key_never_reaches_answers_logs_or_audit(signed, tmp_path, keys, cap
         assert "PRIVATE KEY" not in haystack
 
 
-def test_jsonable_converts_non_finite_numbers_at_any_depth():
+def test_jsonable_converts_only_non_finite_numbers_inside_containers():
+    """DEC-201: inside a list or struct only NaN and infinity change (to null); a nested
+    decimal or timestamp is left as it is, since `result_hash` hashes it as its `str()` text."""
+    import datetime as dt
+    import decimal
+
     from cosmos_semantic.service import jsonable
 
     value = [float("-inf"), (float("nan"), 1.5), {"x": float("inf"), "y": [2.0]}]
     assert jsonable(value) == [None, [None, 1.5], {"x": None, "y": [2.0]}]
+    nested = [
+        decimal.Decimal("23.66"),
+        dt.datetime(2024, 12, 8, 15, 18),
+        b"ab",
+        {"d": dt.date(2024, 1, 2), "b": b"\x00"},
+    ]
+    converted = jsonable(nested)
+    assert converted == nested
+    assert type(converted[0]) is decimal.Decimal and type(converted[2]) is bytes
+    assert jsonable({float("nan"): 1}) == {"NaN": 1}
+    # Top-level values convert as before.
     assert jsonable(float("nan")) is None and jsonable(1.5) == 1.5
+    assert jsonable(decimal.Decimal("23.66")) == 23.66
+    assert jsonable(dt.datetime(2024, 12, 8, 15, 18)) == "2024-12-08T15:18:00"
 
 
-def test_list_dimension_with_non_finite_values_is_not_rejected(tables, tmp_path, monkeypatch, keys):
-    """DEC-201: a list-valued dimension holding -inf or NaN is written with null for them, as a
-    top-level value is, so the `--json` answer is strict JSON that `verify` reads: it reports
-    the rows as not verified (exit 3, nulls may stand for non-finite values), never `invalid:`.
-    The signed `result.hash` is computed from the database's values, not the written ones."""
+def _answer_with_dimension(tables, tmp_path, monkeypatch, keys, expr, metric, setup=()):
+    """A signed answer by `metric` and a dimension ``extra`` with SQL ``expr`` added to a copy of
+    the example model, on its own DuckDB after running the ``setup`` statements; and the path of
+    the public key."""
     import shutil
 
     from cosmos_semantic import demo_data
-    from cosmos_semantic.cli import _json_text
     from cosmos_semantic.compiler import compile_project
     from cosmos_semantic.connectors import connect
     from cosmos_semantic.loader import load_project
@@ -633,53 +649,108 @@ def test_list_dimension_with_non_finite_values_is_not_rejected(tables, tmp_path,
     text = sales.read_text(encoding="utf-8")
     status = "      - name: status\n        type: categorical\n"
     assert status in text
-    sales.write_text(
-        text.replace(
-            status,
-            status
-            + '      - name: amount_list\n        type: categorical\n        expr: "[amount]"\n',
-            1,
-        ),
-        encoding="utf-8",
-    )
+    added = f"      - name: extra\n        type: categorical\n        expr: {json.dumps(expr)}\n"
+    sales.write_text(text.replace(status, status + added, 1), encoding="utf-8")
     graph = compile_project(load_project(model))
     connector = connect(DataSourceConfig(type="duckdb"))
+    private_pem, public_pem, _ = keys
+    monkeypatch.setenv("COSMOS_EVIDENCE_SIGNING_KEY", private_pem)
+    monkeypatch.delenv("COSMOS_EVIDENCE_KEY_ID", raising=False)
     try:
         demo_data.load(connector, tables)
-        raw = connector._con
-        raw.execute("alter table public.orders alter amount type double")
-        query = "select order_id from public.orders order by 1 limit 2"
-        ids = [r[0] for r in raw.execute(query).fetchall()]
-        raw.execute(f"update public.orders set amount = '-inf'::double where order_id = {ids[0]}")
-        raw.execute(f"update public.orders set amount = 'nan'::double where order_id = {ids[1]}")
-
-        private_pem, public_pem, _ = keys
-        monkeypatch.setenv("COSMOS_EVIDENCE_SIGNING_KEY", private_pem)
-        monkeypatch.delenv("COSMOS_EVIDENCE_KEY_ID", raising=False)
+        for statement in setup:
+            connector._con.execute(statement)
         service = _service(graph, connector, tmp_path)
-        request = QueryRequest(metrics=["order_count"], dimensions=["orders.amount_list"])
+        request = QueryRequest(metrics=[metric], dimensions=["orders.extra"])
         answer = service.query(request, Principal(channel="cli"))
     finally:
         connector.close()
-    values = [row["orders__amount_list"] for row in answer["rows"]]
-    assert values.count([None]) == 2  # -inf and NaN
-    assert all(isinstance(v, list) and len(v) == 1 for v in values)
-
-    text = _json_text(answer)  # as `cosmos query --json` writes it
-    assert "Infinity" not in text and "NaN" not in text
-    loads_evidence(text)
     public = tmp_path / "key.pub"
     public.write_bytes(public_pem)
+    return answer, public
+
+
+def _verify_json_output(tmp_path, answer, public):
+    """`verify` on ``answer`` written as `cosmos query --json` writes it."""
+    from cosmos_semantic.cli import _json_text
+
+    text = _json_text(answer)
+    assert "Infinity" not in text and "NaN" not in text
+    loads_evidence(text)
     path = tmp_path / "answer.json"
     path.write_text(text, encoding="utf-8")
-    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    return runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+
+
+def test_list_dimension_with_non_finite_values_is_not_rejected(tables, tmp_path, monkeypatch, keys):
+    """DEC-201: a list-valued dimension holding -inf or NaN is written with null for them, as a
+    top-level value is, so the `--json` answer is strict JSON that `verify` reads: it reports
+    the rows as not verified (exit 3, nulls may stand for non-finite values), never `invalid:`.
+    The signed `result.hash` is computed from the database's values, not the written ones."""
+    low = "(select min(order_id) from public.orders)"
+    setup = [
+        "alter table public.orders alter amount type double",
+        f"update public.orders set amount = '-inf'::double where order_id = {low}",
+        f"update public.orders set amount = 'nan'::double where order_id = {low} + 1",
+    ]
+    answer, public = _answer_with_dimension(
+        tables, tmp_path, monkeypatch, keys, "[amount]", "order_count", setup
+    )
+    values = [row["orders__extra"] for row in answer["rows"]]
+    assert values.count([None]) == 2  # -inf and NaN
+    assert all(isinstance(v, list) and len(v) == 1 for v in values)
+    out = _verify_json_output(tmp_path, answer, public)
     assert out.exit_code == 3, out.output
     assert "signature valid" in out.output and "contain nulls" in out.output
     assert "invalid:" not in out.output
 
 
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "[CAST(amount AS DECIMAL(10,2))]",
+        "[ordered_at]",
+        "{'a': CAST(amount AS DECIMAL(10,2)), 'd': CAST(ordered_at AS DATE)}",
+    ],
+    ids=["decimal-list", "timestamp-list", "decimal-date-struct"],
+)
+def test_nested_decimals_and_dates_still_verify(tables, tmp_path, monkeypatch, keys, expr):
+    """Regression (DEC-201 review): a list or struct value holding a decimal, a timestamp or a
+    date is written as before, so an untouched `--json` answer still verifies (exit 0)."""
+    answer, public = _answer_with_dimension(tables, tmp_path, monkeypatch, keys, expr, "revenue")
+    out = _verify_json_output(tmp_path, answer, public)
+    assert out.exit_code == 0, out.output
+    assert "result_hash matches" in out.output
+
+
 def test_json_output_writes_non_finite_numbers_as_null():
+    import datetime as dt
+    import decimal
+
     from cosmos_semantic.cli import _json_text
 
     text = _json_text({"a": float("inf"), "b": [float("nan"), 1.5], "c": {"d": float("-inf")}})
     assert json.loads(text) == {"a": None, "b": [None, 1.5], "c": {"d": None}}
+    # Anything else is written as before (`default=str`).
+    nested = {"x": [decimal.Decimal("23.66"), dt.datetime(2024, 12, 8, 15, 18)]}
+    assert json.loads(_json_text(nested)) == {"x": ["23.66", "2024-12-08 15:18:00"]}
+    # A non-finite dict key is written as its text, as before, rather than failing.
+    assert json.loads(_json_text({"k": {float("nan"): 1, float("-inf"): 2}})) == {
+        "k": {"NaN": 1, "-Infinity": 2}
+    }
+
+
+def test_a_long_overflowing_number_is_quoted_in_part(signed, tmp_path):
+    """The rejected number comes from the file: the message quotes at most 40 characters."""
+    _, public = signed
+    literal = "1" + "0" * 100_000 + ".0"
+    with pytest.raises(NonFiniteNumberError) as caught:
+        loads_evidence(f'{{"a": {literal}}}')
+    assert caught.value.literal == literal
+    assert str(caught.value) == f"evidence JSON has a non-finite number: {literal[:40]}…"
+    path = tmp_path / "long.json"
+    path.write_text(f'{{"a": {literal}}}', encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    assert out.exit_code == 1, out.output
+    assert len(out.output) < 300 + len(str(path))
+    assert out.output.rstrip().endswith(f"{literal[:40]}…")

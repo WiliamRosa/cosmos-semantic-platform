@@ -1026,6 +1026,10 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
+# The most characters of a rejected number an error message quotes.
+MAX_LITERAL_SHOWN = 40
+
+
 class NonFiniteNumberError(ValueError):
     """Evidence JSON with the literal `NaN`, `Infinity` or `-Infinity`, or a number too large
     for a float such as `1e400` (DEC-201). The literals are not JSON, so other parsers fail on
@@ -1034,7 +1038,9 @@ class NonFiniteNumberError(ValueError):
     writes either (it writes a non-finite number as null)."""
 
     def __init__(self, literal: str) -> None:
-        super().__init__(f"evidence JSON has a non-finite number: {literal}")
+        # The literal comes from the file: an overflowing number can be any length.
+        shown = literal if len(literal) <= MAX_LITERAL_SHOWN else literal[:MAX_LITERAL_SHOWN] + "…"
+        super().__init__(f"evidence JSON has a non-finite number: {shown}")
         self.literal = literal
 
 

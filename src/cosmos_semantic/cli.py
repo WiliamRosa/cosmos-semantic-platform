@@ -8,7 +8,6 @@ import csv
 import datetime as dt
 import io
 import json
-import math
 import sys
 from pathlib import Path
 from typing import Annotated, Literal, NoReturn
@@ -1109,22 +1108,13 @@ def verify(
     typer.secho(f"result_hash matches the {len(rows)} rows", fg=typer.colors.GREEN)
 
 
-def _finite(value: object) -> object:
-    """``value`` with every NaN and infinity, at any depth, as None, as the API writes them;
-    nothing else changes."""
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, dict):
-        return {k: _finite(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [_finite(v) for v in value]
-    return value
-
-
 def _json_text(result: object) -> str:
     """An answer as `--json` writes it: strict JSON (DEC-201), since NaN and Infinity are not
-    JSON and `cosmos verify` refuses them; they are written as null."""
-    return json.dumps(_finite(result), default=str, ensure_ascii=False, indent=2, allow_nan=False)
+    JSON and `cosmos verify` refuses them; they are written as null. Other values are written
+    as before: a nested decimal or timestamp as its `str()` text, as `result_hash` hashes it."""
+    from cosmos_semantic.service import finite
+
+    return json.dumps(finite(result), default=str, ensure_ascii=False, indent=2, allow_nan=False)
 
 
 def _has_null(value: object) -> bool:
