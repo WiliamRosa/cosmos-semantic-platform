@@ -26,8 +26,11 @@ from cosmos_semantic.connectors import ConnectionsFile, DataSourceConfig  # noqa
 from cosmos_semantic.engine import Engine  # noqa: E402
 from cosmos_semantic.errors import ModelError  # noqa: E402
 from cosmos_semantic.evidence import (  # noqa: E402
+    MAX_EVIDENCE_DEPTH,
     DuplicateKeyError,
     EvidenceSigner,
+    NestingTooDeepError,
+    NonFiniteNumberError,
     canonical_json,
     loads_evidence,
     public_key_id,
@@ -303,6 +306,114 @@ def test_loads_evidence_rejects_duplicates_at_any_depth():
         assert f'duplicate key: "{key}"' in str(caught.value)
     with pytest.raises(ValueError):
         loads_evidence("{")
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_loads_evidence_rejects_non_finite_literals(literal):
+    """DEC-201: Python's json reads these by default, but they are not JSON."""
+    for text in [literal, f'{{"a": {literal}}}', f'{{"rows": [{{"x": [1, {literal}]}}]}}']:
+        with pytest.raises(NonFiniteNumberError) as caught:
+            loads_evidence(text)
+        assert caught.value.literal == literal
+        assert str(caught.value) == f"evidence JSON has a non-finite number: {literal}"
+    # Text that merely holds the words, and large finite numbers, still parse.
+    assert loads_evidence(f'{{"{literal}": "{literal}", "n": 1e308}}') == {
+        literal: literal,
+        "n": 1e308,
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[" * 100000,  # unclosed: json raises RecursionError before it sees the end
+        "[" * 100000 + "]" * 100000,
+        '{"a": ' * 100000 + "1" + "}" * 100000,
+        "[" * (MAX_EVIDENCE_DEPTH + 1) + "]" * (MAX_EVIDENCE_DEPTH + 1),  # parses, too deep
+        '{"rows": ' + "[" * MAX_EVIDENCE_DEPTH + "]" * MAX_EVIDENCE_DEPTH + "}",
+    ],
+    ids=["unclosed", "arrays", "objects", "past-limit", "past-limit-nested"],
+)
+def test_loads_evidence_rejects_deep_nesting(text):
+    with pytest.raises(NestingTooDeepError) as caught:
+        loads_evidence(text)
+    assert str(caught.value) == "evidence JSON is nested too deeply"
+
+
+def test_loads_evidence_accepts_nesting_up_to_the_limit():
+    depth = MAX_EVIDENCE_DEPTH
+    assert loads_evidence("[" * depth + "]" * depth) is not None
+    assert loads_evidence('{"a": ' * depth + "1" + "}" * depth) is not None
+
+
+def _with_member(text: str, member: str, value: str) -> str:
+    """``text`` (an answer or an envelope) with ``"member": value`` added as the first member of
+    its top-level object."""
+    at = text.index("{") + 1
+    return text[:at] + f'"{member}": {value}, ' + text[at:]
+
+
+def _assert_one_invalid_line(out, message: str) -> None:
+    assert out.exit_code == 1, out.output
+    assert out.exception is None or isinstance(out.exception, SystemExit), out.exception
+    assert "Traceback" not in out.output
+    assert out.output.strip().splitlines() == [out.output.strip()]
+    assert out.output.startswith("invalid: ") and out.output.rstrip().endswith(message)
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_verify_rejects_non_finite_literals(signed, tmp_path, literal):
+    """DEC-201: a literal that is not JSON fails as invalid evidence, before the signature."""
+    service, public = signed
+    answer = json.loads(json.dumps(service.query(REQUEST, Principal(channel="cli"))))
+    text = json.dumps(answer, ensure_ascii=False, indent=2)
+    path = tmp_path / "answer.json"
+    for changed in [
+        _with_member(text, "extra", literal),  # top level of the answer
+        text.replace('"as_of": ', f'"as_of": {literal}, "was_as_of": ', 1),  # in the envelope
+    ]:
+        path.write_text(changed, encoding="utf-8")
+        out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+        _assert_one_invalid_line(out, f"evidence JSON has a non-finite number: {literal}")
+
+    evidence = tmp_path / "answer-evidence.json"
+    evidence.write_text(
+        _with_member(json.dumps(answer["evidence"], indent=2), "extra", literal), encoding="utf-8"
+    )
+    csv = tmp_path / "answer.csv"
+    csv.write_text("x\n1\n", encoding="utf-8")
+    out = runner.invoke(
+        app, ["verify", str(csv), "--evidence", str(evidence), "--public-key", str(public)]
+    )
+    _assert_one_invalid_line(out, f"evidence JSON has a non-finite number: {literal}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[" * 100000,
+        '{"a": ' * 100000 + "1" + "}" * 100000,
+        '{"evidence": {"result": {}}, "rows": '
+        + "[" * MAX_EVIDENCE_DEPTH
+        + "]" * MAX_EVIDENCE_DEPTH
+        + "}",
+    ],
+    ids=["unclosed", "objects", "past-limit"],
+)
+def test_verify_rejects_deep_nesting(signed, tmp_path, text):
+    _, public = signed
+    path = tmp_path / "deep.json"
+    path.write_text(text, encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    _assert_one_invalid_line(out, "evidence JSON is nested too deeply")
+    evidence = tmp_path / "deep-evidence.json"
+    evidence.write_text(text, encoding="utf-8")
+    csv = tmp_path / "answer.csv"
+    csv.write_text("x\n1\n", encoding="utf-8")
+    out = runner.invoke(
+        app, ["verify", str(csv), "--evidence", str(evidence), "--public-key", str(public)]
+    )
+    _assert_one_invalid_line(out, "evidence JSON is nested too deeply")
 
 
 def test_evidence_download_verifies_without_rows(signed, tmp_path):

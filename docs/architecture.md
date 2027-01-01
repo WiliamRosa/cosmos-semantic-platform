@@ -183,10 +183,12 @@ The key is read from the environment only. It is never logged, returned or quote
 
 **Duplicate keys.** `cosmos verify` refuses a JSON file in which any object, at any depth, repeats a key (DEC-193), and exits `1` with `evidence JSON has a duplicate key: "<key>"` before it checks the signature. JSON parsers disagree on which of two repeated keys wins (Python and JavaScript keep the last, others the first or fail), so such a file could read one way to `verify` and another way to whoever reads it next. This applies to the answer, the envelope alone and the `--evidence` file of a CSV. The server, MCP and the console never write a repeated key.
 
+**Values that are not JSON, and deep nesting.** `cosmos verify` also refuses, with exit `1` and before it checks the signature, a file that holds the literal `NaN`, `Infinity` or `-Infinity` (`evidence JSON has a non-finite number: <literal>`) and one whose arrays or objects are nested more than 200 levels deep (`evidence JSON is nested too deeply`) (DEC-201). Python's `json` reads the three literals, but they are not JSON, so other parsers fail on them or read them another way; the server, MCP and the console write a NaN or an infinity as `null` (see **NaN and infinity** below). Evidence is a few levels deep, and a file nested past the parser's limit would otherwise end in a traceback. The message is one line, as for a repeated key, and it applies to the same files.
+
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The signature is valid and the rows match the signed `result_hash` |
-| `1` | The evidence is unsigned, the signature does not match (the envelope was changed, or another key signed it), the evidence JSON repeats a key in an object, or the rows do not match |
+| `1` | The evidence is unsigned, the signature does not match (the envelope was changed, or another key signed it), the evidence JSON repeats a key in an object, holds `NaN`, `Infinity` or `-Infinity` or is nested too deeply, or the rows do not match |
 | `2` | The file or the public key cannot be read, or `cryptography` is not installed |
 | `3` | The signature is valid but the rows are NOT verified: the file has no rows (the envelope alone, such as the console's evidence download) or not all of them (an MCP answer cut at 200 rows, `truncated`, or a CSV with fewer rows than the signed `row_count`); or they do not match while the file may have lost what the server hashed (below), so such a mismatch cannot be told from a change |
 
