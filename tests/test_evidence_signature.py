@@ -344,18 +344,26 @@ def test_loads_evidence_rejects_overflowing_numbers(literal):
 @pytest.mark.parametrize(
     "text",
     [
-        "[" * 100000,  # unclosed: json raises RecursionError before it sees the end
         "[" * 100000 + "]" * 100000,
         '{"a": ' * 100000 + "1" + "}" * 100000,
         "[" * (MAX_EVIDENCE_DEPTH + 1) + "]" * (MAX_EVIDENCE_DEPTH + 1),  # parses, too deep
         '{"rows": ' + "[" * MAX_EVIDENCE_DEPTH + "]" * MAX_EVIDENCE_DEPTH + "}",
     ],
-    ids=["unclosed", "arrays", "objects", "past-limit", "past-limit-nested"],
+    ids=["arrays", "objects", "past-limit", "past-limit-nested"],
 )
 def test_loads_evidence_rejects_deep_nesting(text):
     with pytest.raises(NestingTooDeepError) as caught:
         loads_evidence(text)
     assert str(caught.value) == "evidence JSON is nested too deeply"
+
+
+def test_loads_evidence_rejects_deep_unclosed_input_cleanly():
+    """Deep and unclosed: Python 3.13 and earlier hit the recursion limit first (nested too
+    deeply), Python 3.14 reports the missing end (a JSON decode error). Either way it is a
+    ValueError the CLI turns into one line, never a RecursionError."""
+    with pytest.raises(ValueError) as caught:
+        loads_evidence("[" * 100000)
+    assert isinstance(caught.value, (NestingTooDeepError, json.JSONDecodeError))
 
 
 def test_loads_evidence_accepts_nesting_up_to_the_limit():
@@ -443,14 +451,13 @@ def test_overflowing_number_does_not_pass_for_a_signed_null(signed, tmp_path, ke
 @pytest.mark.parametrize(
     "text",
     [
-        "[" * 100000,
         '{"a": ' * 100000 + "1" + "}" * 100000,
         '{"evidence": {"result": {}}, "rows": '
         + "[" * MAX_EVIDENCE_DEPTH
         + "]" * MAX_EVIDENCE_DEPTH
         + "}",
     ],
-    ids=["unclosed", "objects", "past-limit"],
+    ids=["objects", "past-limit"],
 )
 def test_verify_rejects_deep_nesting(signed, tmp_path, text):
     _, public = signed
@@ -754,3 +761,21 @@ def test_a_long_overflowing_number_is_quoted_in_part(signed, tmp_path):
     assert out.exit_code == 1, out.output
     assert len(out.output) < 300 + len(str(path))
     assert out.output.rstrip().endswith(f"{literal[:40]}…")
+
+
+def test_verify_answers_deep_unclosed_input_in_one_line(signed, tmp_path):
+    """Deep and unclosed input is refused with one line and no traceback on every Python: as
+    nested too deeply (exit 1) where json hits the recursion limit first, or as unreadable JSON
+    (exit 2) where json reports the missing end first (Python 3.14)."""
+    _, public = signed
+    path = tmp_path / "deep.json"
+    path.write_text("[" * 100000, encoding="utf-8")
+    out = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    assert out.exception is None or isinstance(out.exception, SystemExit), out.exception
+    assert "Traceback" not in out.output
+    assert out.output.strip().splitlines() == [out.output.strip()]
+    if out.exit_code == 1:
+        assert out.output.rstrip().endswith("evidence JSON is nested too deeply")
+    else:
+        assert out.exit_code == 2, out.output
+        assert "as JSON" in out.output
